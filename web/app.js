@@ -317,6 +317,7 @@ function renderSelectionCount() {
   byId("selectionCount").textContent = formatNumber(ui.selected);
   byId("selectedLabel").textContent = formatNumber(ui.selected);
   byId("generateButton").disabled = ui.selected === 0 || Boolean(ui.jobId);
+  byId("clearAllSelectionButton").hidden = ui.selected === 0;
   byId("selectionBar").classList.toggle("visible", ui.selected > 0);
   renderCharacterSelectionButton();
 }
@@ -341,6 +342,13 @@ async function updateCharacterSelection(selected) {
   showToast(selected
     ? "Zaznaczono " + formatNumber(latest?.package_selected || 0) + " kwestii postaci do paczki."
     : "Odznaczono kwestie postaci.");
+}
+
+async function clearAllSelection() {
+  const result = await api("/api/selection", { method: "DELETE" });
+  ui.selected = result.selected;
+  renderSelectionCount();
+  await Promise.all([refreshDialogues(), refreshCharacters()]);
 }
 
 async function saveTranslation(lineId) {
@@ -536,11 +544,8 @@ byId("selectPageButton").addEventListener("click", () => {
 byId("selectCharacterButton").addEventListener("click", () => {
   updateCharacterSelection(byId("selectCharacterButton").dataset.selected === "true").catch((error) => showToast(error.message, true));
 });
-byId("clearSelectionButton").addEventListener("click", () => {
-  api("/api/selection", { method: "DELETE" })
-    .then((result) => { ui.selected = result.selected; renderSelectionCount(); return Promise.all([refreshDialogues(), refreshCharacters()]); })
-    .catch((error) => showToast(error.message, true));
-});
+byId("clearAllSelectionButton").addEventListener("click", () => clearAllSelection().catch((error) => showToast(error.message, true)));
+byId("clearSelectionButton").addEventListener("click", () => clearAllSelection().catch((error) => showToast(error.message, true)));
 byId("generateButton").addEventListener("click", startGeneration);
 byId("buildPackageButton").addEventListener("click", buildPackage);
 byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.page - 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
