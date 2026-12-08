@@ -30,11 +30,11 @@ TP2 zawiera 14,404 operacje `STRING_SET`; TRA mają 14,408 definicji, z czego 14
 
 Pliki mają rozszerzenie `.WAV`, ale wszystkie 14,324 zaczynają się nagłówkiem `OggS`; FFprobe rozpoznaje próbkę jako Vorbis, mono, 22,050 Hz. Łączny rozmiar to ok. 1.25 GB. To istotny format zgodności: generator może dawać inny WAV, więc przed konwersją całej paczki trzeba odtworzyć sposób zapisu kontenera/rozszerzenia z moda i sprawdzić wynik w grze.
 
-W TRA 101 indeksów StrRef występuje wielokrotnie, a 21 indeksów ma przypisane różne ResRefy w różnych plikach postaci. Ponieważ `STRING_SET` zapisuje dźwięk przy wpisie TLK, jeden wpis nie może w tej tabeli wskazywać dwóch nagrań jednocześnie. Przy pełnej instalacji może wygrać ostatni zapis. Te przypadki wymagają osobnego rozstrzygnięcia zamiast automatycznego kopiowania wszystkich wpisów.
+W TRA 101 indeksów StrRef występuje wielokrotnie, a 21 indeksów ma przypisane różne ResRefy w różnych plikach postaci. Ponieważ `STRING_SET` zapisuje dźwięk przy wpisie TLK, jeden wpis nie może wskazywać wielu nagrań. Analiza kolejności instrukcji TP2 wykazała, że wszystkie 21 kolizji występuje w komponencie `BEGIN @4`; do polskiej paczki wybrano ostatni `STRING_SET` dla każdego StrRefu i przypisano go do postaci oraz zasobów DLG. Szczegóły mapowania i granice tej decyzji opisuje [osobny audyt](research-weidu-audio-packaging.md).
 
 ## Dopasowanie do polskiej wersji
 
-Obie lokalne tabele TLK (EN i PL) mają taki sam rozmiar słownika: 106,854 wpisy. Odczytałem wpisy polskie dla przykładów z pliku Morte (m.in. StrRef 986, 990, 999, 1012 i 1021); indeksy zawierają odpowiednie polskie kwestie. Sprawdziłem wszystkie 14,402 wpisy TRA z ResRefem audio: ich StrRefy mieszczą się w polskim TLK i każdy wskazuje niepusty tekst. To potwierdza, że mapowanie po StrRef jest dobrym punktem wyjścia dla tej instalacji.
+Obie lokalne tabele TLK (EN i PL) mają taki sam rozmiar słownika: 106,854 wpisy. Mapowanie po StrRef jest właściwe dla tej instalacji. Pełny audyt lokalnego pliku polskiego wykazał jednak 78 kanonicznych StrRefów z wpisami zastępczymi (69 kropek, siedem `[no text]`, jeden `NULL NODE`, jeden `(.)`); w aplikacji trzeba dostarczyć tłumaczenie lub jawnie wykluczyć wpis.
 
 Angielskie audio ma służyć jako referencja barwy dla tej samej postaci — nie jako gotowe polskie kwestie. Mod opisuje wszystkie głosy jako wygenerowane TTS i przypisuje postaciom różne profile; lokalna paczka zawiera gotowe kwestie, ale nie profile. Dla każdej postaci trzeba wybrać czysty fragment z jej angielskich plików i syntezować polski tekst z TLK tym głosem. VoxCPM2 jest obecnym kandydatem: obsługuje polski i angielski, klonowanie barwy z referencji i lokalne uruchomienie. Szczegóły oraz alternatywy opisano w [badaniu klonowania głosu](research-voice-cloning.md). Jakość pary angielski → polski pozostaje do odsłuchowej oceny na pilocie.
 
@@ -46,7 +46,7 @@ Angielskie audio ma służyć jako referencja barwy dla tej samej postaci — ni
 2. Wyeksportować z PL TLK tekst dla wszystkich StrRefów wymienionych w TRA.
 3. Zbudować manifest CSV/JSON: `StrRef`, polski tekst, plik TRA/postać, ResRef, grupa, status podziału narracja/mowa, status audio.
 4. Raportować brakujące i powtórzone StrRefy, ResRefy, WAV-y bez odwołań oraz różnice 14,404 vs 14,324.
-5. Ręcznie rozstrzygnąć 21 StrRefów z wieloma różnymi ResRefami i sprawdzić, czy któryś wspólny tekst ma w grze kilka kontekstów mówiących postaci.
+5. Zachować rozstrzygnięcia 21 StrRefów oparte na ostatnim przypisaniu `STRING_SET` w TP2 moda i raportować konteksty DLG, które wskazują wspólny StrRef.
 
 ### Etap 2 — lokalny pilot TTS
 
@@ -80,7 +80,7 @@ Angielskie audio ma służyć jako referencja barwy dla tej samej postaci — ni
 ## Ryzyka i niewiadome
 
 - Ustawienia instalatora muszą wskazać TLK `pl_PL`. Przypadkowe użycie `en_US` może modyfikować złą tabelę.
-- 21 powtórzonych StrRefów z różnymi nazwami audio wymaga decyzji o jednym głosie/ResRefie albo bardziej złożonej obsługi w dialogach.
+- 21 powtórzonych StrRefów z różnymi nazwami audio przypisano zgodnie z końcowym zapisem TP2; pojedynczy StrRef wciąż nie może odtwarzać różnych głosów w różnych kontekstach dialogu.
 - Do wyjaśnienia pozostaje różnica 80 plików między deklarowaną liczbą kwestii a lokalną zawartością WAV; nie należy automatycznie tworzyć brakujących plików, zanim nie przejdzie się przez manifest.
 - `.WAV` zawierające Vorbis nie jest zwykłym PCM WAV. Pilot w grze musi potwierdzić, że lokalne pliki są ładowane identycznie.
 - Audio moda jest referencją barwy stworzoną przez autora moda, a nie oryginalnym głosem polskiego aktora. Przed publiczną dystrybucją trzeba sprawdzić warunki moda, prawa do jego nagrań referencyjnych oraz zasady publikacji wyników.

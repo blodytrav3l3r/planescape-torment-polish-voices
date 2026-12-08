@@ -31,6 +31,8 @@ Uruchom w PowerShell:
 
 Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. Generowanie uruchamia lokalny VoxCPM2 na CUDA. Domyślny tryb używa audio referencyjnego bez angielskiej transkrypcji i dodaje instrukcję naturalnej polskiej wymowy; pozwala też opisać ton, barwę i styl głosu. W panelu można najpierw wygenerować i odsłuchać kandydacką polską próbkę, a dopiero potem ustawić ją jako referencję postaci. Instrukcje głosowe są wskazówkami modelu i nie gwarantują całkowitego usunięcia akcentu. Własne pliki referencyjne, ustawienia, próbki, wybór i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
 
+W interfejsie można też poprawić brakujące polskie teksty oraz wykluczyć wpisy zastępcze, a po uzupełnieniu tekstów i wygenerowaniu wszystkich audio zbudować ZIP z instalatorem WeiDU. Szczegóły mapowania StrRefów i warunków budowania są w [audycie i analizie WeiDU](docs/research-weidu-audio-packaging.md).
+
 ## Środowisko TTS
 
 Wymagany jest Python 3.11 oraz PyTorch z CUDA dla NVIDIA. Zależności instalujemy w osobnym środowisku `.venv-voices`; cache modelu trafia do ignorowanego `.tools/`:

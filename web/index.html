@@ -59,6 +59,7 @@
             <div class="toolbar-title"><div><span class="label" id="activeGroupLabel">WSZYSTKIE GRUPY</span><h2 id="activeTitle">Wszystkie kwestie</h2></div><span class="results-count" id="resultCount">—</span></div>
             <div class="toolbar-controls">
               <label class="search-field dialogue-search"><span>⌕</span><input id="dialogueSearch" type="search" placeholder="Szukaj polskiego lub oryginalnego tekstu…" autocomplete="off"></label>
+              <button id="missingFilterButton" class="button button-quiet">Tylko braki</button>
               <button id="selectPageButton" class="button button-quiet">Zaznacz stronę</button>
               <button id="generateButton" class="button button-primary" disabled><span>♫</span> Generuj zaznaczone <b id="selectionCount">0</b></button>
             </div>
@@ -93,9 +94,16 @@
           </div>
 
           <div class="selection-bar" id="selectionBar"><span><b id="selectedLabel">0</b> zaznaczonych</span><button id="clearSelectionButton" class="text-button">Wyczyść zaznaczenie</button></div>
+          <section class="package-panel card-surface" aria-live="polite">
+            <div class="package-heading"><div><span class="label">INSTALATOR WEIDU</span><h3>Polska paczka audio</h3></div><button id="buildPackageButton" class="button button-primary" disabled>Kompiluj paczkę</button></div>
+            <div id="packageReadiness" class="package-readiness">Sprawdzam teksty i nagrania…</div>
+            <div class="package-progress" id="packageProgress" hidden><div class="progress-track"><span id="packageFill"></span></div><span id="packageStatus"></span></div>
+            <a id="packageDownload" class="package-download" hidden>Pobierz gotową paczkę</a>
+            <p>Tekst źródłowy pochodzi z lokalnego <code>pl_PL/dialog.tlk</code>. Brakujące teksty można uzupełnić w kartach kwestii albo jawnie wykluczyć. 21 StrRefów z wieloma ResRefami przypisano według ostatniego <code>STRING_SET</code> w TP2 moda EN; raport pokazuje postać i zasoby dialogowe, a paczka użyje wskazanego głosu.</p>
+            <a href="/api/report" target="_blank" rel="noreferrer">Otwórz raport mapowania</a>
+          </section>
           <div class="dialogue-list" id="dialogueList"><div class="loading-card card-surface">Przygotowuję polskie kwestie…</div></div>
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
-          <div class="data-note"><span>ⓘ</span><span>Tekst polski pochodzi z lokalnego <code>pl_PL/dialog.tlk</code>. 21 StrRefów ma różne przypisania audio w modzie EN i wymaga decyzji przed spakowaniem moda.</span><a href="/api/report" target="_blank" rel="noreferrer">Raport mapowania</a></div>
         </section>
       </div>
     </main>

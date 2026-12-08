@@ -1,0 +1,152 @@
+import json
+import time
+import zipfile
+
+import pytest
+from fastapi import HTTPException
+
+from app import server
+
+
+def reset_state(monkeypatch, tmp_path):
+    state_path = tmp_path / "studio-state.json"
+    monkeypatch.setattr(server, "STATE_PATH", state_path)
+    monkeypatch.setattr(server, "STATE", {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": []})
+    return state_path
+
+
+def test_translation_endpoint_saves_working_text_for_strref(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = next(line for line in server.LINES if line["strref"] == 2844)
+
+    response = server.update_translation(line["id"], {"text": "Dakkon mówi po polsku."})
+
+    assert response["polish_text"] == "Dakkon mówi po polsku."
+    assert response["source_polish_text"] == "."
+    assert response["translation_overridden"] is True
+    assert json.loads((tmp_path / "studio-state.json").read_text(encoding="utf-8"))["polish_text_overrides"]["2844"] == "Dakkon mówi po polsku."
+
+
+def test_placeholder_translation_cannot_be_saved_or_selected(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = next(line for line in server.LINES if line["strref"] == 2844)
+
+    with pytest.raises(HTTPException) as error:
+        server.update_translation(line["id"], {"text": "(.)"})
+    selection = server.update_selection({"ids": [line["id"]], "selected": True})
+
+    assert error.value.status_code == 400
+    assert selection["selected"] == 0
+    assert selection["skipped"] == 1
+
+
+def test_translation_edit_makes_previous_audio_stale(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    line = next(line for line in server.LINES if line["strref"] == 2844)
+    audio = server.generated_path(line)
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"old audio")
+    server.audio_text_marker_path(line).write_text(json.dumps({"text_sha256": server.text_hash(line["polish_text"])}), encoding="utf-8")
+
+    assert server.generated_audio_is_current(line, line["polish_text"])
+    server.update_translation(line["id"], {"text": "Dakkon mówi po polsku."})
+
+    assert not server.generated_audio_is_current(line, "Dakkon mówi po polsku.")
+
+
+def test_translation_change_invalidates_package_snapshot(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    state = server.state_snapshot()
+    line = next(line for line in server.LINES if line["strref"] == 2844)
+
+    assert server.package_text_state_matches(state)
+    server.update_translation(line["id"], {"text": "Dakkon mówi po polsku."})
+
+    assert not server.package_text_state_matches(state)
+
+
+def test_placeholder_strref_can_be_excluded_from_package(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = next(line for line in server.LINES if line["strref"] == 2844)
+
+    response = server.update_translation(line["id"], {"excluded": True})
+    readiness = server.get_package_readiness()
+
+    assert response["excluded"] is True
+    assert 2844 in json.loads((tmp_path / "studio-state.json").read_text(encoding="utf-8"))["excluded_strrefs"]
+    assert readiness["ready"] is False
+
+
+def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = {
+        "id": "canonical-2844",
+        "strref": 2844,
+        "speaker_id": "dakkon",
+        "speaker_name": "Dakkon",
+        "group_id": "companions",
+        "group_name": "Towarzysze",
+        "resref": "HA106497V",
+        "polish_text": "Dakkon mówi po polsku.",
+        "canonical_for_package": True,
+    }
+    audio_root = tmp_path / "audio"
+    package_root = tmp_path / "packages"
+    weidu = tmp_path / "weidu.exe"
+    weidu.write_bytes(b"WEIDU TEST EXECUTABLE")
+    monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
+    monkeypatch.setattr(server, "GENERATED_DIR", audio_root)
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "WEIDU_EXE", weidu)
+    monkeypatch.setattr(server, "convert_game_audio", lambda source, destination: destination.write_bytes(source.read_bytes()))
+    audio_path = server.generated_path(line)
+    audio_path.parent.mkdir(parents=True)
+    audio_path.write_bytes(b"RIFF-test-wave")
+    server.audio_text_marker_path(line).write_text(json.dumps({"text_sha256": server.text_hash(line["polish_text"])}), encoding="utf-8")
+
+    started = server.start_package_build()
+    job_id = started["job_id"]
+    for _ in range(100):
+        result = server.package_build_status(job_id)
+        if result["state"] in {"completed", "failed"}:
+            break
+        time.sleep(0.02)
+    assert result["state"] == "completed", result
+    download = server.download_package(result["download_url"].rsplit("/", 1)[-1])
+
+    assert download.path.name == result["download_url"].rsplit("/", 1)[-1]
+    archive_path = package_root / result["download_url"].rsplit("/", 1)[-1]
+    with zipfile.ZipFile(archive_path) as archive:
+        assert "setup-PST_PL_Voices.exe" in archive.namelist()
+        assert "setup-PST_PL_Voices.tp2" in archive.namelist()
+        assert "PST_PL_Voices/tra/pl_PL/companions.tra" in archive.namelist()
+        assert "PST_PL_Voices/audio/companions/HA106497.WAV" in archive.namelist()
+        tp2 = archive.read("setup-PST_PL_Voices.tp2").decode("utf-8")
+        tra = archive.read("PST_PL_Voices/tra/pl_PL/companions.tra").decode("utf-8")
+        assert "STRING_SET 2844 @2844" in tp2
+        assert "@2844 = ~Dakkon mówi po polsku.~ [HA106497]" in tra
+
+
+def test_long_source_resrefs_shorten_without_collisions():
+    lines = server.canonical_package_lines()
+    normalized = [server.package_resref(line) for line in lines]
+    source_names = [str(line["resref"]).upper() for line in lines]
+
+    assert all(1 <= len(name) <= 8 for name in normalized)
+    assert len(set(normalized)) == len(set(source_names))
+
+
+def test_game_audio_conversion_matches_source_mod_format(tmp_path):
+    import numpy
+    import soundfile
+
+    source = tmp_path / "generated.wav"
+    destination = tmp_path / "resource.WAV"
+    soundfile.write(source, numpy.zeros((4800, 2), dtype=numpy.float32), 48000, format="WAV")
+
+    server.convert_game_audio(source, destination)
+    info = soundfile.info(destination)
+
+    assert destination.read_bytes()[:4] == b"OggS"
+    assert (info.format, info.subtype, info.samplerate, info.channels) == ("OGG", "VORBIS", 22050, 1)

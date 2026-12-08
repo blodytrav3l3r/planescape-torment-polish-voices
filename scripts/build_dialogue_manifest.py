@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import re
+import struct
 import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -34,6 +35,8 @@ RESREF_AFTER_TEXT = re.compile(r"\s*\[([A-Za-z0-9_]{1,16})\]")
 LOAD_TRA = re.compile(r"\bLOAD_TRA\s+~([^~]+)~", re.IGNORECASE)
 COPY_AUDIO = re.compile(r"\bCOPY\s+~[^~]*?/audio/([^~/]+)~", re.IGNORECASE)
 BEGIN_COMPONENT = re.compile(r"^\s*BEGIN\s+@?(\d+)", re.IGNORECASE)
+STRING_SET = re.compile(r"\bSTRING_SET\s+#?(\d+)\s+@(\d+)\b", re.IGNORECASE)
+PLACEHOLDER_POLISH = re.compile(r"^[\s\[(]*(?:[.·…\-]+|(?:null|empty|blank)(?:[_ ](?:node|mode))?|no text|test|temp(?:orary)? line)[\s\])]*$", re.IGNORECASE)
 
 
 def load_config() -> tuple[dict[str, Any], Path]:
@@ -140,6 +143,98 @@ def load_speaker_groups(tp2_path: Path) -> dict[str, str]:
     return group_by_file
 
 
+def load_string_assignments(tp2_path: Path) -> dict[int, list[dict[str, Any]]]:
+    assignments: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    active_speaker: str | None = None
+    order = 0
+    for line in tp2_path.read_text(encoding="cp1252", errors="replace").splitlines():
+        load = LOAD_TRA.search(line)
+        if load:
+            name = Path(load.group(1).replace("\\", "/")).name.lower()
+            active_speaker = name.removesuffix("_voices.tra").removesuffix(".tra") if name.endswith("_voices.tra") else None
+        match = STRING_SET.search(line)
+        if match and active_speaker:
+            assignments[int(match.group(1))].append({"speaker_id": active_speaker, "order": order})
+            order += 1
+    return assignments
+
+
+def load_dialog_resources(game_root: Path) -> dict[int, list[str]]:
+    """Index actor-response StrRefs by DLG resource from the installed game KEY/BIFF files."""
+    key_path = game_root / "chitin.key"
+    data = key_path.read_bytes()
+    if data[:8] != b"KEY V1  ":
+        raise ValueError(f"Nieobsługiwany lub uszkodzony plik KEY: {key_path}")
+    bif_count, resource_count, bif_offset, resource_offset = struct.unpack_from("<IIII", data, 8)
+    bif_names = [read_bif_name(data, bif_offset, index) for index in range(bif_count)]
+    resources_by_bif = index_dlg_resources(data, resource_count, resource_offset)
+    references: dict[int, set[str]] = defaultdict(set)
+    for bif_index, resources in resources_by_bif.items():
+        bif_path = game_root / Path(bif_names[bif_index])
+        if not bif_path.is_file():
+            bif_path = game_root / "data" / Path(bif_names[bif_index]).name
+        for strref, resref in read_bif_dialog_refs(bif_path, resources):
+            references[strref].add(resref)
+    return {strref: sorted(resrefs) for strref, resrefs in references.items()}
+
+
+def read_bif_name(key_data: bytes, bif_offset: int, index: int) -> str:
+    _, name_offset, name_length, _ = struct.unpack_from("<IIHH", key_data, bif_offset + index * 12)
+    return key_data[name_offset : name_offset + name_length].rstrip(b"\0").decode("ascii", errors="replace")
+
+
+def index_dlg_resources(key_data: bytes, count: int, offset: int) -> dict[int, list[tuple[str, int]]]:
+    resources_by_bif: dict[int, list[tuple[str, int]]] = defaultdict(list)
+    for index in range(count):
+        entry = offset + index * 14
+        resref = key_data[entry : entry + 8].split(b"\0", 1)[0].decode("ascii", errors="replace").upper()
+        resource_type = struct.unpack_from("<H", key_data, entry + 8)[0]
+        locator = struct.unpack_from("<I", key_data, entry + 10)[0]
+        if resource_type == 0x03F3:
+            resources_by_bif[locator >> 20].append((resref, locator & 0x3FFF))
+    return resources_by_bif
+
+
+def read_bif_dialog_refs(bif_path: Path, resources: list[tuple[str, int]]) -> list[tuple[int, str]]:
+    bif = bif_path.read_bytes()
+    if bif[:8] != b"BIFFV1  ":
+        raise ValueError(f"Nieobsługiwany lub uszkodzony plik BIFF: {bif_path}")
+    file_count, _, entries_offset = struct.unpack_from("<III", bif, 8)
+    entries = index_bif_files(bif, file_count, entries_offset)
+    references = []
+    for resref, resource_index in resources:
+        file_info = entries.get(resource_index)
+        if not file_info:
+            continue
+        offset, size = file_info
+        dlg = bif[offset : offset + size]
+        if dlg[:8] != b"DLG V1.0":
+            continue
+        state_count, state_offset = struct.unpack_from("<II", dlg, 8)
+        if state_offset + state_count * 16 > len(dlg):
+            raise ValueError(f"Nieprawidłowa tabela stanów DLG: {bif_path}/{resref}")
+        references.extend(
+            (strref, resref)
+            for state_index in range(state_count)
+            if (strref := struct.unpack_from("<I", dlg, state_offset + state_index * 16)[0]) != 0xFFFFFFFF
+        )
+    return references
+
+
+def index_bif_files(bif: bytes, file_count: int, entries_offset: int) -> dict[int, tuple[int, int]]:
+    entries: dict[int, tuple[int, int]] = {}
+    for entry_index in range(file_count):
+        entry = entries_offset + entry_index * 16
+        locator, offset, size, resource_type, _ = struct.unpack_from("<IIIHH", bif, entry)
+        if resource_type == 0x03F3:
+            entries[locator & 0x3FFF] = (offset, size)
+    return entries
+
+
+def has_polish_text(text: str) -> bool:
+    return bool(text.strip()) and not PLACEHOLDER_POLISH.fullmatch(text.strip())
+
+
 def display_name(speaker_id: str) -> str:
     if speaker_id in DISPLAY_NAMES:
         return DISPLAY_NAMES[speaker_id]
@@ -166,6 +261,8 @@ def build_manifest(config_path: Path | None = None, output_path: Path | None = N
 
     pol_strings = read_tlk(tlk_path)
     group_by_file = load_speaker_groups(tp2_path)
+    string_assignments = load_string_assignments(tp2_path)
+    dialog_resources = load_dialog_resources(game_root)
     audio_root = mod_root / "audio"
     rows: list[dict[str, Any]] = []
     unassigned_files: list[str] = []
@@ -197,9 +294,10 @@ def build_manifest(config_path: Path | None = None, output_path: Path | None = N
                     "english_text": item["english_text"],
                     "polish_text": polish_text,
                     "original_audio": relative_audio,
-                    "polish_text_missing": not bool(polish_text.strip()),
+                    "polish_text_missing": not has_polish_text(polish_text),
                     "original_audio_missing": bool(resref and not relative_audio),
                     "has_original_audio": bool(relative_audio),
+                    "game_dialog_resources": dialog_resources.get(strref, []),
                 }
             )
 
@@ -209,13 +307,38 @@ def build_manifest(config_path: Path | None = None, output_path: Path | None = N
     conflicts = []
     for strref, matching_rows in rows_by_strref.items():
         resrefs = sorted({row["resref"] for row in matching_rows if row["resref"]})
+        candidates = string_assignments.get(strref, [])
+        selected = candidates[-1] if candidates else None
+        selected_row = next(
+            (row for row in reversed(matching_rows) if selected and row["speaker_id"] == selected["speaker_id"]),
+            matching_rows[-1] if len(resrefs) == 1 else None,
+        )
+        for row in matching_rows:
+            row["canonical_for_package"] = bool(selected_row and row["id"] == selected_row["id"])
+            row["canonical_speaker_id"] = selected_row["speaker_id"] if selected_row else None
+            row["canonical_resref"] = selected_row["resref"] if selected_row else None
         if len(resrefs) > 1:
-            conflicts.append({"strref": strref, "resrefs": resrefs, "line_ids": [row["id"] for row in matching_rows]})
+            conflict = {
+                "strref": strref,
+                "resrefs": resrefs,
+                "line_ids": [row["id"] for row in matching_rows],
+                "game_dialog_resources": dialog_resources.get(strref, []),
+                "resolution": {
+                    "method": "last_string_set_in_source_tp2",
+                    "speaker_id": selected_row["speaker_id"] if selected_row else None,
+                    "resref": selected_row["resref"] if selected_row else None,
+                    "ordered_speakers": [item["speaker_id"] for item in candidates],
+                } if selected_row else None,
+            }
+            conflicts.append(conflict)
             for row in matching_rows:
                 row["mapping_conflict"] = True
         else:
             for row in matching_rows:
                 row["mapping_conflict"] = False
+                row["canonical_for_package"] = bool(selected_row and row["id"] == selected_row["id"])
+                row["canonical_speaker_id"] = selected_row["speaker_id"] if selected_row else None
+                row["canonical_resref"] = selected_row["resref"] if selected_row else None
 
     group_counts = Counter(row["group_id"] for row in rows)
     speaker_counts: dict[str, dict[str, int | str]] = {}
@@ -237,6 +360,9 @@ def build_manifest(config_path: Path | None = None, output_path: Path | None = N
             "missing_original_audio": sum(row["original_audio_missing"] for row in rows),
             "missing_polish_text": sum(row["polish_text_missing"] for row in rows),
             "conflicting_strrefs": len(conflicts),
+            "resolved_conflicting_strrefs": sum(bool(item["resolution"]) for item in conflicts),
+            "unresolved_conflicting_strrefs": sum(not item["resolution"] for item in conflicts),
+            "dialogue_strrefs_indexed": len(dialog_resources),
             "groups": dict(group_counts),
         },
         "characters": sorted(speaker_counts.values(), key=lambda item: (str(item["group_name"]), str(item["speaker_name"]).casefold())),
@@ -248,6 +374,7 @@ def build_manifest(config_path: Path | None = None, output_path: Path | None = N
         "unassigned_tra_files": unassigned_files,
         "empty_polish_lines": [row["id"] for row in rows if row["polish_text_missing"]],
         "missing_audio_lines": [row["id"] for row in rows if row["original_audio_missing"]],
+        "dialogue_conflicts": conflicts,
     }
 
     if output_path is None:

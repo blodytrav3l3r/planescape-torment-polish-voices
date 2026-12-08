@@ -14,6 +14,9 @@ const ui = {
   jobTimer: 0,
   searchTimer: 0,
   sampleSpeakerId: "",
+  packageJobId: "",
+  packageTimer: 0,
+  missingOnly: false,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -23,7 +26,7 @@ const formatNumber = (value) => new Intl.NumberFormat("pl-PL").format(value || 0
 async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.detail || "Nie udało się połączyć z lokalnym serwerem.");
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
   return data;
 }
 
@@ -60,8 +63,18 @@ async function refreshSummary() {
   byId("metricGenerated").textContent = formatNumber(data.generated);
   byId("metricApproved").textContent = formatNumber(data.approved);
   byId("allCount").textContent = formatNumber(data.total);
+  byId("missingFilterButton").textContent = ui.missingOnly ? "Pokaż wszystkie" : "Tylko braki (" + formatNumber(data.missing_polish_text) + ")";
   ui.selected = data.selected;
   renderSelectionCount();
+}
+
+async function refreshPackageReadiness() {
+  const data = await api("/api/package/readiness");
+  const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
+  byId("packageReadiness").textContent = data.ready
+    ? formatNumber(data.included) + " kwestii gotowych · wykluczonych: " + formatNumber(data.excluded) + ". Można zbudować instalator."
+    : "Do paczki: " + formatNumber(data.included) + " · brak tekstu: " + formatNumber(data.missing_text) + " · brak audio: " + formatNumber(data.missing_audio) + " · wykluczone: " + formatNumber(data.excluded) + ". " + blockerText;
+  byId("buildPackageButton").disabled = !data.ready || Boolean(ui.packageJobId);
 }
 
 async function refreshCharacters() {
@@ -191,6 +204,7 @@ async function refreshDialogues() {
   if (ui.speakerId) query.set("speaker_id", ui.speakerId);
   if (ui.groupId) query.set("group_id", ui.groupId);
   if (ui.search.trim()) query.set("q", ui.search.trim());
+  if (ui.missingOnly) query.set("missing_only", "true");
   const result = await api("/api/dialogues?" + query.toString());
   ui.items = result.items;
   ui.pages = result.pages;
@@ -217,20 +231,25 @@ function renderDialogues() {
   list.innerHTML = ui.items.map((line) => {
     const statusLabels = { waiting: "OCZEKUJE", queued: "W KOLEJCE", generating: "GENEROWANIE", generated: "GOTOWE", approved: "ZATWIERDZONE", error: "BŁĄD" };
     const status = line.status || "waiting";
-    const conflict = line.mapping_conflict ? '<span class="conflict-tag" title="Ten StrRef ma różne ResRefy w modzie; sprawdź raport przed pakowaniem.">KONFLIKT STRREF</span>' : "";
+    const conflict = line.mapping_conflict ? '<span class="conflict-tag" title="Do paczki trafi ResRef ' + escapeHtml(line.canonical_resref || "brak") + ', ostatnio przypisany w TP2 moda EN.">STRREF WSPÓŁDZIELONY · ' + escapeHtml(line.canonical_speaker_id || "brak wyboru") + ' / ' + escapeHtml(line.canonical_resref || "brak") + '</span>' : "";
+    const translationStatus = line.excluded ? '<span class="conflict-tag">WYKLUCZONA Z PACZKI</span>' : line.polish_text_missing ? '<span class="conflict-tag">BRAK POLSKIEGO TEKSTU</span>' : line.translation_overridden ? '<span class="group-tag">TEKST POPRAWIONY</span>' : "";
+    const selectedDisabled = line.polish_text_missing || line.excluded;
+    const translationControls = '<div class="translation-editor"><textarea data-translation-text="' + escapeHtml(line.id) + '" rows="2" maxlength="4000" aria-label="Tekst polski dla StrRef ' + line.strref + '">' + escapeHtml(line.polish_text || "") + '</textarea><div><button class="button button-quiet" data-save-translation="' + escapeHtml(line.id) + '">Zapisz polski tekst</button><button class="text-button" data-exclude="' + escapeHtml(line.id) + '" data-excluded="' + (line.excluded ? "true" : "false") + '">' + (line.excluded ? "Przywróć do paczki" : "Wyklucz z paczki") + '</button></div></div>';
     const group = '<span class="group-tag">' + escapeHtml(line.group_name) + '</span>';
     const useVoice = '<button class="voice-use" data-voice-line="' + escapeHtml(line.id) + '" title="Ustaw oryginalne nagranie jako próbkę tej postaci">Ustaw jako próbkę postaci</button>';
     const approve = line.generated_audio_url ? '<button class="approve-button' + (status === "approved" ? " is-approved" : "") + '" data-review="' + escapeHtml(line.id) + '" data-approved="' + (status === "approved") + '">' + (status === "approved" ? "✓ Zatwierdzono" : "Zatwierdź próbkę") + '</button>' : "";
     const original = line.original_audio_url ? audioControl(line.original_audio_url, "Oryginalne audio: " + line.speaker_name) : '<span class="audio-empty">brak oryginalnego audio</span>';
     const generated = line.generated_audio_url ? audioControl(line.generated_audio_url, "Polskie audio: " + line.speaker_name) : '<span class="audio-empty">nie wygenerowano</span>';
     return '<article class="dialogue-card card-surface" data-line="' + escapeHtml(line.id) + '">' +
-      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + conflict + '<span class="status-tag ' + status + '">' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
-      '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST Z POLSKIEJ GRY · PL</span></div><div class="line-text">' + escapeHtml(line.polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' +
+      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + conflict + translationStatus + '<span class="status-tag ' + status + '">' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
+      '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST ŹRÓDŁOWY · pl_PL/dialog.tlk</span></div><div class="line-text">' + escapeHtml(line.source_polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' + translationControls +
       '<div class="audio-row"><div class="audio-cell"><span class="label">ORYGINAŁ</span>' + original + '</div><div class="audio-cell"><span class="label">POLSKI PODGLĄD</span>' + generated + approve + '</div></div></article>';
   }).join("");
   list.querySelectorAll("[data-select]").forEach((checkbox) => checkbox.addEventListener("change", () => updateSelection([checkbox.dataset.select], checkbox.checked)));
   list.querySelectorAll("[data-voice-line]").forEach((button) => button.addEventListener("click", () => setVoiceFromLine(button.dataset.voiceLine)));
   list.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", () => reviewLine(button.dataset.review, button.dataset.approved !== "true")));
+  list.querySelectorAll("[data-save-translation]").forEach((button) => button.addEventListener("click", () => saveTranslation(button.dataset.saveTranslation)));
+  list.querySelectorAll("[data-exclude]").forEach((button) => button.addEventListener("click", () => excludeTranslation(button.dataset.exclude, button.dataset.excluded !== "true")));
 }
 
 function renderSelectionCount() {
@@ -245,6 +264,22 @@ async function updateSelection(ids, selected) {
   ui.selected = result.selected;
   renderSelectionCount();
   refreshDialogues().catch((error) => showToast(error.message, true));
+}
+
+async function saveTranslation(lineId) {
+  const field = document.querySelector('[data-translation-text="' + CSS.escape(lineId) + '"]');
+  try {
+    await api("/api/dialogues/" + encodeURIComponent(lineId) + "/translation", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: field.value }) });
+    await Promise.all([refreshDialogues(), refreshSummary()]);
+    showToast("Zapisano tekst dla tego StrRef; przypisanie obejmuje wszystkie jego wystąpienia.");
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function excludeTranslation(lineId, excluded) {
+  try {
+    await api("/api/dialogues/" + encodeURIComponent(lineId) + "/translation", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ excluded }) });
+    await Promise.all([refreshDialogues(), refreshSummary(), refreshPackageReadiness()]);
+  } catch (error) { showToast(error.message, true); }
 }
 
 async function setVoiceFromLine(lineId) {
@@ -319,7 +354,7 @@ async function pollJob() {
       window.clearTimeout(ui.jobTimer);
       ui.jobId = "";
       byId("jobPanel").classList.add("done");
-      await Promise.all([refreshSummary(), refreshCharacters(), refreshDialogues()]);
+      await Promise.all([refreshSummary(), refreshCharacters(), refreshDialogues(), refreshPackageReadiness()]);
       renderSelectionCount();
       showToast(job.state === "completed" ? "Generowanie zakończone." : "Zadanie zakończone z błędami.", job.failed > 0 || job.state === "failed");
       if (job.errors?.length) byId("jobFoot").textContent += " · " + job.errors.slice(0, 3).map((error) => error.message).join(" | ");
@@ -329,6 +364,46 @@ async function pollJob() {
     ui.jobTimer = window.setTimeout(pollJob, 1600);
   } catch (error) {
     ui.jobTimer = window.setTimeout(pollJob, 3000);
+    showToast(error.message, true);
+  }
+}
+
+async function buildPackage() {
+  try {
+    const result = await api("/api/package/build", { method: "POST" });
+    ui.packageJobId = result.job_id;
+    byId("packageProgress").hidden = false;
+    byId("packageStatus").textContent = "Kompiluję instalator i archiwizuję pliki…";
+    byId("packageDownload").hidden = true;
+    await pollPackageBuild();
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function pollPackageBuild() {
+  if (!ui.packageJobId) return;
+  try {
+    const job = await api("/api/package/build/" + encodeURIComponent(ui.packageJobId));
+    const percent = job.total ? Math.round((job.completed / job.total) * 100) : (job.state === "completed" ? 100 : 0);
+    byId("packageFill").style.width = percent + "%";
+    if (job.state === "completed") {
+      ui.packageJobId = "";
+      byId("packageStatus").textContent = "Gotowe: " + job.archive;
+      byId("packageDownload").href = job.download_url;
+      byId("packageDownload").hidden = false;
+      showToast("Zbudowano polską paczkę audio.");
+      await refreshPackageReadiness();
+      return;
+    }
+    if (job.state === "failed") {
+      ui.packageJobId = "";
+      byId("packageStatus").textContent = "Błąd kompilacji: " + job.error;
+      await refreshPackageReadiness();
+      return;
+    }
+    byId("packageStatus").textContent = job.state === "queued" ? "Oczekuję na kompilację…" : "Kompiluję pliki paczki…";
+    ui.packageTimer = window.setTimeout(pollPackageBuild, 1200);
+  } catch (error) {
+    ui.packageTimer = window.setTimeout(pollPackageBuild, 2500);
     showToast(error.message, true);
   }
 }
@@ -352,6 +427,12 @@ byId("dialogueSearch").addEventListener("input", (event) => {
   window.clearTimeout(ui.searchTimer);
   ui.searchTimer = window.setTimeout(() => { ui.search = event.target.value; ui.page = 1; refreshDialogues().catch((error) => showToast(error.message, true)); }, 250);
 });
+byId("missingFilterButton").addEventListener("click", () => {
+  ui.missingOnly = !ui.missingOnly;
+  ui.page = 1;
+  byId("missingFilterButton").classList.toggle("active", ui.missingOnly);
+  refreshDialogues().catch((error) => showToast(error.message, true));
+});
 byId("selectPageButton").addEventListener("click", () => {
   const selected = !(ui.items.length && ui.items.every((item) => item.selected));
   updateSelection(ui.items.map((item) => item.id), selected).catch((error) => showToast(error.message, true));
@@ -362,6 +443,7 @@ byId("clearSelectionButton").addEventListener("click", () => {
     .catch((error) => showToast(error.message, true));
 });
 byId("generateButton").addEventListener("click", startGeneration);
+byId("buildPackageButton").addEventListener("click", buildPackage);
 byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.page - 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("nextPage").addEventListener("click", () => { ui.page = Math.min(ui.pages, ui.page + 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("voiceUpload").addEventListener("change", (event) => uploadVoice(event.target.files[0]));
@@ -378,7 +460,7 @@ byId("generateVoiceSample").addEventListener("click", generateVoiceSample);
 
 async function init() {
   try {
-    await Promise.all([refreshSummary(), refreshCharacters()]);
+    await Promise.all([refreshSummary(), refreshCharacters(), refreshPackageReadiness()]);
     renderCharacters();
     await refreshDialogues();
   } catch (error) {

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
+import shutil
 import threading
 import uuid
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
@@ -20,7 +24,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, load_config
+from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config
 
 
 CONFIG, CONFIG_DIR = load_config()
@@ -33,6 +37,8 @@ PILOT_DIR = ROOT / "audio" / "pilot"
 WEB_DIR = ROOT / "web"
 MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "../EN") / "PST_AI_Voices"
 GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
+PACKAGE_DIR = ROOT / "generated" / "packages"
+WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
@@ -82,17 +88,20 @@ for _line in LINES:
 
 
 def read_state() -> dict[str, Any]:
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": []}
     if not STATE_PATH.is_file():
-        return {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}}
+        return empty_state
     try:
         state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}}
+        return empty_state
     return {
         "selected_ids": state.get("selected_ids", []),
         "approved_ids": state.get("approved_ids", []),
         "voice_profiles": state.get("voice_profiles", {}),
         "voice_samples": state.get("voice_samples", {}),
+        "polish_text_overrides": state.get("polish_text_overrides", {}),
+        "excluded_strrefs": state.get("excluded_strrefs", []),
     }
 
 
@@ -102,6 +111,7 @@ JOB_LOCK = threading.RLock()
 MODEL_LOCK = threading.Lock()
 GENERATION_LOCK = threading.Lock()
 JOBS: dict[str, dict[str, Any]] = {}
+PACKAGE_JOBS: dict[str, dict[str, Any]] = {}
 LINE_JOB_STATUS: dict[str, str] = {}
 TTS_MODEL: Any = None
 PILOT_INDEX: dict[str, Path] = {}
@@ -227,6 +237,33 @@ def generated_path(line: dict[str, Any]) -> Path:
     return GENERATED_DIR / line["group_id"] / line["speaker_id"] / f"{line['id']}.wav"
 
 
+def audio_text_marker_path(line: dict[str, Any]) -> Path:
+    return generated_path(line).with_suffix(".json")
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def generated_audio_is_current(line: dict[str, Any], text: str) -> bool:
+    audio = generated_path(line)
+    marker = audio_text_marker_path(line)
+    if not audio.is_file() or not marker.is_file():
+        return False
+    try:
+        return json.loads(marker.read_text(encoding="utf-8")).get("text_sha256") == text_hash(text)
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
+def effective_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
+    return state["polish_text_overrides"].get(str(line["strref"]), line["polish_text"])
+
+
+def excluded_strrefs(state: dict[str, Any]) -> set[int]:
+    return {int(value) for value in state["excluded_strrefs"]}
+
+
 def pilot_path(line: dict[str, Any]) -> Path | None:
     resref = line.get("resref")
     if not resref or not PILOT_DIR.is_dir():
@@ -234,9 +271,10 @@ def pilot_path(line: dict[str, Any]) -> Path | None:
     return PILOT_INDEX.get(resref.upper())
 
 
-def active_audio(line: dict[str, Any]) -> Path | None:
+def active_audio(line: dict[str, Any], state: dict[str, Any] | None = None) -> Path | None:
     generated = generated_path(line)
-    if generated.is_file():
+    selected_state = state or state_snapshot()
+    if generated_audio_is_current(line, effective_polish_text(line, selected_state)):
         return generated
     pilot = pilot_path(line)
     return pilot if pilot and pilot.is_file() else None
@@ -248,13 +286,20 @@ def line_status(line: dict[str, Any], state: dict[str, Any]) -> str:
         return job_status
     if line["id"] in state["approved_ids"]:
         return "approved"
-    return "generated" if active_audio(line) else "waiting"
+    return "generated" if active_audio(line, state) else "waiting"
 
 
 def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
-    audio = active_audio(line)
+    polish_text = effective_polish_text(line, state)
+    audio = active_audio(line, state)
+    excluded = line["strref"] in excluded_strrefs(state)
     return {
         **line,
+        "polish_text": polish_text,
+        "source_polish_text": line["polish_text"],
+        "polish_text_missing": not has_polish_text(polish_text),
+        "translation_overridden": str(line["strref"]) in state["polish_text_overrides"],
+        "excluded": excluded,
         "selected": line["id"] in state["selected_ids"],
         "status": line_status(line, state),
         "original_audio_url": f"/api/media/original/{line['id']}" if line["original_audio"] else None,
@@ -264,9 +309,163 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
 
 def counts_for_lines(lines: list[dict[str, Any]]) -> dict[str, int]:
     state = state_snapshot()
-    generated = sum(active_audio(line) is not None for line in lines)
+    generated = sum(active_audio(line, state) is not None for line in lines)
     approved = sum(line["id"] in state["approved_ids"] for line in lines)
     return {"total": len(lines), "generated": generated, "approved": approved}
+
+
+def canonical_package_lines() -> list[dict[str, Any]]:
+    by_strref: dict[int, dict[str, Any]] = {}
+    for line in LINES:
+        if line.get("canonical_for_package") and line.get("resref"):
+            by_strref.setdefault(line["strref"], line)
+    return list(by_strref.values())
+
+
+def package_resref(line: dict[str, Any]) -> str:
+    return str(line["resref"]).upper()[:8]
+
+
+def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
+    state = state or state_snapshot()
+    rows = canonical_package_lines()
+    excluded = excluded_strrefs(state)
+    included = [line for line in rows if line["strref"] not in excluded]
+    missing_text = [line for line in included if not has_polish_text(effective_polish_text(line, state))]
+    missing_audio = [line for line in included if not generated_audio_is_current(line, effective_polish_text(line, state))]
+    resref_texts: dict[str, set[str]] = {}
+    for line in included:
+        key = package_resref(line)
+        resref_texts.setdefault(key, set()).add(effective_polish_text(line, state))
+    resref_sources: dict[str, set[str]] = {}
+    for line in included:
+        key = package_resref(line)
+        resref_sources.setdefault(key, set()).add(str(line["resref"]).upper())
+    conflicting_resrefs = sum(len(texts) > 1 for texts in resref_texts.values())
+    colliding_resrefs = sum(len(names) > 1 for names in resref_sources.values())
+    blockers = []
+    if missing_text:
+        blockers.append({"code": "missing_text", "count": len(missing_text), "message": "Uzupełnij lub wyklucz wszystkie brakujące teksty polskie."})
+    if missing_audio:
+        blockers.append({"code": "missing_audio", "count": len(missing_audio), "message": "Wygeneruj wszystkie polskie nagrania dla kwestii uwzględnianych w paczce."})
+    if conflicting_resrefs:
+        blockers.append({"code": "conflicting_resref", "count": conflicting_resrefs, "message": "Ten sam ResRef ma różne polskie teksty; gra nie może odtworzyć dwóch plików pod tą samą nazwą."})
+    if colliding_resrefs:
+        blockers.append({"code": "resref_collision", "count": colliding_resrefs, "message": "Skrócenie długich nazw ResRef powoduje kolizję nazw zasobów."})
+    if not WEIDU_EXE.is_file():
+        blockers.append({"code": "missing_weidu", "count": 1, "message": "Nie znaleziono lokalnego WeiDU w .tools/weidu-v250."})
+    return {"total": len(rows), "included": len(included), "excluded": len(rows) - len(included), "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
+
+
+def write_package_scaffold(work_dir: Path) -> tuple[Path, Path, Path, list[str]]:
+    root = work_dir / "PST_PL_Voices"
+    audio_root = root / "audio"
+    tra_root = root / "tra" / "pl_PL"
+    tra_root.mkdir(parents=True)
+    (work_dir / "setup-PST_PL_Voices.exe").write_bytes(WEIDU_EXE.read_bytes())
+    (tra_root / "setup.tra").write_text("@1 = ~Towarzysze~\n@2 = ~Ważni NPC~\n@3 = ~NPC poboczni~\n@4 = ~NPC pomniejsi~\n", encoding="utf-8")
+    tp2 = ["BACKUP ~PST_PL_Voices/backup~", "AUTHOR ~Polski dubbing fanowski~", "VERSION ~v0.1~", "LANGUAGE ~Polski~ ~pl_PL~ ~PST_PL_Voices/tra/pl_PL/setup.tra~", ""]
+    return audio_root, tra_root, work_dir, tp2
+
+
+def write_package_component(group_id: str, component: int, rows: list[dict[str, Any]], state: dict[str, Any], roots: tuple[Path, Path, Path, list[str]], job_id: str) -> None:
+    audio_root, tra_root, work_dir, tp2 = roots
+    group_rows = sorted((line for line in rows if line["group_id"] == group_id), key=lambda item: item["strref"])
+    tp2.extend([f"BEGIN @{component}", f"COPY ~PST_PL_Voices/audio/{group_id}~ ~override~", f"LOAD_TRA ~PST_PL_Voices/tra/pl_PL/{group_id}.tra~"])
+    tra_lines = []
+    copied_resrefs: set[str] = set()
+    group_audio = audio_root / group_id
+    group_audio.mkdir(parents=True, exist_ok=True)
+    for line in group_rows:
+        strref = line["strref"]
+        resref = package_resref(line)
+        text = effective_polish_text(line, state).replace("~", "~~")
+        if not generated_audio_is_current(line, effective_polish_text(line, state)):
+            raise RuntimeError(f"Nagranie dla StrRef {strref} zmieniło się podczas kompilacji.")
+        tra_lines.append(f"@{strref} = ~{text}~ [{resref}]")
+        tp2.append(f"STRING_SET {strref} @{strref}")
+        if resref not in copied_resrefs:
+            convert_game_audio(generated_path(line), group_audio / f"{resref}.WAV")
+            copied_resrefs.add(resref)
+        with JOB_LOCK:
+            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "completed": PACKAGE_JOBS[job_id]["completed"] + 1}
+    (tra_root / f"{group_id}.tra").write_text("\n".join(tra_lines) + "\n", encoding="utf-8")
+    tp2.append("")
+
+
+def convert_game_audio(source: Path, destination: Path) -> None:
+    import numpy
+    import soundfile
+    from scipy.signal import resample_poly
+
+    audio, sample_rate = soundfile.read(source, dtype="float32", always_2d=True)
+    mono = audio.mean(axis=1) if audio.shape[1] > 1 else audio[:, 0]
+    divisor = math.gcd(sample_rate, 22050)
+    converted = resample_poly(mono, 22050 // divisor, sample_rate // divisor) if sample_rate != 22050 else mono
+    soundfile.write(destination, numpy.clip(converted, -1.0, 1.0), 22050, format="OGG", subtype="VORBIS")
+
+
+def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str) -> None:
+    roots = write_package_scaffold(work_dir)
+    for group_id, component in (("companions", 1), ("key_npcs", 2), ("side_npcs", 3), ("minor_npcs", 4)):
+        write_package_component(group_id, component, rows, state, roots, job_id)
+    _, _, _, tp2 = roots
+    (work_dir / "setup-PST_PL_Voices.tp2").write_text("\n".join(tp2), encoding="utf-8")
+
+
+def archive_package(work_dir: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    archive = PACKAGE_DIR / f"PST_PL_Voices_{stamp}.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as output:
+        for path in sorted(work_dir.rglob("*")):
+            if path.is_file():
+                output.write(path, path.relative_to(work_dir).as_posix())
+    return archive
+
+
+def cleanup_package_workdir(work_dir: Path, job_id: str) -> None:
+    if not work_dir.exists():
+        return
+    try:
+        shutil.rmtree(work_dir)
+    except OSError as error:
+        LOGGER.warning("Nie udało się usunąć stagingu paczki %s: %s", job_id, error)
+        with JOB_LOCK:
+            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "cleanup_warning": str(error)}
+
+
+def package_text_state_matches(state: dict[str, Any]) -> bool:
+    current = state_snapshot()
+    return (
+        current["polish_text_overrides"] == state["polish_text_overrides"]
+        and excluded_strrefs(current) == excluded_strrefs(state)
+    )
+
+
+def build_package_archive(job_id: str) -> None:
+    work_dir = PACKAGE_DIR / f".build-{job_id}"
+    try:
+        with JOB_LOCK:
+            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "running"}
+        with GENERATION_LOCK:
+            state = state_snapshot()
+            rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
+            readiness = package_readiness(state)
+            if not readiness["ready"]:
+                raise RuntimeError("Paczka nie jest gotowa: " + "; ".join(blocker["message"] for blocker in readiness["blockers"]))
+            work_dir.mkdir(parents=True, exist_ok=False)
+            write_package_sources(work_dir, rows, state, job_id)
+            if not package_text_state_matches(state):
+                raise RuntimeError("Teksty lub wykluczenia zmieniły się podczas kompilacji. Uruchom ją ponownie.")
+            archive = archive_package(work_dir)
+        with JOB_LOCK:
+            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "completed", "completed": len(rows), "archive": archive.name, "download_url": "/api/package/download/" + archive.name}
+    except Exception as error:
+        LOGGER.exception("Błąd budowania pakietu %s", job_id)
+        with JOB_LOCK:
+            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "failed", "error": str(error)}
+    finally:
+        cleanup_package_workdir(work_dir, job_id)
 
 
 app = FastAPI(
@@ -298,13 +497,14 @@ def home() -> FileResponse:
 @app.get("/api/summary")
 def summary() -> dict[str, Any]:
     state = state_snapshot()
-    generated = sum(active_audio(line) is not None for line in LINES)
+    generated = sum(active_audio(line, state) is not None for line in LINES)
     approved = sum(line["id"] in state["approved_ids"] for line in LINES)
     queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
     group_stats = []
     for group_id, group_name in (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi")):
         group_lines = [line for line in LINES if line["group_id"] == group_id]
         group_stats.append({"id": group_id, "name": group_name, **counts_for_lines(group_lines)})
+    missing_strrefs = {line["strref"] for line in canonical_package_lines() if not has_polish_text(effective_polish_text(line, state))}
     return {
         "total": len(LINES),
         "characters": len(CHARACTER_BY_ID),
@@ -314,6 +514,7 @@ def summary() -> dict[str, Any]:
         "queued": queued,
         "group_stats": group_stats,
         "conflicting_strrefs": MANIFEST["summary"]["conflicting_strrefs"],
+        "missing_polish_text": len(missing_strrefs),
     }
 
 
@@ -323,6 +524,44 @@ def report() -> dict[str, Any]:
     if not report_path.is_file():
         return {"summary": MANIFEST["summary"], "conflicts": []}
     return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/package/readiness")
+def get_package_readiness() -> dict[str, Any]:
+    return package_readiness()
+
+
+@app.post("/api/package/build")
+def start_package_build() -> dict[str, Any]:
+    readiness = package_readiness()
+    if not readiness["ready"]:
+        raise HTTPException(status_code=409, detail={"message": "Paczka nie jest jeszcze gotowa.", "readiness": readiness})
+    with JOB_LOCK:
+        if any(job["state"] in {"queued", "running"} for job in PACKAGE_JOBS.values()):
+            raise HTTPException(status_code=409, detail="Kompilowanie paczki już trwa.")
+        job_id = uuid.uuid4().hex
+        PACKAGE_JOBS[job_id] = {"id": job_id, "state": "queued", "total": readiness["included"], "completed": 0}
+        threading.Thread(target=build_package_archive, args=(job_id,), daemon=True).start()
+    return {"job_id": job_id, "total": readiness["included"]}
+
+
+@app.get("/api/package/build/{job_id}")
+def package_build_status(job_id: str) -> dict[str, Any]:
+    with JOB_LOCK:
+        job = PACKAGE_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nie znaleziono zadania kompilacji.")
+        return copy.deepcopy(job)
+
+
+@app.get("/api/package/download/{filename}")
+def download_package(filename: str) -> FileResponse:
+    if not re.fullmatch(r"PST_PL_Voices_\d{8}_\d{6}_\d{6}\.zip", filename):
+        raise HTTPException(status_code=400, detail="Nieprawidłowa nazwa paczki.")
+    path = (PACKAGE_DIR / filename).resolve()
+    if path.parent != PACKAGE_DIR.resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono gotowej paczki.")
+    return FileResponse(path, filename=filename, media_type="application/zip")
 
 
 @app.get("/api/characters")
@@ -352,22 +591,26 @@ def dialogues(
     speaker_id: str | None = None,
     group_id: str | None = None,
     q: str = "",
+    missing_only: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(35, ge=1, le=100),
 ) -> dict[str, Any]:
     normalized_query = q.strip().casefold()
+    state = state_snapshot()
+    excluded = excluded_strrefs(state)
     filtered = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
+    if missing_only:
+        filtered = [line for line in filtered if not has_polish_text(effective_polish_text(line, state)) and line["strref"] not in excluded]
     if normalized_query:
         filtered = [
             line for line in filtered
             if normalized_query in line["english_text"].casefold()
-            or normalized_query in line["polish_text"].casefold()
+            or normalized_query in effective_polish_text(line, state).casefold()
             or normalized_query in str(line["strref"])
             or normalized_query in line["speaker_name"].casefold()
         ]
     total = len(filtered)
     start = (page - 1) * page_size
-    state = state_snapshot()
     return {
         "items": [line_view(line, state) for line in filtered[start : start + page_size]],
         "page": page,
@@ -375,6 +618,38 @@ def dialogues(
         "total": total,
         "pages": max(1, (total + page_size - 1) // page_size),
     }
+
+
+@app.put("/api/dialogues/{line_id}/translation")
+def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    if not line:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    strref_key = str(line["strref"])
+    if isinstance(payload.get("text"), str):
+        text = payload["text"].strip()
+        if len(text) > 4000 or not has_polish_text(text):
+            raise HTTPException(status_code=400, detail="Wpisz poprawny polski tekst (maksymalnie 4000 znaków).")
+        def transform(current: dict[str, Any]) -> dict[str, Any]:
+            affected = {item["id"] for item in LINES if item["strref"] == line["strref"]}
+            approved = [item_id for item_id in current["approved_ids"] if item_id not in affected]
+            return {
+                **current,
+                "polish_text_overrides": {**current["polish_text_overrides"], strref_key: text},
+                "excluded_strrefs": [value for value in current["excluded_strrefs"] if int(value) != line["strref"]],
+                "approved_ids": approved,
+            }
+        updated = update_state(transform)
+    elif isinstance(payload.get("excluded"), bool):
+        def transform(current: dict[str, Any]) -> dict[str, Any]:
+            excluded = excluded_strrefs(current)
+            excluded.add(line["strref"]) if payload["excluded"] else excluded.discard(line["strref"])
+            selected = [item_id for item_id in current["selected_ids"] if LINE_BY_ID[item_id]["strref"] != line["strref"]]
+            return {**current, "excluded_strrefs": sorted(excluded), "selected_ids": selected}
+        updated = update_state(transform)
+    else:
+        raise HTTPException(status_code=400, detail="Wymagane jest pole text albo excluded.")
+    return line_view(line, updated)
 
 
 @app.put("/api/selection")
@@ -386,13 +661,16 @@ def update_selection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if any(line_id not in LINE_BY_ID for line_id in ids):
         raise HTTPException(status_code=400, detail="Lista zawiera nieznany identyfikator dialogu.")
 
+    state = state_snapshot()
+    excluded = excluded_strrefs(state)
+    eligible_ids = {line_id for line_id in ids if has_polish_text(effective_polish_text(LINE_BY_ID[line_id], state)) and LINE_BY_ID[line_id]["strref"] not in excluded}
     def transform(state: dict[str, Any]) -> dict[str, Any]:
         selected_ids = set(state["selected_ids"])
-        selected_ids.update(ids) if selected else selected_ids.difference_update(ids)
+        selected_ids.update(eligible_ids) if selected else selected_ids.difference_update(ids)
         return {**state, "selected_ids": sorted(selected_ids)}
 
     updated = update_state(transform)
-    return {"selected": len(updated["selected_ids"])}
+    return {"selected": len(updated["selected_ids"]), "skipped": len(ids) - len(eligible_ids) if selected else 0}
 
 
 @app.delete("/api/selection")
@@ -595,6 +873,10 @@ def voice_sample_audio(speaker_id: str, sample_id: str, request: Request) -> Str
 def review_line(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if line_id not in LINE_BY_ID or not isinstance(payload.get("approved"), bool):
         raise HTTPException(status_code=400, detail="Nieprawidłowa kwestia albo brak pola approved.")
+    line = LINE_BY_ID[line_id]
+    state = state_snapshot()
+    if payload["approved"] and not generated_audio_is_current(line, effective_polish_text(line, state)):
+        raise HTTPException(status_code=409, detail="Najpierw wygeneruj audio dla aktualnego tekstu polskiego.")
 
     def transform(state: dict[str, Any]) -> dict[str, Any]:
         approved_ids = set(state["approved_ids"])
@@ -618,7 +900,13 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
             raise HTTPException(status_code=400, detail="Zaznacz przynajmniej jedną kwestię do wygenerowania.")
         if any(line_id not in LINE_BY_ID for line_id in requested_ids):
             raise HTTPException(status_code=400, detail="Lista zawiera nieznany identyfikator dialogu.")
-        eligible = [LINE_BY_ID[line_id] for line_id in dict.fromkeys(requested_ids) if not LINE_BY_ID[line_id]["polish_text_missing"]]
+        excluded = excluded_strrefs(state)
+        eligible = [
+            {**LINE_BY_ID[line_id], "polish_text": effective_polish_text(LINE_BY_ID[line_id], state)}
+            for line_id in dict.fromkeys(requested_ids)
+            if LINE_BY_ID[line_id]["strref"] not in excluded
+            and has_polish_text(effective_polish_text(LINE_BY_ID[line_id], state))
+        ]
         if not eligible:
             raise HTTPException(status_code=400, detail="Wybrane kwestie nie mają polskiego tekstu.")
 
@@ -688,6 +976,10 @@ def run_generation(job_id: str, lines: list[dict[str, Any]]) -> None:
                     temporary = destination.with_name(destination.stem + ".tmp.wav")
                     soundfile.write(temporary, audio, model.tts_model.sample_rate, subtype="PCM_16", format="WAV")
                     temporary.replace(destination)
+                    marker = audio_text_marker_path(line)
+                    marker_temporary = marker.with_suffix(".tmp.json")
+                    marker_temporary.write_text(json.dumps({"text_sha256": text_hash(line["polish_text"])}), encoding="utf-8")
+                    marker_temporary.replace(marker)
                     LINE_JOB_STATUS[line["id"]] = "generated"
                     with JOB_LOCK:
                         JOBS[job_id] = {**JOBS[job_id], "completed": index}
@@ -760,7 +1052,7 @@ def generated_audio(line_id: str, request: Request) -> StreamingResponse:
     line = LINE_BY_ID.get(line_id)
     if not line:
         raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
-    path = active_audio(line)
+    path = active_audio(line, state_snapshot())
     if not path:
         raise HTTPException(status_code=404, detail="Polskie nagranie nie zostało jeszcze wygenerowane.")
     return audio_response(path, "audio/wav", request)
