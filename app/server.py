@@ -57,20 +57,26 @@ def load_manifest() -> dict[str, Any]:
 
 def load_project_translations() -> dict[str, Any]:
     if not PROJECT_TRANSLATIONS_PATH.is_file():
-        return {"translations": {}, "excluded_strrefs": []}
+        return {"translations": {}, "excluded_strrefs": [], "silent_strrefs": []}
     try:
         data = json.loads(PROJECT_TRANSLATIONS_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise RuntimeError(f"Nie można wczytać tłumaczeń projektu: {PROJECT_TRANSLATIONS_PATH}") from error
     translations = data.get("translations") if isinstance(data, dict) else None
-    excluded = data.get("excluded_strrefs") if isinstance(data, dict) else None
-    if not isinstance(translations, dict) or not isinstance(excluded, list):
+    excluded = data.get("excluded_strrefs", []) if isinstance(data, dict) else None
+    silent = data.get("silent_strrefs", []) if isinstance(data, dict) else None
+    if not isinstance(translations, dict) or not isinstance(excluded, list) or not isinstance(silent, list):
         raise RuntimeError(f"Nieprawidłowy format tłumaczeń projektu: {PROJECT_TRANSLATIONS_PATH}")
-    if any(not str(key).isdigit() or not isinstance(value, str) or not has_polish_text(value) for key, value in translations.items()):
+    silent_ids = {str(value) for value in silent if str(value).isdigit()}
+    if len(silent_ids) != len(silent):
+        raise RuntimeError(f"Nieprawidłowy wpis ciszy projektu: {PROJECT_TRANSLATIONS_PATH}")
+    if any(not str(key).isdigit() or not isinstance(value, str) or not (has_polish_text(value) or (str(key) in silent_ids and value.strip() == ".")) for key, value in translations.items()):
         raise RuntimeError(f"Nieprawidłowy wpis tłumaczenia projektu: {PROJECT_TRANSLATIONS_PATH}")
     if any(not str(value).isdigit() for value in excluded):
         raise RuntimeError(f"Nieprawidłowy wpis wykluczenia projektu: {PROJECT_TRANSLATIONS_PATH}")
-    return {"translations": translations, "excluded_strrefs": [int(value) for value in excluded]}
+    if any(str(value) not in translations or translations[str(value)].strip() != "." for value in silent):
+        raise RuntimeError(f"Cichy wpis musi mieć kropkę jako tekst: {PROJECT_TRANSLATIONS_PATH}")
+    return {"translations": translations, "excluded_strrefs": [int(value) for value in excluded], "silent_strrefs": [int(value) for value in silent]}
 
 
 def is_local_mutation_origin(request: Request, origin: str | None) -> bool:
@@ -102,6 +108,7 @@ MANIFEST = load_manifest()
 PROJECT_TRANSLATIONS = load_project_translations()
 PROJECT_POLISH_TEXT_OVERRIDES = PROJECT_TRANSLATIONS["translations"]
 PROJECT_EXCLUDED_STRREFS = set(PROJECT_TRANSLATIONS["excluded_strrefs"])
+PROJECT_SILENT_STRREFS = set(PROJECT_TRANSLATIONS["silent_strrefs"])
 LINES = MANIFEST["lines"]
 LINE_BY_ID = {line["id"]: line for line in LINES}
 CHARACTER_BY_ID = {character["speaker_id"]: character for character in MANIFEST["characters"]}
@@ -285,6 +292,10 @@ def effective_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
     return state["polish_text_overrides"].get(strref_key, PROJECT_POLISH_TEXT_OVERRIDES.get(strref_key, line["polish_text"]))
 
 
+def is_silent_strref(line: dict[str, Any], state: dict[str, Any]) -> bool:
+    return line["strref"] in PROJECT_SILENT_STRREFS and effective_polish_text(line, state).strip() == "."
+
+
 def excluded_strrefs(state: dict[str, Any]) -> set[int]:
     excluded = {int(value) for value in state.get("excluded_strrefs", [])}
     included = {int(value) for value in state.get("included_strrefs", [])}
@@ -311,6 +322,8 @@ def line_status(line: dict[str, Any], state: dict[str, Any]) -> str:
     job_status = LINE_JOB_STATUS.get(line["id"])
     if job_status in {"queued", "generating", "error"}:
         return job_status
+    if is_silent_strref(line, state):
+        return "silent"
     if line["id"] in state["approved_ids"]:
         return "approved"
     return "generated" if active_audio(line, state) else "waiting"
@@ -324,7 +337,8 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         **line,
         "polish_text": polish_text,
         "source_polish_text": line["polish_text"],
-        "polish_text_missing": not has_polish_text(polish_text),
+        "polish_text_missing": not has_polish_text(polish_text) and not is_silent_strref(line, state),
+        "silent_audio": is_silent_strref(line, state),
         "translation_overridden": str(line["strref"]) in state["polish_text_overrides"] or str(line["strref"]) in PROJECT_POLISH_TEXT_OVERRIDES,
         "excluded": excluded,
         "resref_exceeds_limit": len(str(line.get("resref") or "")) > 8,
@@ -338,7 +352,7 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
 
 def counts_for_lines(lines: list[dict[str, Any]]) -> dict[str, int]:
     state = state_snapshot()
-    generated = sum(active_audio(line, state) is not None for line in lines)
+    generated = sum(active_audio(line, state) is not None or is_silent_strref(line, state) for line in lines)
     approved = sum(line["id"] in state["approved_ids"] for line in lines)
     return {"total": len(lines), "generated": generated, "approved": approved}
 
@@ -361,12 +375,12 @@ def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
     rows = canonical_package_lines()
     excluded = excluded_strrefs(state)
     included = [line for line in rows if line["strref"] not in excluded]
-    missing_text = [line for line in included if not has_polish_text(effective_polish_text(line, state))]
-    missing_audio = [line for line in included if not generated_audio_is_current(line, effective_polish_text(line, state))]
-    resref_texts: dict[str, set[str]] = {}
+    missing_text = [line for line in included if not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state)]
+    missing_audio = [line for line in included if not is_silent_strref(line, state) and not generated_audio_is_current(line, effective_polish_text(line, state))]
+    resref_texts: dict[str, set[tuple[str, bool]]] = {}
     for line in included:
         key = package_resref(line)
-        resref_texts.setdefault(key, set()).add(effective_polish_text(line, state))
+        resref_texts.setdefault(key, set()).add((effective_polish_text(line, state), is_silent_strref(line, state)))
     resref_sources: dict[str, set[str]] = {}
     unsupported_resrefs: set[str] = set()
     for line in included:
@@ -390,7 +404,7 @@ def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
         blockers.append({"code": "unsupported_resref", "count": len(unsupported_resrefs), "message": "Długie źródłowe ResRefy nie mają zatwierdzonego mapowania do ośmiu znaków."})
     if not WEIDU_EXE.is_file():
         blockers.append({"code": "missing_weidu", "count": 1, "message": "Nie znaleziono lokalnego WeiDU w .tools/weidu-v250."})
-    return {"total": len(rows), "included": len(included), "excluded": len(rows) - len(included), "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
+    return {"total": len(rows), "included": len(included), "excluded": len(rows) - len(included), "silent": sum(is_silent_strref(line, state) for line in included), "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
 
 
 def write_package_scaffold(work_dir: Path) -> tuple[Path, Path, Path, list[str]]:
@@ -416,12 +430,17 @@ def write_package_component(group_id: str, component: int, rows: list[dict[str, 
         strref = line["strref"]
         resref = package_resref(line)
         text = effective_polish_text(line, state).replace("~", "~~")
-        if not generated_audio_is_current(line, effective_polish_text(line, state)):
+        silent_audio = is_silent_strref(line, state)
+        if not silent_audio and not generated_audio_is_current(line, effective_polish_text(line, state)):
             raise RuntimeError(f"Nagranie dla StrRef {strref} zmieniło się podczas kompilacji.")
         tra_lines.append(f"@{strref} = ~{text}~ [{resref}]")
         tp2.append(f"STRING_SET {strref} @{strref}")
         if resref not in copied_resrefs:
-            convert_game_audio(generated_path(line), group_audio / f"{resref}.WAV")
+            destination = group_audio / f"{resref}.WAV"
+            if silent_audio:
+                write_silent_game_audio(destination)
+            else:
+                convert_game_audio(generated_path(line), destination)
             copied_resrefs.add(resref)
         with JOB_LOCK:
             PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "completed": PACKAGE_JOBS[job_id]["completed"] + 1}
@@ -439,6 +458,12 @@ def convert_game_audio(source: Path, destination: Path) -> None:
     divisor = math.gcd(sample_rate, 22050)
     converted = resample_poly(mono, 22050 // divisor, sample_rate // divisor) if sample_rate != 22050 else mono
     soundfile.write(destination, numpy.clip(converted, -1.0, 1.0), 22050, format="OGG", subtype="VORBIS")
+
+
+def write_silent_game_audio(destination: Path) -> None:
+    import numpy
+
+    sf.write(destination, numpy.zeros(2205, dtype=numpy.float32), 22050, format="OGG", subtype="VORBIS")
 
 
 def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str) -> None:
@@ -533,7 +558,7 @@ def home() -> FileResponse:
 @app.get("/api/summary")
 def summary() -> dict[str, Any]:
     state = state_snapshot()
-    generated = sum(active_audio(line, state) is not None for line in LINES)
+    generated = sum(active_audio(line, state) is not None or is_silent_strref(line, state) for line in LINES)
     approved = sum(line["id"] in state["approved_ids"] for line in LINES)
     queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
     group_stats = []
@@ -544,7 +569,7 @@ def summary() -> dict[str, Any]:
     missing_strrefs = {
         line["strref"]
         for line in canonical_package_lines()
-        if line["strref"] not in excluded and not has_polish_text(effective_polish_text(line, state))
+        if line["strref"] not in excluded and not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state)
     }
     long_resref_count = sum(len(str(line.get("resref") or "")) > 8 for line in canonical_package_lines())
     return {
@@ -646,7 +671,7 @@ def dialogues(
     if long_resref_only:
         filtered = [line for line in filtered if len(str(line.get("resref") or "")) > 8]
     if missing_only:
-        filtered = [line for line in filtered if not has_polish_text(effective_polish_text(line, state)) and line["strref"] not in excluded]
+        filtered = [line for line in filtered if not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state) and line["strref"] not in excluded]
     if normalized_query:
         filtered = [
             line for line in filtered
@@ -720,7 +745,7 @@ def update_selection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
     state = state_snapshot()
     excluded = excluded_strrefs(state)
-    eligible_ids = {line_id for line_id in ids if has_polish_text(effective_polish_text(LINE_BY_ID[line_id], state)) and LINE_BY_ID[line_id]["strref"] not in excluded}
+    eligible_ids = {line_id for line_id in ids if has_polish_text(effective_polish_text(LINE_BY_ID[line_id], state)) and not is_silent_strref(LINE_BY_ID[line_id], state) and LINE_BY_ID[line_id]["strref"] not in excluded}
     def transform(state: dict[str, Any]) -> dict[str, Any]:
         selected_ids = set(state["selected_ids"])
         selected_ids.update(eligible_ids) if selected else selected_ids.difference_update(ids)
@@ -993,6 +1018,7 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
             for line_id in dict.fromkeys(requested_ids)
             if LINE_BY_ID[line_id]["strref"] not in excluded
             and has_polish_text(effective_polish_text(LINE_BY_ID[line_id], state))
+            and not is_silent_strref(LINE_BY_ID[line_id], state)
         ]
         if not eligible:
             raise HTTPException(status_code=400, detail="Wybrane kwestie nie mają polskiego tekstu.")

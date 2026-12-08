@@ -26,13 +26,13 @@ Otwórz `http://127.0.0.1:8765`. Serwer nasłuchuje wyłącznie na loopback. Wym
 
 ## Zawartość źródeł na tej instalacji
 
-Manifest zbudowany 8 grudnia 2026 r. zawiera 14 404 kwestie dla 480 postaci: 2 401 towarzyszy, 749 ważnych NPC, 1 284 NPC pobocznych i 9 970 NPC pomniejszych. Wszystkie wpisy mają ResRef i istniejące nagranie źródłowe. 78 kanonicznych StrRefów ma tekst zastępczy w polskim TLK: 69 to `.`, siedem `[no text]`, jeden `NULL NODE` i jeden `(.)`. W interfejsie można dodać tłumaczenie albo jawnie wykluczyć wpis z paczki; tekst zastępczy nie może trafić do generatora.
+Manifest zbudowany 8 grudnia 2026 r. zawiera 14 404 kwestie dla 480 postaci: 2 401 towarzyszy, 749 ważnych NPC, 1 284 NPC pobocznych i 9 970 NPC pomniejszych. Wszystkie wpisy mają ResRef i istniejące nagranie źródłowe. 78 kanonicznych StrRefów ma tekst zastępczy w polskim TLK: 69 to `.`, siedem `[no text]`, jeden `NULL NODE` i jeden `(.)`. Czterdzieści trzy wpisy oznaczone w angielskim modzie jako Null/Empty/Blank node, NULL albo brak tekstu zachowują kropkę i otrzymują w paczce prawidłowy plik Ogg Vorbis z 0,1 sekundy ciszy; nie trafiają do TTS. Pozostałe wymagają polskiego tekstu albo jawnego wykluczenia.
 
 21 StrRefów z wieloma ResRefami jest przypisanych według ostatniego `STRING_SET` w komponencie `BEGIN @4` moda EN. Raport zawiera kandydatów, wybór i zasoby DLG z gry. Szczegóły są w [audycie mapowania](research-weidu-audio-packaging.md).
 
 Dwa oryginalne ResRefy moda EN przekraczają limit 8 znaków (`HA106497V`, `VH106513V`). Filtr „Długie ResRefy” pokazuje je, a karta zachowuje nazwę źródłową i obok pokazuje jawne mapowanie używane w polskiej paczce (`HA106497`, `VH106513`). Kompilator wpisuje tę samą ośmioznakową nazwę w nawiasie TRA i nazwie pliku WAV, więc po instalacji wpis TLK wskazuje istniejący zasób audio. Nieznane długie ResRefy blokują kompilację do czasu dodania jawnego mapowania. To naprawia polską paczkę; nie zmienia źródłowej paczki EN.
 
-Tłumaczenia uzupełniające i celowe wykluczenia pustych wpisów są śledzone w Git w `translations/pl_PL/dialogue-overrides.json`. Plik zawiera polskie wersje 35 brakujących tekstów oraz 43 techniczne znaczniki pustych węzłów/braku tekstu wyłączone z paczki audio. Nie modyfikuje to binarnego `pl_PL/dialog.tlk` gry.
+Tłumaczenia uzupełniające i oznaczenia ciszy są śledzone w Git w `translations/pl_PL/dialogue-overrides.json`. Plik zawiera 35 polskich wersji brakujących tekstów oraz 43 wpisy z kropką oznaczone jako cisza. Nie modyfikuje to binarnego `pl_PL/dialog.tlk` gry.
 
 ## Tekst i kompilowanie paczki
 
