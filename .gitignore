@@ -5,6 +5,7 @@
 
 # Local tools, TTS models and generated material.
 /.venv/
+/.venv-voices/
 /.tools/
 /models/
 /audio/
@@ -23,6 +24,9 @@
 *.ogg
 *.onnx
 *.onnx.json
+*.safetensors
+*.pth
+*.ckpt
 
 # Python and editor state.
 __pycache__/

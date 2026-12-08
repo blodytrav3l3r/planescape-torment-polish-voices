@@ -7,7 +7,7 @@ Projekt przygotowuje polskie nagrania TTS dla polskiej wersji Planescape: Tormen
 - Lokalna instalacja gry: `L:\GRY\steamapps\common\Project P`
 - Angielska paczka referencyjna jest lokalnie w `EN/` i celowo wykluczona z Gita. Nie publikujemy jej tekstów, instalatora ani nagrań.
 - Python 3.11, Git, Git LFS i FFmpeg są dostępne na tym komputerze.
-- Piper 1.9.0, dwa polskie głosy do oceny, WeiDU 250.01 i Near Infinity 2.4-20260616 są przygotowane w katalogu projektu.
+- VoxCPM2 2.0.3 jest silnikiem docelowym: ma syntezować polski tekst z angielskich nagrań referencyjnych danej postaci. Komputer ma RTX 4090 24 GB VRAM. WeiDU 250.01 i Near Infinity 2.4-20260616 są przygotowane w katalogu projektu.
 - W repozytorium śledzimy kod, konfigurację przykładową i dokumentację. Gry, modeli głosów, manifestów z dialogami ani wygenerowanych nagrań nie dodajemy do Git.
 
 ## Układ projektu
@@ -21,14 +21,17 @@ Projekt przygotowuje polskie nagrania TTS dla polskiej wersji Planescape: Tormen
 
 ## Środowisko TTS
 
-Wymagany jest Python 3.11+. Zależności instalujemy w `.venv`, bez zmian w systemowym Pythonie:
+Wymagany jest Python 3.11 oraz PyTorch z CUDA dla NVIDIA. Zależności instalujemy w osobnym środowisku `.venv-voices`; cache modelu trafia do ignorowanego `.tools/`:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+python -m venv .venv-voices
+.\.venv-voices\Scripts\python.exe -m pip install --upgrade pip
+.\.venv-voices\Scripts\python.exe -m pip install torch==2.11.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+.\.venv-voices\Scripts\python.exe -m pip install -r requirements-lock.txt
+$env:HF_HOME = (Join-Path $PWD '.tools\huggingface')
 ```
 
-Piper jest lokalnym silnikiem bazowym do pilota. Modele polskich głosów pobieramy do `models/` i weryfikujemy ich `MODEL_CARD`; modeli ani nagrań nie commitujemy.
+VoxCPM2 używa angielskiego audio jako referencji barwy, a docelowym tekstem jest kwestia z polskiego TLK. Nie podstawiamy gotowych polskich głosów Piper. Wagi VoxCPM2 są pobrane do ignorowanego `.tools/huggingface/`; nie dodajemy ich do Gita. Zobacz [badanie klonowania głosu](docs/research-voice-cloning.md) przed użyciem modelu.
 
 ## Bezpieczeństwo danych
 

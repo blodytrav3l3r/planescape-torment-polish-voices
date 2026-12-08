@@ -1,1 +1,1 @@
-piper-tts==1.9.0
+voxcpm==2.0.3

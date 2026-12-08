@@ -36,7 +36,7 @@ W TRA 101 indeksów StrRef występuje wielokrotnie, a 21 indeksów ma przypisane
 
 Obie lokalne tabele TLK (EN i PL) mają taki sam rozmiar słownika: 106,854 wpisy. Odczytałem wpisy polskie dla przykładów z pliku Morte (m.in. StrRef 986, 990, 999, 1012 i 1021); indeksy zawierają odpowiednie polskie kwestie. Sprawdziłem wszystkie 14,402 wpisy TRA z ResRefem audio: ich StrRefy mieszczą się w polskim TLK i każdy wskazuje niepusty tekst. To potwierdza, że mapowanie po StrRef jest dobrym punktem wyjścia dla tej instalacji.
 
-Nie oznacza to, że angielskie audio nadaje się do polskiego moda. Należy wygenerować nowy dźwięk z polskich wpisów TLK. Ponadto autor opisuje rozdzielanie kwestii na narrację i mowę postaci, ale lokalna paczka zawiera gotowe końcowe pliki, nie ścieżki źródłowe, profile głosów ani maszynowy manifest podziału segmentów. Zasady dzielenia angielskich wersów trzeba odtworzyć i sprawdzić na polskiej interpunkcji oraz składni.
+Angielskie audio ma służyć jako referencja barwy dla tej samej postaci — nie jako gotowe polskie kwestie. Mod opisuje wszystkie głosy jako wygenerowane TTS i przypisuje postaciom różne profile; lokalna paczka zawiera gotowe kwestie, ale nie profile. Dla każdej postaci trzeba wybrać czysty fragment z jej angielskich plików i syntezować polski tekst z TLK tym głosem. VoxCPM2 jest obecnym kandydatem: obsługuje polski i angielski, klonowanie barwy z referencji i lokalne uruchomienie. Szczegóły oraz alternatywy opisano w [badaniu klonowania głosu](research-voice-cloning.md). Jakość pary angielski → polski pozostaje do odsłuchowej oceny na pilocie.
 
 ## Plan realizacji
 
@@ -50,9 +50,9 @@ Nie oznacza to, że angielskie audio nadaje się do polskiego moda. Należy wyge
 
 ### Etap 2 — lokalny pilot TTS
 
-1. Ustalić używany przez właściciela lokalny generator i polski model głosu; jeśli generator nie obsługuje polskiego, dopiero wtedy wybrać alternatywę i sprawdzić licencję konkretnego modelu.
-2. Przygotować próbkę 50–100 linii: Morte, Annah, narrator oraz kilka NPC-ów; objąć polskie znaki, dłuższe wypowiedzi, cytaty i tekst z narracją wtrąconą w dialog.
-3. Utrzymać osobne profile dla głównych postaci i narratora; dobór głosów pozostałych postaci można uprościć, bo 477–480 osobnych profili znacznie zwiększy ręczną kontrolę.
+1. Użyć lokalnego VoxCPM2; dla każdego głosu przygotować jedną lub kilka angielskich referencji postaci, a polski tekst brać z TLK. Nie mieszać nagrań różnych postaci w jednej referencji.
+2. Przygotować próbkę 50–100 linii: Morte, Annah, narrator oraz kilka NPC-ów; objąć polskie znaki, dłuższe wypowiedzi, cytaty i tekst z narracją wtrąconą w dialog. Najpierw porównać barwę z angielską referencją, polską wymowę, rytm i stabilność.
+3. Utrzymać mapowanie `postać → referencja audio` w manifeście. Główne postaci i narrator wymagają ręcznej selekcji próbek; dla drugoplanowych wstępnie wybrać reprezentatywne pliki, potem odsłuchać próbkę.
 4. Wygenerować próbki, sprawdzić wymowę, tempo, pauzy, głośność i zrozumiałość. Zmierzyć przepustowość lokalnego sprzętu przed estymacją czasu dla 14 tys. kwestii.
 
 ### Etap 3 — audio i paczka WeiDU
@@ -72,7 +72,7 @@ Nie oznacza to, że angielskie audio nadaje się do polskiego moda. Należy wyge
 
 - **WeiDU** — język PL instalatora, `STRING_SET`, kopia zasobów, bezpieczna instalacja/odinstalowanie. [Oficjalna strona](https://weidu.org/) i [dokumentacja](https://weidu.org/WeiDU/README-WeiDU.html).
 - **Near Infinity** — wizualne sprawdzenie zasobów DLG/TLK/BIFF i zasobów audio w instalacji.
-- **Lokalny TTS z obsługą języka polskiego** — konkretny program/model nie został jeszcze wskazany; istniejący lokalny generator właściciela ma pierwszeństwo, o ile produkuje poprawny polski dźwięk.
+- **VoxCPM2** — lokalny model do syntezy polskiego tekstu z angielską referencją danej postaci; wymagania, licencje i alternatywy opisano w [badaniu klonowania głosu](research-voice-cloning.md).
 - **FFmpeg/FFprobe** — kontrola formatu, kanałów, częstotliwości i konwersja do formatu pilota. Nie konwertować całej paczki przed potwierdzeniem obsługi kontenera w PST:EE.
 - **Python 3** — parsowanie TLK/TRA, manifest, raporty kompletności i kolejkowanie wsadowego TTS.
 - **Audacity lub równoważny edytor** — opcjonalny odsłuch i ręczna kontrola próbek.
@@ -83,7 +83,8 @@ Nie oznacza to, że angielskie audio nadaje się do polskiego moda. Należy wyge
 - 21 powtórzonych StrRefów z różnymi nazwami audio wymaga decyzji o jednym głosie/ResRefie albo bardziej złożonej obsługi w dialogach.
 - Do wyjaśnienia pozostaje różnica 80 plików między deklarowaną liczbą kwestii a lokalną zawartością WAV; nie należy automatycznie tworzyć brakujących plików, zanim nie przejdzie się przez manifest.
 - `.WAV` zawierające Vorbis nie jest zwykłym PCM WAV. Pilot w grze musi potwierdzić, że lokalne pliki są ładowane identycznie.
-- Nie znam jeszcze nazwy lokalnego generatora, modelu, procesora/GPU ani oczekiwanej liczby odrębnych głosów. Nie da się więc uczciwie podać czasu syntezy ani jakości przed pilotem.
+- Audio moda jest referencją barwy stworzoną przez autora moda, a nie oryginalnym głosem polskiego aktora. Przed publiczną dystrybucją trzeba sprawdzić warunki moda, prawa do jego nagrań referencyjnych oraz zasady publikacji wyników.
+- Nie znam jeszcze oczekiwanej liczby odrębnych postaci, które muszą mieć ręcznie wybrane próbki. Czas i jakość syntezy trzeba zmierzyć na pilocie z tym samym modelem i docelowym formatem.
 
 ## Źródła
 
@@ -92,3 +93,5 @@ Nie oznacza to, że angielskie audio nadaje się do polskiego moda. Należy wyge
 - [Nexus Mods — opis procesu generowania głosów](https://www.nexusmods.com/planescapetormentenhancededition/articles/2)
 - [WeiDU — oficjalna strona i najnowsza wersja](https://weidu.org/)
 - [WeiDU — dokumentacja `STRING_SET`, instalatorów i plików TLK](https://weidu.org/WeiDU/README-WeiDU.html)
+- [VoxCPM2 — oficjalne repozytorium i opis klonowania](https://github.com/OpenBMB/VoxCPM)
+- [VoxCPM2 — przewodnik użycia referencji audio](https://voxcpm.readthedocs.io/en/latest/usage_guide.html)
