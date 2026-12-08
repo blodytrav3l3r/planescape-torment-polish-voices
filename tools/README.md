@@ -14,7 +14,6 @@
 
 - VoxCPM2 2.0.3 — docelowy lokalny silnik do syntezy cross-lingual. Referencją dla każdej postaci ma być jej angielskie audio z moda, a tekstem wejściowym polska kwestia. Wagi (Apache-2.0) są pobrane lokalnie do cache `.tools/huggingface/`.
 - PyTorch 2.11.0 + CUDA 12.8 — instalowany w `.venv-voices` dla RTX 4090. Wymaga kompatybilnego sterownika NVIDIA; nie trzeba instalować CUDA Toolkit systemowo.
-- Piper i jego dwa głosy testowe pozostały po wstępnym sprawdzeniu, ale nie są częścią docelowego pipeline'u ani instrukcji instalacji.
 - WeiDU 250.01 — pobrany z [oficjalnego wydania](https://github.com/The-Mod-Elephant/weidu/releases/tag/v250.01) do `.tools/weidu/`.
 - Near Infinity 2.4-20260616 — przenośny pakiet Windows w `.tools/nearinfinity/package`; zawiera własne środowisko Java, więc nic nie trzeba instalować systemowo.
 
