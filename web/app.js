@@ -65,16 +65,23 @@ async function refreshSummary() {
   byId("metricApproved").textContent = formatNumber(data.approved);
   byId("allCount").textContent = formatNumber(data.total);
   updateMissingFilterButton();
-  byId("longResrefFilterButton").textContent = ui.longResrefOnly ? "Pokaż wszystkie ResRefy" : "Długie ResRefy (" + formatNumber(data.long_resref_count) + ")";
+  updateLongResrefFilterButton();
   ui.selected = data.selected;
   renderSelectionCount();
 }
 
 function updateMissingFilterButton() {
   const button = byId("missingFilterButton");
-  button.textContent = ui.missingOnly ? "Pokaż wszystkie" : "Brak polskiego tekstu (" + formatNumber(ui.summary?.missing_polish_text) + ")";
+  button.textContent = "Brak polskiego tekstu (" + formatNumber(ui.summary?.missing_polish_text) + ")";
   button.classList.toggle("active", ui.missingOnly);
   button.setAttribute("aria-pressed", String(ui.missingOnly));
+}
+
+function updateLongResrefFilterButton() {
+  const button = byId("longResrefFilterButton");
+  button.textContent = "Długie ResRefy (" + formatNumber(ui.summary?.long_resref_count) + ")";
+  button.classList.toggle("active", ui.longResrefOnly);
+  button.setAttribute("aria-pressed", String(ui.longResrefOnly));
 }
 
 async function refreshPackageReadiness() {
@@ -437,7 +444,11 @@ function setGroup(groupId) {
   ui.groupId = groupId;
   ui.speakerId = "";
   ui.page = 1;
-  document.querySelectorAll(".group-chip").forEach((button) => button.classList.toggle("active", button.dataset.group === groupId));
+  document.querySelectorAll(".group-chip").forEach((button) => {
+    const selected = button.dataset.group === groupId;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
   renderCharacters();
   renderVoiceProfile();
   refreshDialogues().catch((error) => showToast(error.message, true));
@@ -461,7 +472,7 @@ byId("missingFilterButton").addEventListener("click", () => {
 byId("longResrefFilterButton").addEventListener("click", () => {
   ui.longResrefOnly = !ui.longResrefOnly;
   ui.page = 1;
-  byId("longResrefFilterButton").classList.toggle("active", ui.longResrefOnly);
+  updateLongResrefFilterButton();
   refreshDialogues().catch((error) => showToast(error.message, true));
 });
 byId("selectPageButton").addEventListener("click", () => {

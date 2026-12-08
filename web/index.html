@@ -44,11 +44,11 @@
           <div class="section-title"><div><span class="label">OBSADA</span><h2>Postacie</h2></div><span class="count-badge" id="rosterCount">—</span></div>
           <label class="search-field roster-search"><span>⌕</span><input id="characterSearch" type="search" placeholder="Szukaj postaci…" autocomplete="off"></label>
           <div class="group-filter" id="groupFilters">
-            <button class="group-chip active" data-group="">Wszystkie <span id="allCount">—</span></button>
-            <button class="group-chip" data-group="companions">Towarzysze</button>
-            <button class="group-chip" data-group="key_npcs">Ważni NPC</button>
-            <button class="group-chip" data-group="side_npcs">Poboczni</button>
-            <button class="group-chip" data-group="minor_npcs">Pomniejsi</button>
+            <button class="group-chip active" data-group="" aria-pressed="true">Wszystkie <span id="allCount">—</span></button>
+            <button class="group-chip" data-group="companions" aria-pressed="false">Towarzysze</button>
+            <button class="group-chip" data-group="key_npcs" aria-pressed="false">Ważni NPC</button>
+            <button class="group-chip" data-group="side_npcs" aria-pressed="false">Poboczni</button>
+            <button class="group-chip" data-group="minor_npcs" aria-pressed="false">Pomniejsi</button>
           </div>
           <div class="roster-list" id="characterList"><div class="loading-state">Wczytuję obsadę…</div></div>
           <div class="roster-foot"><span class="legend-dot"></span> Próbka z angielskiego moda</div>
@@ -60,7 +60,7 @@
             <div class="toolbar-controls">
               <label class="search-field dialogue-search"><span>⌕</span><input id="dialogueSearch" type="search" placeholder="Szukaj polskiego lub oryginalnego tekstu…" autocomplete="off"></label>
               <button id="missingFilterButton" class="button button-quiet" aria-pressed="false">Brak polskiego tekstu</button>
-              <button id="longResrefFilterButton" class="button button-quiet" title="Pokaż kwestie, których oryginalny ResRef przekracza limit 8 znaków">Długie ResRefy</button>
+              <button id="longResrefFilterButton" class="button button-quiet" aria-pressed="false" title="Pokaż kwestie, których oryginalny ResRef przekracza limit 8 znaków">Długie ResRefy</button>
               <button id="selectPageButton" class="button button-quiet">Zaznacz stronę</button>
               <button id="generateButton" class="button button-primary" disabled><span>♫</span> Generuj zaznaczone <b id="selectionCount">0</b></button>
             </div>
