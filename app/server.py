@@ -296,6 +296,21 @@ def is_silent_strref(line: dict[str, Any], state: dict[str, Any]) -> bool:
     return line["strref"] in PROJECT_SILENT_STRREFS and effective_polish_text(line, state).strip() == "."
 
 
+def line_is_selectable_for_package(line: dict[str, Any], state: dict[str, Any]) -> bool:
+    return (
+        line["strref"] not in excluded_strrefs(state)
+        and not is_silent_strref(line, state)
+        and has_polish_text(effective_polish_text(line, state))
+    )
+
+
+def canonical_character_lines(speaker_id: str) -> list[dict[str, Any]]:
+    return [
+        line for line in LINES_BY_CHARACTER[speaker_id]
+        if line.get("canonical_for_package") and line.get("canonical_speaker_id") == speaker_id
+    ]
+
+
 def excluded_strrefs(state: dict[str, Any]) -> set[int]:
     excluded = {int(value) for value in state.get("excluded_strrefs", [])}
     included = {int(value) for value in state.get("included_strrefs", [])}
@@ -639,11 +654,16 @@ def characters() -> list[dict[str, Any]]:
     for character in MANIFEST["characters"]:
         speaker_id = character["speaker_id"]
         lines = LINES_BY_CHARACTER[speaker_id]
+        package_lines = canonical_character_lines(speaker_id)
         profile, profile_path, _ = profile_reference(speaker_id)
         result.append(
             {
                 **character,
                 **counts_for_lines(lines),
+                "package_total": len(package_lines),
+                "package_selectable": sum(line_is_selectable_for_package(line, state) for line in package_lines),
+                "package_selected": sum(line["id"] in state["selected_ids"] for line in package_lines),
+                "character_selected": sum(line["id"] in state["selected_ids"] for line in lines),
                 "voice_reference": profile,
                 "voice_reference_url": f"/api/media/voice/{speaker_id}" if profile_path else None,
                 "profile_is_custom": speaker_id in state["voice_profiles"],
@@ -738,21 +758,43 @@ def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dic
 def update_selection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     ids = payload.get("ids")
     selected = payload.get("selected")
-    if not isinstance(ids, list) or not isinstance(selected, bool):
-        raise HTTPException(status_code=400, detail="Wymagane są pola ids (lista) oraz selected (bool).")
-    if any(line_id not in LINE_BY_ID for line_id in ids):
-        raise HTTPException(status_code=400, detail="Lista zawiera nieznany identyfikator dialogu.")
+    speaker_id = payload.get("speaker_id")
+    if not isinstance(selected, bool):
+        raise HTTPException(status_code=400, detail="Wymagane jest pole selected (bool).")
+    if isinstance(speaker_id, str):
+        if speaker_id not in CHARACTER_BY_ID:
+            raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+        target_ids = [line["id"] for line in LINES_BY_CHARACTER[speaker_id]]
+        candidate_ids = [line["id"] for line in canonical_character_lines(speaker_id)]
+        affected_speakers = {speaker_id}
+    else:
+        if not isinstance(ids, list):
+            raise HTTPException(status_code=400, detail="Wymagane jest pole ids (lista) albo speaker_id.")
+        if any(line_id not in LINE_BY_ID for line_id in ids):
+            raise HTTPException(status_code=400, detail="Lista zawiera nieznany identyfikator dialogu.")
+        target_ids = list(dict.fromkeys(ids))
+        candidate_ids = target_ids
+        affected_speakers = {LINE_BY_ID[line_id]["speaker_id"] for line_id in target_ids}
 
-    state = state_snapshot()
-    excluded = excluded_strrefs(state)
-    eligible_ids = {line_id for line_id in ids if has_polish_text(effective_polish_text(LINE_BY_ID[line_id], state)) and not is_silent_strref(LINE_BY_ID[line_id], state) and LINE_BY_ID[line_id]["strref"] not in excluded}
-    def transform(state: dict[str, Any]) -> dict[str, Any]:
-        selected_ids = set(state["selected_ids"])
-        selected_ids.update(eligible_ids) if selected else selected_ids.difference_update(ids)
-        return {**state, "selected_ids": sorted(selected_ids)}
+    def transform(current: dict[str, Any]) -> dict[str, Any]:
+        selected_ids = set(current["selected_ids"])
+        selectable_ids = {line_id for line_id in candidate_ids if line_is_selectable_for_package(LINE_BY_ID[line_id], current)}
+        selected_ids.difference_update(target_ids) if not selected else selected_ids.update(selectable_ids)
+        return {**current, "selected_ids": sorted(selected_ids)}
 
     updated = update_state(transform)
-    return {"selected": len(updated["selected_ids"]), "skipped": len(ids) - len(eligible_ids) if selected else 0}
+    selectable_ids = {line_id for line_id in candidate_ids if line_is_selectable_for_package(LINE_BY_ID[line_id], updated)}
+    selection_summary = {}
+    for affected_speaker in affected_speakers:
+        package_lines = canonical_character_lines(affected_speaker)
+        all_character_lines = LINES_BY_CHARACTER[affected_speaker]
+        selection_summary[affected_speaker] = {
+            "package_total": len(package_lines),
+            "package_selectable": sum(line_is_selectable_for_package(line, updated) for line in package_lines),
+            "package_selected": sum(line["id"] in updated["selected_ids"] for line in package_lines),
+            "character_selected": sum(line["id"] in updated["selected_ids"] for line in all_character_lines),
+        }
+    return {"selected": len(updated["selected_ids"]), "skipped": len(candidate_ids) - len(selectable_ids) if selected else 0, "character_selection": selection_summary}
 
 
 @app.delete("/api/selection")

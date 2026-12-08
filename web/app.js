@@ -124,6 +124,24 @@ function renderCharacters() {
   byId("activeGroupLabel").textContent = groupLabel(ui.groupId);
   const character = activeCharacter();
   byId("activeTitle").textContent = character ? character.speaker_name : (ui.groupId ? ui.characters.find((item) => item.group_id === ui.groupId)?.group_name || "Kwestie" : "Wszystkie kwestie");
+  renderCharacterSelectionButton();
+}
+
+function renderCharacterSelectionButton() {
+  const button = byId("selectCharacterButton");
+  const character = activeCharacter();
+  button.hidden = !character;
+  if (!character) return;
+  const selectable = character.package_selectable || 0;
+  const selected = character.package_selected || 0;
+  const selectedAll = selectable > 0 && selected >= selectable;
+  const deselectOnly = selectable === 0 && (character.character_selected || 0) > 0;
+  button.dataset.selected = String(!selectedAll && !deselectOnly);
+  button.textContent = selectedAll || deselectOnly
+    ? "Odznacz postać (" + formatNumber(character.character_selected || selected) + ")"
+    : "Zaznacz całą postać (" + formatNumber(selectable) + ")";
+  button.disabled = Boolean(ui.jobId) || (selectable === 0 && !deselectOnly);
+  button.title = "Zaznacza kwalifikujące się kwestie tej postaci do polskiej paczki, niezależnie od strony i filtrów.";
 }
 
 function renderVoiceProfile() {
@@ -289,20 +307,36 @@ function renderSelectionCount() {
   byId("selectedLabel").textContent = formatNumber(ui.selected);
   byId("generateButton").disabled = ui.selected === 0 || Boolean(ui.jobId);
   byId("selectionBar").classList.toggle("visible", ui.selected > 0);
+  renderCharacterSelectionButton();
 }
 
-async function updateSelection(ids, selected) {
-  const result = await api("/api/selection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, selected }) });
+async function updateSelection(ids, selected, speakerId) {
+  const payload = speakerId ? { speaker_id: speakerId, selected } : { ids, selected };
+  const result = await api("/api/selection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   ui.selected = result.selected;
+  for (const [speakerId, counts] of Object.entries(result.character_selection || {})) {
+    ui.characters = ui.characters.map((character) => character.speaker_id === speakerId ? { ...character, ...counts } : character);
+  }
   renderSelectionCount();
+  renderCharacterSelectionButton();
   refreshDialogues().catch((error) => showToast(error.message, true));
+}
+
+async function updateCharacterSelection(selected) {
+  const character = activeCharacter();
+  if (!character) return;
+  await updateSelection([], selected, character.speaker_id);
+  const latest = activeCharacter();
+  showToast(selected
+    ? "Zaznaczono " + formatNumber(latest?.package_selected || 0) + " kwestii postaci do paczki."
+    : "Odznaczono kwestie postaci.");
 }
 
 async function saveTranslation(lineId) {
   const field = document.querySelector('[data-translation-text="' + CSS.escape(lineId) + '"]');
   try {
     await api("/api/dialogues/" + encodeURIComponent(lineId) + "/translation", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: field.value }) });
-    await Promise.all([refreshDialogues(), refreshSummary(), refreshPackageReadiness()]);
+    await Promise.all([refreshDialogues(), refreshSummary(), refreshPackageReadiness(), refreshCharacters()]);
     showToast("Zapisano tekst dla tego StrRef; przypisanie obejmuje wszystkie jego wystąpienia.");
   } catch (error) { showToast(error.message, true); }
 }
@@ -310,7 +344,7 @@ async function saveTranslation(lineId) {
 async function excludeTranslation(lineId, excluded) {
   try {
     await api("/api/dialogues/" + encodeURIComponent(lineId) + "/translation", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ excluded }) });
-    await Promise.all([refreshDialogues(), refreshSummary(), refreshPackageReadiness()]);
+    await Promise.all([refreshDialogues(), refreshSummary(), refreshPackageReadiness(), refreshCharacters()]);
   } catch (error) { showToast(error.message, true); }
 }
 
@@ -479,9 +513,12 @@ byId("selectPageButton").addEventListener("click", () => {
   const selected = !(ui.items.length && ui.items.every((item) => item.selected));
   updateSelection(ui.items.map((item) => item.id), selected).catch((error) => showToast(error.message, true));
 });
+byId("selectCharacterButton").addEventListener("click", () => {
+  updateCharacterSelection(byId("selectCharacterButton").dataset.selected === "true").catch((error) => showToast(error.message, true));
+});
 byId("clearSelectionButton").addEventListener("click", () => {
   api("/api/selection", { method: "DELETE" })
-    .then((result) => { ui.selected = result.selected; renderSelectionCount(); return refreshDialogues(); })
+    .then((result) => { ui.selected = result.selected; renderSelectionCount(); return Promise.all([refreshDialogues(), refreshCharacters()]); })
     .catch((error) => showToast(error.message, true));
 });
 byId("generateButton").addEventListener("click", startGeneration);
