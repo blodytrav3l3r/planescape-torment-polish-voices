@@ -31,9 +31,11 @@ CONFIG, CONFIG_DIR = load_config()
 CONFIG_PATH = next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
 MANIFEST_PATH = configured_path(CONFIG, "paths", "manifest", CONFIG_DIR, "../manifests/generated/dialogues.json")
 STATE_PATH = ROOT / "manifests" / "generated" / "studio-state.json"
+PROJECT_TRANSLATIONS_PATH = ROOT / "translations" / "pl_PL" / "dialogue-overrides.json"
 VOICE_DIR = ROOT / "models" / "voices"
 VOICE_SAMPLE_DIR = ROOT / "generated" / "voice-samples"
 PILOT_DIR = ROOT / "audio" / "pilot"
+PACKAGE_RESREF_ALIASES = {"HA106497V": "HA106497", "VH106513V": "VH106513"}
 WEB_DIR = ROOT / "web"
 MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "../EN") / "PST_AI_Voices"
 GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
@@ -51,6 +53,24 @@ def load_manifest() -> dict[str, Any]:
     if not MANIFEST_PATH.is_file():
         build_manifest(CONFIG_PATH, MANIFEST_PATH)
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def load_project_translations() -> dict[str, Any]:
+    if not PROJECT_TRANSLATIONS_PATH.is_file():
+        return {"translations": {}, "excluded_strrefs": []}
+    try:
+        data = json.loads(PROJECT_TRANSLATIONS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Nie można wczytać tłumaczeń projektu: {PROJECT_TRANSLATIONS_PATH}") from error
+    translations = data.get("translations") if isinstance(data, dict) else None
+    excluded = data.get("excluded_strrefs") if isinstance(data, dict) else None
+    if not isinstance(translations, dict) or not isinstance(excluded, list):
+        raise RuntimeError(f"Nieprawidłowy format tłumaczeń projektu: {PROJECT_TRANSLATIONS_PATH}")
+    if any(not str(key).isdigit() or not isinstance(value, str) or not has_polish_text(value) for key, value in translations.items()):
+        raise RuntimeError(f"Nieprawidłowy wpis tłumaczenia projektu: {PROJECT_TRANSLATIONS_PATH}")
+    if any(not str(value).isdigit() for value in excluded):
+        raise RuntimeError(f"Nieprawidłowy wpis wykluczenia projektu: {PROJECT_TRANSLATIONS_PATH}")
+    return {"translations": translations, "excluded_strrefs": [int(value) for value in excluded]}
 
 
 def is_local_mutation_origin(request: Request, origin: str | None) -> bool:
@@ -79,6 +99,9 @@ class UnicodeJsonResponse(JSONResponse):
 
 
 MANIFEST = load_manifest()
+PROJECT_TRANSLATIONS = load_project_translations()
+PROJECT_POLISH_TEXT_OVERRIDES = PROJECT_TRANSLATIONS["translations"]
+PROJECT_EXCLUDED_STRREFS = set(PROJECT_TRANSLATIONS["excluded_strrefs"])
 LINES = MANIFEST["lines"]
 LINE_BY_ID = {line["id"]: line for line in LINES}
 CHARACTER_BY_ID = {character["speaker_id"]: character for character in MANIFEST["characters"]}
@@ -88,7 +111,7 @@ for _line in LINES:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": []}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": []}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -102,6 +125,7 @@ def read_state() -> dict[str, Any]:
         "voice_samples": state.get("voice_samples", {}),
         "polish_text_overrides": state.get("polish_text_overrides", {}),
         "excluded_strrefs": state.get("excluded_strrefs", []),
+        "included_strrefs": state.get("included_strrefs", []),
     }
 
 
@@ -257,11 +281,14 @@ def generated_audio_is_current(line: dict[str, Any], text: str) -> bool:
 
 
 def effective_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
-    return state["polish_text_overrides"].get(str(line["strref"]), line["polish_text"])
+    strref_key = str(line["strref"])
+    return state["polish_text_overrides"].get(strref_key, PROJECT_POLISH_TEXT_OVERRIDES.get(strref_key, line["polish_text"]))
 
 
 def excluded_strrefs(state: dict[str, Any]) -> set[int]:
-    return {int(value) for value in state["excluded_strrefs"]}
+    excluded = {int(value) for value in state.get("excluded_strrefs", [])}
+    included = {int(value) for value in state.get("included_strrefs", [])}
+    return excluded | (PROJECT_EXCLUDED_STRREFS - included)
 
 
 def pilot_path(line: dict[str, Any]) -> Path | None:
@@ -298,7 +325,7 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         "polish_text": polish_text,
         "source_polish_text": line["polish_text"],
         "polish_text_missing": not has_polish_text(polish_text),
-        "translation_overridden": str(line["strref"]) in state["polish_text_overrides"],
+        "translation_overridden": str(line["strref"]) in state["polish_text_overrides"] or str(line["strref"]) in PROJECT_POLISH_TEXT_OVERRIDES,
         "excluded": excluded,
         "resref_exceeds_limit": len(str(line.get("resref") or "")) > 8,
         "package_resref": package_resref(line),
@@ -325,7 +352,8 @@ def canonical_package_lines() -> list[dict[str, Any]]:
 
 
 def package_resref(line: dict[str, Any]) -> str:
-    return str(line["resref"]).upper()[:8]
+    source_resref = str(line["resref"]).upper()
+    return PACKAGE_RESREF_ALIASES.get(source_resref, source_resref[:8])
 
 
 def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -340,9 +368,13 @@ def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
         key = package_resref(line)
         resref_texts.setdefault(key, set()).add(effective_polish_text(line, state))
     resref_sources: dict[str, set[str]] = {}
+    unsupported_resrefs: set[str] = set()
     for line in included:
         key = package_resref(line)
         resref_sources.setdefault(key, set()).add(str(line["resref"]).upper())
+        source_resref = str(line["resref"]).upper()
+        if len(source_resref) > 8 and source_resref not in PACKAGE_RESREF_ALIASES:
+            unsupported_resrefs.add(source_resref)
     conflicting_resrefs = sum(len(texts) > 1 for texts in resref_texts.values())
     colliding_resrefs = sum(len(names) > 1 for names in resref_sources.values())
     blockers = []
@@ -354,6 +386,8 @@ def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
         blockers.append({"code": "conflicting_resref", "count": conflicting_resrefs, "message": "Ten sam ResRef ma różne polskie teksty; gra nie może odtworzyć dwóch plików pod tą samą nazwą."})
     if colliding_resrefs:
         blockers.append({"code": "resref_collision", "count": colliding_resrefs, "message": "Skrócenie długich nazw ResRef powoduje kolizję nazw zasobów."})
+    if unsupported_resrefs:
+        blockers.append({"code": "unsupported_resref", "count": len(unsupported_resrefs), "message": "Długie źródłowe ResRefy nie mają zatwierdzonego mapowania do ośmiu znaków."})
     if not WEIDU_EXE.is_file():
         blockers.append({"code": "missing_weidu", "count": 1, "message": "Nie znaleziono lokalnego WeiDU w .tools/weidu-v250."})
     return {"total": len(rows), "included": len(included), "excluded": len(rows) - len(included), "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
@@ -645,19 +679,30 @@ def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dic
         def transform(current: dict[str, Any]) -> dict[str, Any]:
             affected = {item["id"] for item in LINES if item["strref"] == line["strref"]}
             approved = [item_id for item_id in current["approved_ids"] if item_id not in affected]
+            included = {int(value) for value in current.get("included_strrefs", [])}
+            if line["strref"] in PROJECT_EXCLUDED_STRREFS:
+                included.add(line["strref"])
             return {
                 **current,
                 "polish_text_overrides": {**current["polish_text_overrides"], strref_key: text},
                 "excluded_strrefs": [value for value in current["excluded_strrefs"] if int(value) != line["strref"]],
+                "included_strrefs": sorted(included),
                 "approved_ids": approved,
             }
         updated = update_state(transform)
     elif isinstance(payload.get("excluded"), bool):
         def transform(current: dict[str, Any]) -> dict[str, Any]:
-            excluded = excluded_strrefs(current)
-            excluded.add(line["strref"]) if payload["excluded"] else excluded.discard(line["strref"])
+            excluded = {int(value) for value in current.get("excluded_strrefs", [])}
+            included = {int(value) for value in current.get("included_strrefs", [])}
+            if payload["excluded"]:
+                excluded.add(line["strref"])
+                included.discard(line["strref"])
+            else:
+                excluded.discard(line["strref"])
+                if line["strref"] in PROJECT_EXCLUDED_STRREFS:
+                    included.add(line["strref"])
             selected = [item_id for item_id in current["selected_ids"] if LINE_BY_ID[item_id]["strref"] != line["strref"]]
-            return {**current, "excluded_strrefs": sorted(excluded), "selected_ids": selected}
+            return {**current, "excluded_strrefs": sorted(excluded), "included_strrefs": sorted(included), "selected_ids": selected}
         updated = update_state(transform)
     else:
         raise HTTPException(status_code=400, detail="Wymagane jest pole text albo excluded.")
