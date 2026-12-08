@@ -1,0 +1,39 @@
+# Local game/mod source material. Do not publish extracted game text or assets.
+/EN/
+/game/
+/source-dumps/
+
+# Local tools, TTS models and generated material.
+/.venv/
+/.tools/
+/models/
+/audio/
+/generated/
+/work/
+/manifests/generated/
+/logs/
+
+# Infinity Engine assets and archives.
+*.tlk
+*.bif
+*.key
+*.dlg
+*.wav
+*.WAV
+*.ogg
+*.onnx
+*.onnx.json
+
+# Python and editor state.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.vscode/
+.idea/
+
+# User-specific settings and credentials.
+config/local.toml
+.env
+.env.*
+!.env.example

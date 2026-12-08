@@ -1,0 +1,11 @@
+[game]
+root = "L:/path/to/Planescape Torment Enhanced Edition"
+language = "pl_PL"
+
+[source_mod]
+english_root = "../EN"
+
+[paths]
+models = "../models"
+generated_audio = "../generated/audio"
+manifest = "../manifests/generated/polish-voices.csv"
