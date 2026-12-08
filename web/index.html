@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101513">
+  <title>Pracownia głosów · Planescape: Torment</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Pracownia głosów Planescape: Torment">
+        <span class="brand-mark">P<span>·</span>T</span>
+        <span class="brand-copy"><strong>PLANESCAPE</strong><small>VOICE STUDIO</small></span>
+      </a>
+      <div class="topbar-right"><span class="local-indicator"><i></i> Lokalna pracownia</span><span class="build-tag">PL · PST:EE</span></div>
+    </header>
+
+    <main>
+      <section class="intro">
+        <div class="intro-copy">
+          <div class="eyebrow"><span class="eyebrow-line"></span> POLSKIE AUDIO · PROJEKT LOKALNY</div>
+          <h1>Głosy <em>Sigil</em></h1>
+          <p>Przeglądaj kwestie, dobieraj próbki postaci i twórz polskie nagrania gotowe do odsłuchu oraz oceny.</p>
+        </div>
+        <div class="overall-progress card-surface">
+          <div class="progress-heading"><div><span class="label">POSTĘP NAGRAŃ</span><strong id="progressText">Ładowanie manifestu…</strong></div><span class="progress-percent" id="progressPercent">—</span></div>
+          <div class="progress-track"><span id="progressFill"></span></div>
+          <div class="progress-foot"><span><b id="approvedCount">0</b> zatwierdzonych</span><span><b id="generatedCount">0</b> wygenerowanych</span><span><b id="totalCount">0</b> kwestii</span></div>
+        </div>
+      </section>
+
+      <section class="metrics" aria-label="Podsumowanie projektu">
+        <article class="metric card-surface"><span class="metric-icon icon-lines">≋</span><div><span class="label">KWESTIE</span><strong id="metricLines">—</strong><small>z polskiego pliku dialogów</small></div></article>
+        <article class="metric card-surface"><span class="metric-icon icon-voices">◉</span><div><span class="label">POSTACIE</span><strong id="metricCharacters">—</strong><small>z przypisaną próbką referencyjną</small></div></article>
+        <article class="metric card-surface"><span class="metric-icon icon-ready">♫</span><div><span class="label">DO ODSŁUCHU</span><strong id="metricGenerated">—</strong><small>polskie próbki audio</small></div></article>
+        <article class="metric card-surface"><span class="metric-icon icon-review">✓</span><div><span class="label">ZATWIERDZONE</span><strong id="metricApproved">—</strong><small>zaakceptowane ręcznie</small></div></article>
+      </section>
+
+      <div class="workspace">
+        <aside class="roster card-surface">
+          <div class="section-title"><div><span class="label">OBSADA</span><h2>Postacie</h2></div><span class="count-badge" id="rosterCount">—</span></div>
+          <label class="search-field roster-search"><span>⌕</span><input id="characterSearch" type="search" placeholder="Szukaj postaci…" autocomplete="off"></label>
+          <div class="group-filter" id="groupFilters">
+            <button class="group-chip active" data-group="">Wszystkie <span id="allCount">—</span></button>
+            <button class="group-chip" data-group="companions">Towarzysze</button>
+            <button class="group-chip" data-group="key_npcs">Ważni NPC</button>
+            <button class="group-chip" data-group="side_npcs">Poboczni</button>
+            <button class="group-chip" data-group="minor_npcs">Pomniejsi</button>
+          </div>
+          <div class="roster-list" id="characterList"><div class="loading-state">Wczytuję obsadę…</div></div>
+          <div class="roster-foot"><span class="legend-dot"></span> Próbka z angielskiego moda</div>
+        </aside>
+
+        <section class="dialogue-area">
+          <div class="toolbar card-surface">
+            <div class="toolbar-title"><div><span class="label" id="activeGroupLabel">WSZYSTKIE GRUPY</span><h2 id="activeTitle">Wszystkie kwestie</h2></div><span class="results-count" id="resultCount">—</span></div>
+            <div class="toolbar-controls">
+              <label class="search-field dialogue-search"><span>⌕</span><input id="dialogueSearch" type="search" placeholder="Szukaj polskiego lub oryginalnego tekstu…" autocomplete="off"></label>
+              <button id="selectPageButton" class="button button-quiet">Zaznacz stronę</button>
+              <button id="generateButton" class="button button-primary" disabled><span>♫</span> Generuj zaznaczone <b id="selectionCount">0</b></button>
+            </div>
+            <div class="voice-profile" id="voiceProfile" hidden>
+              <div class="voice-avatar" id="voiceAvatar">?</div>
+              <div class="voice-meta"><span class="label">PRÓBKA GŁOSU DO GENEROWANIA</span><strong id="voiceName">—</strong><small id="voiceSourceLabel">Próbka z angielskiego moda</small></div>
+              <audio id="voiceAudio" controls preload="none" aria-label="Odsłuch próbki głosu"></audio>
+              <label class="transcript-field"><span class="label">TEKST PRÓBKI (opcjonalnie)</span><input id="voiceTranscript" type="text" placeholder="Transkrypcja nagrania referencyjnego"></label>
+              <label class="button button-quiet upload-button">Wybierz próbkę<input id="voiceUpload" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
+            </div>
+            <div class="job-panel" id="jobPanel" hidden>
+              <div class="job-row"><span class="job-spinner" id="jobSpinner"></span><span id="jobLabel">Przygotowuję generowanie…</span><strong id="jobPercent">0%</strong></div>
+              <div class="progress-track"><span id="jobFill"></span></div>
+              <div class="job-foot" id="jobFoot"></div>
+            </div>
+          </div>
+
+          <div class="selection-bar" id="selectionBar"><span><b id="selectedLabel">0</b> zaznaczonych</span><button id="clearSelectionButton" class="text-button">Wyczyść zaznaczenie</button></div>
+          <div class="dialogue-list" id="dialogueList"><div class="loading-card card-surface">Przygotowuję polskie kwestie…</div></div>
+          <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
+          <div class="data-note"><span>ⓘ</span><span>Tekst polski pochodzi z lokalnego <code>pl_PL/dialog.tlk</code>. 21 StrRefów ma różne przypisania audio w modzie EN i wymaga decyzji przed spakowaniem moda.</span><a href="/api/report" target="_blank" rel="noreferrer">Raport mapowania</a></div>
+        </section>
+      </div>
+    </main>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

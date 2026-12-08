@@ -19,6 +19,18 @@ Projekt przygotowuje polskie nagrania TTS dla polskiej wersji Planescape: Tormen
 - `generated/` — wygenerowane audio (ignorowane przez Git).
 - `EN/` — lokalna paczka referencyjna (ignorowana przez Git).
 
+## Pracownia tekstów i nagrań
+
+Lokalny panel przegląda wszystkie polskie kwestie sparowane z angielskim modem, pozwala filtrować je według postaci i grupy, odsłuchiwać źródłowe oraz polskie audio, zaznaczać linie do generowania, zmieniać próbkę głosu postaci i śledzić postęp/zatwierdzenia. Instrukcja: [docs/voice-studio.md](docs/voice-studio.md).
+
+Uruchom w PowerShell:
+
+```powershell
+.\scripts\run_voice_studio.ps1
+```
+
+Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. Generowanie uruchamia lokalny VoxCPM2 na CUDA; wybrana referencja i transkrypcja sterują barwą. Własne pliki referencyjne, wybór i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
+
 ## Środowisko TTS
 
 Wymagany jest Python 3.11 oraz PyTorch z CUDA dla NVIDIA. Zależności instalujemy w osobnym środowisku `.venv-voices`; cache modelu trafia do ignorowanego `.tools/`:

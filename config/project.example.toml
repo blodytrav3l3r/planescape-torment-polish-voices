@@ -8,4 +8,4 @@ english_root = "../EN"
 [paths]
 models = "../models"
 generated_audio = "../generated/audio"
-manifest = "../manifests/generated/polish-voices.csv"
+manifest = "../manifests/generated/dialogues.json"

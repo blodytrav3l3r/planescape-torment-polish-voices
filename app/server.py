@@ -1,0 +1,603 @@
+"""Loopback-only API and job runner for the local voice studio."""
+
+from __future__ import annotations
+
+import copy
+import io
+import json
+import os
+import re
+import threading
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+from urllib.parse import urlsplit
+
+import soundfile as sf
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, load_config
+
+
+CONFIG, CONFIG_DIR = load_config()
+CONFIG_PATH = next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
+MANIFEST_PATH = configured_path(CONFIG, "paths", "manifest", CONFIG_DIR, "../manifests/generated/dialogues.json")
+STATE_PATH = ROOT / "manifests" / "generated" / "studio-state.json"
+VOICE_DIR = ROOT / "models" / "voices"
+PILOT_DIR = ROOT / "audio" / "pilot"
+WEB_DIR = ROOT / "web"
+MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "../EN") / "PST_AI_Voices"
+GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
+LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
+
+
+def load_manifest() -> dict[str, Any]:
+    if not MANIFEST_PATH.is_file():
+        build_manifest(CONFIG_PATH, MANIFEST_PATH)
+    return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def is_local_mutation_origin(request: Request, origin: str | None) -> bool:
+    try:
+        host = urlsplit(f"http://{request.headers.get('host', '')}")
+        if host.hostname not in LOCAL_HOSTNAMES or host.port is None:
+            return False
+        if not origin:
+            return True
+        source = urlsplit(origin)
+        return (
+            source.scheme == "http"
+            and source.hostname in LOCAL_HOSTNAMES
+            and source.port == host.port
+            and source.username is None
+            and source.password is None
+            and source.path in {"", "/"}
+        )
+    except ValueError:
+        return False
+
+
+class UnicodeJsonResponse(JSONResponse):
+    def render(self, content: Any) -> bytes:
+        return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+
+
+MANIFEST = load_manifest()
+LINES = MANIFEST["lines"]
+LINE_BY_ID = {line["id"]: line for line in LINES}
+CHARACTER_BY_ID = {character["speaker_id"]: character for character in MANIFEST["characters"]}
+LINES_BY_CHARACTER: dict[str, list[dict[str, Any]]] = {}
+for _line in LINES:
+    LINES_BY_CHARACTER.setdefault(_line["speaker_id"], []).append(_line)
+
+
+def read_state() -> dict[str, Any]:
+    if not STATE_PATH.is_file():
+        return {"selected_ids": [], "approved_ids": [], "voice_profiles": {}}
+    try:
+        state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"selected_ids": [], "approved_ids": [], "voice_profiles": {}}
+    return {
+        "selected_ids": state.get("selected_ids", []),
+        "approved_ids": state.get("approved_ids", []),
+        "voice_profiles": state.get("voice_profiles", {}),
+    }
+
+
+STATE = read_state()
+STATE_LOCK = threading.RLock()
+JOB_LOCK = threading.RLock()
+MODEL_LOCK = threading.Lock()
+GENERATION_LOCK = threading.Lock()
+JOBS: dict[str, dict[str, Any]] = {}
+LINE_JOB_STATUS: dict[str, str] = {}
+TTS_MODEL: Any = None
+PILOT_INDEX: dict[str, Path] = {}
+if PILOT_DIR.is_dir():
+    for _path in sorted(PILOT_DIR.glob("*_PL*.wav"), key=lambda path: path.stat().st_mtime, reverse=True):
+        _resref = _path.name.split("_PL", 1)[0].upper()
+        PILOT_INDEX.setdefault(_resref, _path)
+
+
+def save_state(new_state: dict[str, Any]) -> None:
+    global STATE
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = STATE_PATH.with_suffix(".tmp")
+    temporary_path.write_text(json.dumps(new_state, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary_path.replace(STATE_PATH)
+    STATE = new_state
+
+
+def state_snapshot() -> dict[str, Any]:
+    with STATE_LOCK:
+        return copy.deepcopy(STATE)
+
+
+def update_state(transform) -> dict[str, Any]:
+    with STATE_LOCK:
+        new_state = transform(copy.deepcopy(STATE))
+        save_state(new_state)
+        return copy.deepcopy(new_state)
+
+
+def default_reference(speaker_id: str) -> dict[str, Any] | None:
+    line = next((item for item in LINES_BY_CHARACTER.get(speaker_id, []) if item["original_audio"]), None)
+    if not line:
+        return None
+    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"]}
+
+
+def profile_reference(speaker_id: str) -> tuple[dict[str, Any] | None, Path | None, str | None]:
+    profiles = state_snapshot()["voice_profiles"]
+    profile = profiles.get(speaker_id) or default_reference(speaker_id)
+    if not profile:
+        return None, None, None
+    if profile.get("kind") == "upload":
+        filename = Path(profile.get("filename", "")).name
+        path = (VOICE_DIR / filename).resolve()
+        if path.parent != VOICE_DIR.resolve() or not path.is_file():
+            return profile, None, profile.get("transcript", "")
+        return profile, path, profile.get("transcript", "")
+    line = LINE_BY_ID.get(profile.get("line_id", ""))
+    if not line or not line.get("original_audio"):
+        return profile, None, None
+    path = (MOD_ROOT / line["original_audio"]).resolve()
+    if not path.is_relative_to(MOD_ROOT.resolve()) or not path.is_file():
+        return profile, None, None
+    return profile, path, profile.get("transcript", line["english_text"])
+
+
+def generated_path(line: dict[str, Any]) -> Path:
+    return GENERATED_DIR / line["group_id"] / line["speaker_id"] / f"{line['id']}.wav"
+
+
+def pilot_path(line: dict[str, Any]) -> Path | None:
+    resref = line.get("resref")
+    if not resref or not PILOT_DIR.is_dir():
+        return None
+    return PILOT_INDEX.get(resref.upper())
+
+
+def active_audio(line: dict[str, Any]) -> Path | None:
+    generated = generated_path(line)
+    if generated.is_file():
+        return generated
+    pilot = pilot_path(line)
+    return pilot if pilot and pilot.is_file() else None
+
+
+def line_status(line: dict[str, Any], state: dict[str, Any]) -> str:
+    job_status = LINE_JOB_STATUS.get(line["id"])
+    if job_status in {"queued", "generating", "error"}:
+        return job_status
+    if line["id"] in state["approved_ids"]:
+        return "approved"
+    return "generated" if active_audio(line) else "waiting"
+
+
+def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    audio = active_audio(line)
+    return {
+        **line,
+        "selected": line["id"] in state["selected_ids"],
+        "status": line_status(line, state),
+        "original_audio_url": f"/api/media/original/{line['id']}" if line["original_audio"] else None,
+        "generated_audio_url": f"/api/media/generated/{line['id']}" if audio else None,
+    }
+
+
+def counts_for_lines(lines: list[dict[str, Any]]) -> dict[str, int]:
+    state = state_snapshot()
+    generated = sum(active_audio(line) is not None for line in lines)
+    approved = sum(line["id"] in state["approved_ids"] for line in lines)
+    return {"total": len(lines), "generated": generated, "approved": approved}
+
+
+app = FastAPI(
+    title="Planescape: Torment — Polish Voice Studio",
+    docs_url=None,
+    redoc_url=None,
+    default_response_class=UnicodeJsonResponse,
+)
+app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+
+@app.middleware("http")
+async def protect_local_mutations(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        if not is_local_mutation_origin(request, origin):
+            return PlainTextResponse("Cross-origin mutation rejected.", status_code=403)
+    response = await call_next(request)
+    if response.headers.get("content-type", "").startswith("application/json"):
+        response.headers["content-type"] = "application/json; charset=utf-8"
+    return response
+
+
+@app.get("/")
+def home() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
+
+
+@app.get("/api/summary")
+def summary() -> dict[str, Any]:
+    state = state_snapshot()
+    generated = sum(active_audio(line) is not None for line in LINES)
+    approved = sum(line["id"] in state["approved_ids"] for line in LINES)
+    queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
+    group_stats = []
+    for group_id, group_name in (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi")):
+        group_lines = [line for line in LINES if line["group_id"] == group_id]
+        group_stats.append({"id": group_id, "name": group_name, **counts_for_lines(group_lines)})
+    return {
+        "total": len(LINES),
+        "characters": len(CHARACTER_BY_ID),
+        "generated": generated,
+        "approved": approved,
+        "selected": len(state["selected_ids"]),
+        "queued": queued,
+        "group_stats": group_stats,
+        "conflicting_strrefs": MANIFEST["summary"]["conflicting_strrefs"],
+    }
+
+
+@app.get("/api/report")
+def report() -> dict[str, Any]:
+    report_path = MANIFEST_PATH.with_name("dialogues-report.json")
+    if not report_path.is_file():
+        return {"summary": MANIFEST["summary"], "conflicts": []}
+    return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/characters")
+def characters() -> list[dict[str, Any]]:
+    result = []
+    state = state_snapshot()
+    for character in MANIFEST["characters"]:
+        speaker_id = character["speaker_id"]
+        lines = LINES_BY_CHARACTER[speaker_id]
+        profile, profile_path, _ = profile_reference(speaker_id)
+        result.append(
+            {
+                **character,
+                **counts_for_lines(lines),
+                "voice_reference": profile,
+                "voice_reference_url": f"/api/media/voice/{speaker_id}" if profile_path else None,
+                "profile_is_custom": speaker_id in state["voice_profiles"],
+            }
+        )
+    return result
+
+
+@app.get("/api/dialogues")
+def dialogues(
+    speaker_id: str | None = None,
+    group_id: str | None = None,
+    q: str = "",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(35, ge=1, le=100),
+) -> dict[str, Any]:
+    normalized_query = q.strip().casefold()
+    filtered = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
+    if normalized_query:
+        filtered = [
+            line for line in filtered
+            if normalized_query in line["english_text"].casefold()
+            or normalized_query in line["polish_text"].casefold()
+            or normalized_query in str(line["strref"])
+            or normalized_query in line["speaker_name"].casefold()
+        ]
+    total = len(filtered)
+    start = (page - 1) * page_size
+    state = state_snapshot()
+    return {
+        "items": [line_view(line, state) for line in filtered[start : start + page_size]],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "pages": max(1, (total + page_size - 1) // page_size),
+    }
+
+
+@app.put("/api/selection")
+def update_selection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    ids = payload.get("ids")
+    selected = payload.get("selected")
+    if not isinstance(ids, list) or not isinstance(selected, bool):
+        raise HTTPException(status_code=400, detail="Wymagane są pola ids (lista) oraz selected (bool).")
+    if any(line_id not in LINE_BY_ID for line_id in ids):
+        raise HTTPException(status_code=400, detail="Lista zawiera nieznany identyfikator dialogu.")
+
+    def transform(state: dict[str, Any]) -> dict[str, Any]:
+        selected_ids = set(state["selected_ids"])
+        selected_ids.update(ids) if selected else selected_ids.difference_update(ids)
+        return {**state, "selected_ids": sorted(selected_ids)}
+
+    updated = update_state(transform)
+    return {"selected": len(updated["selected_ids"])}
+
+
+@app.delete("/api/selection")
+def clear_selection() -> dict[str, int]:
+    updated = update_state(lambda state: {**state, "selected_ids": []})
+    return {"selected": len(updated["selected_ids"])}
+
+
+@app.put("/api/voices/{speaker_id}/reference")
+def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    line_id = payload.get("line_id")
+    if line_id:
+        line = LINE_BY_ID.get(line_id)
+        if not line or line["speaker_id"] != speaker_id or not line["original_audio"]:
+            raise HTTPException(status_code=400, detail="Próbka musi należeć do tej postaci i mieć oryginalne audio.")
+        profile = {"kind": "mod", "line_id": line_id, "transcript": line["english_text"]}
+    else:
+        filename = Path(str(payload.get("filename", ""))).name
+        uploaded_path = (VOICE_DIR / filename).resolve()
+        if uploaded_path.parent != VOICE_DIR.resolve() or not uploaded_path.is_file():
+            raise HTTPException(status_code=400, detail="Nie znaleziono wgranego pliku próbki.")
+        profile = {"kind": "upload", "filename": filename, "transcript": str(payload.get("transcript", "")).strip()}
+
+    def transform(state: dict[str, Any]) -> dict[str, Any]:
+        return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
+
+    update_state(transform)
+    return voice_profile_view(speaker_id)
+
+
+@app.post("/api/voices/{speaker_id}/upload")
+async def upload_voice_reference(
+    speaker_id: str,
+    file: UploadFile = File(...),
+    transcript: str = Form(""),
+) -> dict[str, Any]:
+    if speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in ALLOWED_VOICE_SUFFIXES:
+        raise HTTPException(status_code=400, detail="Wgraj próbkę WAV, OGG lub FLAC.")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Próbka głosu przekracza limit 50 MB.")
+    try:
+        metadata = sf.info(io.BytesIO(data))
+        if metadata.frames <= 0 or metadata.samplerate < 8000:
+            raise ValueError("Nieprawidłowa długość albo częstotliwość próbki.")
+    except Exception as error:
+        raise HTTPException(status_code=400, detail="Plik nie jest poprawnym audio WAV, OGG ani FLAC.") from error
+
+    VOICE_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}{suffix}"
+    destination = VOICE_DIR / filename
+    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    temporary.write_bytes(data)
+    temporary.replace(destination)
+
+    def transform(state: dict[str, Any]) -> dict[str, Any]:
+        profile = {"kind": "upload", "filename": filename, "transcript": transcript.strip()}
+        return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
+
+    update_state(transform)
+    return voice_profile_view(speaker_id)
+
+
+def voice_profile_view(speaker_id: str) -> dict[str, Any]:
+    profile, path, transcript = profile_reference(speaker_id)
+    return {
+        "speaker_id": speaker_id,
+        "voice_reference": profile,
+        "transcript": transcript or "",
+        "audio_url": f"/api/media/voice/{speaker_id}" if path else None,
+    }
+
+
+@app.put("/api/review/{line_id}")
+def review_line(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if line_id not in LINE_BY_ID or not isinstance(payload.get("approved"), bool):
+        raise HTTPException(status_code=400, detail="Nieprawidłowa kwestia albo brak pola approved.")
+
+    def transform(state: dict[str, Any]) -> dict[str, Any]:
+        approved_ids = set(state["approved_ids"])
+        approved_ids.add(line_id) if payload["approved"] else approved_ids.discard(line_id)
+        return {**state, "approved_ids": sorted(approved_ids)}
+
+    updated = update_state(transform)
+    return {"approved": line_id in updated["approved_ids"]}
+
+
+@app.post("/api/generation")
+def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    with JOB_LOCK:
+        if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Generowanie już trwa.")
+        requested_ids = payload.get("ids")
+        state = state_snapshot()
+        if requested_ids is None or requested_ids == []:
+            requested_ids = state["selected_ids"]
+        if not isinstance(requested_ids, list) or not requested_ids:
+            raise HTTPException(status_code=400, detail="Zaznacz przynajmniej jedną kwestię do wygenerowania.")
+        if any(line_id not in LINE_BY_ID for line_id in requested_ids):
+            raise HTTPException(status_code=400, detail="Lista zawiera nieznany identyfikator dialogu.")
+        eligible = [LINE_BY_ID[line_id] for line_id in dict.fromkeys(requested_ids) if not LINE_BY_ID[line_id]["polish_text_missing"]]
+        if not eligible:
+            raise HTTPException(status_code=400, detail="Wybrane kwestie nie mają polskiego tekstu.")
+
+        eligible_ids = {line["id"] for line in eligible}
+        update_state(lambda current: {
+            **current,
+            "approved_ids": [line_id for line_id in current["approved_ids"] if line_id not in eligible_ids],
+        })
+
+        job_id = uuid.uuid4().hex
+        JOBS[job_id] = {"id": job_id, "state": "queued", "total": len(eligible), "completed": 0, "failed": 0, "current": None, "errors": []}
+        for line in eligible:
+            LINE_JOB_STATUS[line["id"]] = "queued"
+        threading.Thread(target=run_generation, args=(job_id, eligible), daemon=True).start()
+    return {"job_id": job_id, "total": len(eligible)}
+
+
+@app.get("/api/generation/{job_id}")
+def generation_status(job_id: str) -> dict[str, Any]:
+    with JOB_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nie znaleziono zadania.")
+        return copy.deepcopy(job)
+
+
+def load_voxcpm():
+    global TTS_MODEL
+    with MODEL_LOCK:
+        if TTS_MODEL is not None:
+            return TTS_MODEL
+        os.environ.setdefault("HF_HOME", str(ROOT / ".tools" / "huggingface"))
+        import torch
+        from voxcpm import VoxCPM
+
+        if not torch.cuda.is_available():
+            raise RuntimeError("VoxCPM2 wymaga dostępnego CUDA; nie uruchamiam generowania na CPU.")
+        TTS_MODEL = VoxCPM.from_pretrained(
+            "openbmb/VoxCPM2",
+            load_denoiser=False,
+            optimize=False,
+            device="cuda",
+            local_files_only=True,
+        )
+        return TTS_MODEL
+
+
+def run_generation(job_id: str, lines: list[dict[str, Any]]) -> None:
+    with JOB_LOCK:
+        JOBS[job_id] = {**JOBS[job_id], "state": "running"}
+    try:
+        with GENERATION_LOCK:
+            model = load_voxcpm()
+            import soundfile as soundfile
+
+            for index, line in enumerate(lines, start=1):
+                with JOB_LOCK:
+                    JOBS[job_id] = {**JOBS[job_id], "current": line["id"]}
+                    LINE_JOB_STATUS[line["id"]] = "generating"
+                try:
+                    _, reference_path, reference_text = profile_reference(line["speaker_id"])
+                    if not reference_path or not reference_text:
+                        raise RuntimeError("Brak próbki głosu albo jej transkrypcji dla tej postaci.")
+                    reference_transcript = reference_text.strip()
+                    if reference_transcript.startswith('"') and reference_transcript.endswith('"'):
+                        reference_transcript = reference_transcript[1:-1]
+                    audio = model.generate(
+                        text=line["polish_text"],
+                        prompt_wav_path=str(reference_path),
+                        prompt_text=reference_transcript,
+                        reference_wav_path=str(reference_path),
+                        inference_timesteps=50,
+                        cfg_value=2.0,
+                        retry_badcase=True,
+                        retry_badcase_max_times=2,
+                    )
+                    destination = generated_path(line)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = destination.with_name(destination.stem + ".tmp.wav")
+                    soundfile.write(temporary, audio, model.tts_model.sample_rate, subtype="PCM_16", format="WAV")
+                    temporary.replace(destination)
+                    LINE_JOB_STATUS[line["id"]] = "generated"
+                    with JOB_LOCK:
+                        JOBS[job_id] = {**JOBS[job_id], "completed": index}
+                except Exception as error:
+                    LINE_JOB_STATUS[line["id"]] = "error"
+                    with JOB_LOCK:
+                        errors = [*JOBS[job_id]["errors"], {"line_id": line["id"], "message": str(error)}]
+                        JOBS[job_id] = {**JOBS[job_id], "failed": JOBS[job_id]["failed"] + 1, "completed": index, "errors": errors[-50:]}
+        with JOB_LOCK:
+            state = "completed_with_errors" if JOBS[job_id]["failed"] else "completed"
+            JOBS[job_id] = {**JOBS[job_id], "state": state, "current": None}
+    except Exception as error:
+        with JOB_LOCK:
+            for line in lines:
+                LINE_JOB_STATUS[line["id"]] = "error"
+            JOBS[job_id] = {**JOBS[job_id], "state": "failed", "current": None, "errors": [{"message": str(error)}]}
+
+
+def audio_response(path: Path, media_type: str, request: Request) -> StreamingResponse:
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono nagrania.")
+    size = path.stat().st_size
+    range_header = request.headers.get("range")
+    start, end, status = 0, size - 1, 200
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+    if range_header:
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if not match:
+            raise HTTPException(status_code=416, detail="Nieprawidłowy zakres audio.")
+        if not match.group(1):
+            start = max(0, size - int(match.group(2) or 0))
+        else:
+            start = int(match.group(1))
+            if match.group(2):
+                end = min(size - 1, int(match.group(2)))
+        if start > end or start >= size:
+            raise HTTPException(status_code=416, detail="Zakres poza plikiem audio.")
+        status = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    length = end - start + 1
+    headers["Content-Length"] = str(length)
+
+    def chunks() -> Iterator[bytes]:
+        with path.open("rb") as handle:
+            handle.seek(start)
+            remaining = length
+            while remaining:
+                chunk = handle.read(min(64 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(chunks(), status_code=status, media_type=media_type, headers=headers)
+
+
+@app.get("/api/media/original/{line_id}")
+def original_audio(line_id: str, request: Request) -> StreamingResponse:
+    line = LINE_BY_ID.get(line_id)
+    if not line or not line["original_audio"]:
+        raise HTTPException(status_code=404, detail="Ta kwestia nie ma oryginalnego nagrania.")
+    path = (MOD_ROOT / line["original_audio"]).resolve()
+    if not path.is_relative_to(MOD_ROOT.resolve()):
+        raise HTTPException(status_code=400, detail="Nieprawidłowa ścieżka audio.")
+    return audio_response(path, "audio/ogg", request)
+
+
+@app.get("/api/media/generated/{line_id}")
+def generated_audio(line_id: str, request: Request) -> StreamingResponse:
+    line = LINE_BY_ID.get(line_id)
+    if not line:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    path = active_audio(line)
+    if not path:
+        raise HTTPException(status_code=404, detail="Polskie nagranie nie zostało jeszcze wygenerowane.")
+    return audio_response(path, "audio/wav", request)
+
+
+@app.get("/api/media/voice/{speaker_id}")
+def voice_audio(speaker_id: str, request: Request) -> StreamingResponse:
+    if speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    _, path, _ = profile_reference(speaker_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="Postać nie ma próbki referencyjnej.")
+    if path.suffix.lower() == ".wav":
+        with path.open("rb") as handle:
+            signature = handle.read(4)
+    else:
+        signature = b""
+    media_type = "audio/ogg" if path.suffix.lower() == ".ogg" or signature == b"OggS" else "audio/wav"
+    if path.suffix.lower() == ".flac":
+        media_type = "audio/flac"
+    return audio_response(path, media_type, request)

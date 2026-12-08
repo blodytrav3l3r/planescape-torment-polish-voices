@@ -5,6 +5,7 @@
 
 # Local tools, TTS models and generated material.
 /.venv/
+/.venv-chatterbox/
 /.venv-voices/
 /.tools/
 /models/

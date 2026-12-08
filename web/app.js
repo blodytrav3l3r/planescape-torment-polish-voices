@@ -1,0 +1,305 @@
+const ui = {
+  characters: [],
+  summary: null,
+  items: [],
+  speakerId: "",
+  groupId: "",
+  search: "",
+  characterSearch: "",
+  page: 1,
+  pages: 1,
+  total: 0,
+  selected: 0,
+  jobId: "",
+  jobTimer: 0,
+  searchTimer: 0,
+};
+
+const byId = (id) => document.getElementById(id);
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
+const formatNumber = (value) => new Intl.NumberFormat("pl-PL").format(value || 0);
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || "Nie udało się połączyć z lokalnym serwerem.");
+  return data;
+}
+
+function showToast(message, isError) {
+  const toast = byId("toast");
+  toast.textContent = message;
+  toast.classList.toggle("error", Boolean(isError));
+  toast.classList.add("visible");
+  window.clearTimeout(showToast.timer);
+  showToast.timer = window.setTimeout(() => toast.classList.remove("visible"), 3500);
+}
+
+function activeCharacter() {
+  return ui.characters.find((character) => character.speaker_id === ui.speakerId) || null;
+}
+
+function groupLabel(groupId) {
+  const labels = { companions: "TOWARZYSZE", key_npcs: "WAŻNI NPC", side_npcs: "NPC POBOCZNI", minor_npcs: "NPC POMNIEJSI" };
+  return labels[groupId] || "WSZYSTKIE GRUPY";
+}
+
+async function refreshSummary() {
+  ui.summary = await api("/api/summary");
+  const data = ui.summary;
+  const percent = data.total ? Math.round((data.generated / data.total) * 100) : 0;
+  byId("progressFill").style.width = percent + "%";
+  byId("progressText").textContent = formatNumber(data.generated) + " z " + formatNumber(data.total) + " nagrań";
+  byId("progressPercent").textContent = percent + "%";
+  byId("approvedCount").textContent = formatNumber(data.approved);
+  byId("generatedCount").textContent = formatNumber(data.generated);
+  byId("totalCount").textContent = formatNumber(data.total);
+  byId("metricLines").textContent = formatNumber(data.total);
+  byId("metricCharacters").textContent = formatNumber(data.characters);
+  byId("metricGenerated").textContent = formatNumber(data.generated);
+  byId("metricApproved").textContent = formatNumber(data.approved);
+  byId("allCount").textContent = formatNumber(data.total);
+  ui.selected = data.selected;
+  renderSelectionCount();
+}
+
+async function refreshCharacters() {
+  ui.characters = await api("/api/characters");
+  renderCharacters();
+  renderVoiceProfile();
+}
+
+function renderCharacters() {
+  const query = ui.characterSearch.trim().toLocaleLowerCase("pl-PL");
+  const visible = ui.characters.filter((character) => {
+    const matchesGroup = !ui.groupId || character.group_id === ui.groupId;
+    const matchesQuery = !query || character.speaker_name.toLocaleLowerCase("pl-PL").includes(query) || character.speaker_id.includes(query);
+    return matchesGroup && matchesQuery;
+  });
+  byId("rosterCount").textContent = formatNumber(visible.length);
+  byId("characterList").innerHTML = visible.length ? visible.map((character) => {
+    const active = character.speaker_id === ui.speakerId ? " active" : "";
+    const ready = character.generated ? " · " + formatNumber(character.generated) + " audio" : "";
+    return '<button class="character-row' + active + '" data-speaker="' + escapeHtml(character.speaker_id) + '"><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + ready + '</small></span><span class="character-count">' + formatNumber(character.total) + '</span></button>';
+  }).join("") : '<div class="loading-state">Nie znaleziono postaci.</div>';
+  byId("characterList").querySelectorAll("[data-speaker]").forEach((button) => {
+    button.addEventListener("click", () => {
+      ui.speakerId = button.dataset.speaker;
+      ui.page = 1;
+      renderCharacters();
+      renderVoiceProfile();
+      refreshDialogues().catch((error) => showToast(error.message, true));
+    });
+  });
+  byId("activeGroupLabel").textContent = groupLabel(ui.groupId);
+  const character = activeCharacter();
+  byId("activeTitle").textContent = character ? character.speaker_name : (ui.groupId ? ui.characters.find((item) => item.group_id === ui.groupId)?.group_name || "Kwestie" : "Wszystkie kwestie");
+}
+
+function renderVoiceProfile() {
+  const character = activeCharacter();
+  const panel = byId("voiceProfile");
+  panel.hidden = !character;
+  if (!character) return;
+  byId("voiceAvatar").textContent = character.speaker_name.slice(0, 1).toLocaleUpperCase("pl-PL");
+  byId("voiceName").textContent = character.speaker_name;
+  const profile = character.voice_reference || {};
+  byId("voiceSourceLabel").textContent = profile.kind === "upload" ? "Własna próbka referencyjna" : "Próbka z angielskiego moda";
+  byId("voiceTranscript").value = profile.transcript || "";
+  const audio = byId("voiceAudio");
+  audio.src = character.voice_reference_url || "";
+  audio.hidden = !character.voice_reference_url;
+}
+
+async function refreshDialogues() {
+  const query = new URLSearchParams({ page: String(ui.page), page_size: "35" });
+  if (ui.speakerId) query.set("speaker_id", ui.speakerId);
+  if (ui.groupId) query.set("group_id", ui.groupId);
+  if (ui.search.trim()) query.set("q", ui.search.trim());
+  const result = await api("/api/dialogues?" + query.toString());
+  ui.items = result.items;
+  ui.pages = result.pages;
+  ui.total = result.total;
+  renderDialogues();
+}
+
+function audioControl(url, label) {
+  if (!url) return '<span class="audio-empty">brak nagrania</span>';
+  return '<audio controls preload="none" src="' + escapeHtml(url) + '" aria-label="' + escapeHtml(label) + '"></audio>';
+}
+
+function renderDialogues() {
+  byId("resultCount").textContent = formatNumber(ui.total) + " kwestii";
+  byId("pageLabel").textContent = "Strona " + ui.page + " z " + ui.pages;
+  byId("previousPage").disabled = ui.page <= 1;
+  byId("nextPage").disabled = ui.page >= ui.pages;
+  byId("selectPageButton").textContent = ui.items.length && ui.items.every((item) => item.selected) ? "Odznacz stronę" : "Zaznacz stronę";
+  const list = byId("dialogueList");
+  if (!ui.items.length) {
+    list.innerHTML = '<div class="loading-card card-surface">Brak kwestii dla wybranych filtrów.</div>';
+    return;
+  }
+  list.innerHTML = ui.items.map((line) => {
+    const statusLabels = { waiting: "OCZEKUJE", queued: "W KOLEJCE", generating: "GENEROWANIE", generated: "GOTOWE", approved: "ZATWIERDZONE", error: "BŁĄD" };
+    const status = line.status || "waiting";
+    const conflict = line.mapping_conflict ? '<span class="conflict-tag" title="Ten StrRef ma różne ResRefy w modzie; sprawdź raport przed pakowaniem.">KONFLIKT STRREF</span>' : "";
+    const group = '<span class="group-tag">' + escapeHtml(line.group_name) + '</span>';
+    const useVoice = '<button class="voice-use" data-voice-line="' + escapeHtml(line.id) + '" title="Ustaw oryginalne nagranie jako próbkę tej postaci">Ustaw jako próbkę postaci</button>';
+    const approve = line.generated_audio_url ? '<button class="approve-button' + (status === "approved" ? " is-approved" : "") + '" data-review="' + escapeHtml(line.id) + '" data-approved="' + (status === "approved") + '">' + (status === "approved" ? "✓ Zatwierdzono" : "Zatwierdź próbkę") + '</button>' : "";
+    const original = line.original_audio_url ? audioControl(line.original_audio_url, "Oryginalne audio: " + line.speaker_name) : '<span class="audio-empty">brak oryginalnego audio</span>';
+    const generated = line.generated_audio_url ? audioControl(line.generated_audio_url, "Polskie audio: " + line.speaker_name) : '<span class="audio-empty">nie wygenerowano</span>';
+    return '<article class="dialogue-card card-surface" data-line="' + escapeHtml(line.id) + '">' +
+      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + conflict + '<span class="status-tag ' + status + '">' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
+      '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST Z POLSKIEJ GRY · PL</span></div><div class="line-text">' + escapeHtml(line.polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' +
+      '<div class="audio-row"><div class="audio-cell"><span class="label">ORYGINAŁ</span>' + original + '</div><div class="audio-cell"><span class="label">POLSKI PODGLĄD</span>' + generated + approve + '</div></div></article>';
+  }).join("");
+  list.querySelectorAll("[data-select]").forEach((checkbox) => checkbox.addEventListener("change", () => updateSelection([checkbox.dataset.select], checkbox.checked)));
+  list.querySelectorAll("[data-voice-line]").forEach((button) => button.addEventListener("click", () => setVoiceFromLine(button.dataset.voiceLine)));
+  list.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", () => reviewLine(button.dataset.review, button.dataset.approved !== "true")));
+}
+
+function renderSelectionCount() {
+  byId("selectionCount").textContent = formatNumber(ui.selected);
+  byId("selectedLabel").textContent = formatNumber(ui.selected);
+  byId("generateButton").disabled = ui.selected === 0 || Boolean(ui.jobId);
+  byId("selectionBar").classList.toggle("visible", ui.selected > 0);
+}
+
+async function updateSelection(ids, selected) {
+  const result = await api("/api/selection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, selected }) });
+  ui.selected = result.selected;
+  renderSelectionCount();
+  refreshDialogues().catch((error) => showToast(error.message, true));
+}
+
+async function setVoiceFromLine(lineId) {
+  if (!ui.speakerId) {
+    const line = ui.items.find((item) => item.id === lineId);
+    ui.speakerId = line ? line.speaker_id : "";
+  }
+  if (!ui.speakerId) return;
+  try {
+    await api("/api/voices/" + encodeURIComponent(ui.speakerId) + "/reference", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ line_id: lineId }) });
+    await refreshCharacters();
+    showToast("Zmieniono próbkę głosu postaci.");
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function saveVoiceTranscript() {
+  const character = activeCharacter();
+  if (!character || !character.voice_reference) return;
+  const profile = character.voice_reference;
+  const payload = profile.kind === "upload" ? { filename: profile.filename, transcript: byId("voiceTranscript").value } : { line_id: profile.line_id };
+  try {
+    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/reference", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    showToast("Zapisano tekst próbki referencyjnej.");
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function uploadVoice(file) {
+  const character = activeCharacter();
+  if (!character || !file) return;
+  const body = new FormData();
+  body.append("file", file);
+  body.append("transcript", byId("voiceTranscript").value);
+  try {
+    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/upload", { method: "POST", body });
+    await refreshCharacters();
+    showToast("Nowa próbka została przypisana do " + character.speaker_name + ".");
+  } catch (error) { showToast(error.message, true); }
+  byId("voiceUpload").value = "";
+}
+
+async function reviewLine(lineId, approved) {
+  try {
+    await api("/api/review/" + encodeURIComponent(lineId), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved }) });
+    await Promise.all([refreshSummary(), refreshDialogues()]);
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function startGeneration() {
+  try {
+    const result = await api("/api/generation", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+    ui.jobId = result.job_id;
+    byId("jobPanel").hidden = false;
+    byId("jobPanel").classList.remove("done");
+    byId("jobLabel").textContent = "Uruchamiam VoxCPM2 na lokalnym GPU…";
+    byId("jobFoot").textContent = "W kolejce: " + formatNumber(result.total) + " kwestii";
+    renderSelectionCount();
+    pollJob();
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function pollJob() {
+  if (!ui.jobId) return;
+  try {
+    const job = await api("/api/generation/" + encodeURIComponent(ui.jobId));
+    const percent = job.total ? Math.round((job.completed / job.total) * 100) : 0;
+    byId("jobFill").style.width = percent + "%";
+    byId("jobPercent").textContent = percent + "%";
+    byId("jobLabel").textContent = job.current ? "Generuję polski głos…" : (job.state === "queued" ? "Zadanie oczekuje w kolejce…" : "Przetwarzanie zakończone");
+    byId("jobFoot").textContent = formatNumber(job.completed) + " / " + formatNumber(job.total) + " · błędy: " + formatNumber(job.failed) + (job.current ? " · aktualna kwestia „" + (ui.items.find((line) => line.id === job.current)?.speaker_name || "") + "”" : "");
+    if (["completed", "completed_with_errors", "failed"].includes(job.state)) {
+      window.clearTimeout(ui.jobTimer);
+      ui.jobId = "";
+      byId("jobPanel").classList.add("done");
+      await Promise.all([refreshSummary(), refreshCharacters(), refreshDialogues()]);
+      renderSelectionCount();
+      showToast(job.state === "completed" ? "Generowanie zakończone." : "Zadanie zakończone z błędami.", job.failed > 0 || job.state === "failed");
+      if (job.errors?.length) byId("jobFoot").textContent += " · " + job.errors.slice(0, 3).map((error) => error.message).join(" | ");
+      return;
+    }
+    await refreshSummary();
+    ui.jobTimer = window.setTimeout(pollJob, 1600);
+  } catch (error) {
+    ui.jobTimer = window.setTimeout(pollJob, 3000);
+    showToast(error.message, true);
+  }
+}
+
+function setGroup(groupId) {
+  ui.groupId = groupId;
+  ui.speakerId = "";
+  ui.page = 1;
+  document.querySelectorAll(".group-chip").forEach((button) => button.classList.toggle("active", button.dataset.group === groupId));
+  renderCharacters();
+  renderVoiceProfile();
+  refreshDialogues().catch((error) => showToast(error.message, true));
+}
+
+byId("groupFilters").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-group]");
+  if (button) setGroup(button.dataset.group);
+});
+byId("characterSearch").addEventListener("input", (event) => { ui.characterSearch = event.target.value; renderCharacters(); });
+byId("dialogueSearch").addEventListener("input", (event) => {
+  window.clearTimeout(ui.searchTimer);
+  ui.searchTimer = window.setTimeout(() => { ui.search = event.target.value; ui.page = 1; refreshDialogues().catch((error) => showToast(error.message, true)); }, 250);
+});
+byId("selectPageButton").addEventListener("click", () => {
+  const selected = !(ui.items.length && ui.items.every((item) => item.selected));
+  updateSelection(ui.items.map((item) => item.id), selected).catch((error) => showToast(error.message, true));
+});
+byId("clearSelectionButton").addEventListener("click", () => {
+  api("/api/selection", { method: "DELETE" })
+    .then((result) => { ui.selected = result.selected; renderSelectionCount(); return refreshDialogues(); })
+    .catch((error) => showToast(error.message, true));
+});
+byId("generateButton").addEventListener("click", startGeneration);
+byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.page - 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
+byId("nextPage").addEventListener("click", () => { ui.page = Math.min(ui.pages, ui.page + 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
+byId("voiceUpload").addEventListener("change", (event) => uploadVoice(event.target.files[0]));
+byId("voiceTranscript").addEventListener("change", saveVoiceTranscript);
+
+async function init() {
+  try {
+    await Promise.all([refreshSummary(), refreshCharacters()]);
+    renderCharacters();
+    await refreshDialogues();
+  } catch (error) {
+    byId("dialogueList").innerHTML = '<div class="loading-card card-surface">' + escapeHtml(error.message) + '</div>';
+    showToast(error.message, true);
+  }
+}
+
+init();
