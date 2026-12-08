@@ -287,6 +287,10 @@ def generated_audio_is_current(line: dict[str, Any], text: str) -> bool:
         return False
 
 
+def current_generated_audio(line: dict[str, Any], state: dict[str, Any]) -> bool:
+    return generated_audio_is_current(line, effective_polish_text(line, state))
+
+
 def effective_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
     strref_key = str(line["strref"])
     return state["polish_text_overrides"].get(strref_key, PROJECT_POLISH_TEXT_OVERRIDES.get(strref_key, line["polish_text"]))
@@ -325,9 +329,11 @@ def pilot_path(line: dict[str, Any]) -> Path | None:
 
 
 def active_audio(line: dict[str, Any], state: dict[str, Any] | None = None) -> Path | None:
-    generated = generated_path(line)
     selected_state = state or state_snapshot()
-    if generated_audio_is_current(line, effective_polish_text(line, selected_state)):
+    if is_silent_strref(line, selected_state):
+        return None
+    generated = generated_path(line)
+    if current_generated_audio(line, selected_state):
         return generated
     pilot = pilot_path(line)
     return pilot if pilot and pilot.is_file() else None
@@ -341,7 +347,7 @@ def line_status(line: dict[str, Any], state: dict[str, Any]) -> str:
         return "silent"
     if line["id"] in state["approved_ids"]:
         return "approved"
-    return "generated" if active_audio(line, state) else "waiting"
+    return "generated" if current_generated_audio(line, state) else "waiting"
 
 
 def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
@@ -360,6 +366,7 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         "package_resref": package_resref(line),
         "selected": line["id"] in state["selected_ids"],
         "status": line_status(line, state),
+        "reviewable_audio": current_generated_audio(line, state),
         "original_audio_url": f"/api/media/original/{line['id']}" if line["original_audio"] else None,
         "generated_audio_url": f"/api/media/generated/{line['id']}" if audio else None,
     }
@@ -367,7 +374,7 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
 
 def counts_for_lines(lines: list[dict[str, Any]]) -> dict[str, int]:
     state = state_snapshot()
-    generated = sum(active_audio(line, state) is not None or is_silent_strref(line, state) for line in lines)
+    generated = sum(current_generated_audio(line, state) for line in lines)
     approved = sum(line["id"] in state["approved_ids"] for line in lines)
     return {"total": len(lines), "generated": generated, "approved": approved}
 
@@ -573,8 +580,10 @@ def home() -> FileResponse:
 @app.get("/api/summary")
 def summary() -> dict[str, Any]:
     state = state_snapshot()
-    generated = sum(active_audio(line, state) is not None or is_silent_strref(line, state) for line in LINES)
+    generated = sum(current_generated_audio(line, state) for line in LINES)
     approved = sum(line["id"] in state["approved_ids"] for line in LINES)
+    to_review = sum(current_generated_audio(line, state) and line["id"] not in state["approved_ids"] for line in LINES)
+    completed = sum(current_generated_audio(line, state) or is_silent_strref(line, state) for line in LINES)
     queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
     group_stats = []
     for group_id, group_name in (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi")):
@@ -591,6 +600,8 @@ def summary() -> dict[str, Any]:
         "total": len(LINES),
         "characters": len(CHARACTER_BY_ID),
         "generated": generated,
+        "to_review": to_review,
+        "completed": completed,
         "approved": approved,
         "selected": len(state["selected_ids"]),
         "queued": queued,
@@ -681,13 +692,20 @@ def dialogues(
     q: str = "",
     missing_only: bool = False,
     long_resref_only: bool = False,
+    audio_status: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(35, ge=1, le=100),
 ) -> dict[str, Any]:
     normalized_query = q.strip().casefold()
     state = state_snapshot()
     excluded = excluded_strrefs(state)
+    if audio_status not in {None, "review", "approved"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
     filtered = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
+    if audio_status == "review":
+        filtered = [line for line in filtered if line["id"] not in state["approved_ids"] and current_generated_audio(line, state)]
+    elif audio_status == "approved":
+        filtered = [line for line in filtered if line["id"] in state["approved_ids"]]
     if long_resref_only:
         filtered = [line for line in filtered if len(str(line.get("resref") or "")) > 8]
     if missing_only:
