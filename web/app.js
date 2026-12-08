@@ -13,6 +13,7 @@ const ui = {
   jobId: "",
   jobTimer: 0,
   searchTimer: 0,
+  sampleSpeakerId: "",
 };
 
 const byId = (id) => document.getElementById(id);
@@ -106,9 +107,83 @@ function renderVoiceProfile() {
   const profile = character.voice_reference || {};
   byId("voiceSourceLabel").textContent = profile.kind === "upload" ? "Własna próbka referencyjna" : "Próbka z angielskiego moda";
   byId("voiceTranscript").value = profile.transcript || "";
+  const controls = profile.controls || { mode: "controlled", accent: "polish", pitch: "natural", timbre: "", style: "" };
+  byId("voiceMode").value = controls.mode || "controlled";
+  byId("voiceAccent").value = controls.accent || "polish";
+  byId("voicePitch").value = controls.pitch || "natural";
+  byId("voiceTimbre").value = controls.timbre || "";
+  byId("voiceStyle").value = controls.style || "";
+  updateVoiceModeForm(controls.mode || "controlled");
+  if (ui.sampleSpeakerId !== character.speaker_id) {
+    ui.sampleSpeakerId = character.speaker_id;
+    byId("voiceSampleText").value = character.suggested_sample_text || "";
+  }
   const audio = byId("voiceAudio");
   audio.src = character.voice_reference_url || "";
   audio.hidden = !character.voice_reference_url;
+  renderVoiceSamples(character.voice_samples || []);
+}
+
+function updateVoiceModeForm(mode) {
+  const faithful = mode === "faithful";
+  byId("voiceTranscript").disabled = !faithful;
+  byId("voiceTranscript").placeholder = faithful ? "Wymagana dokładna transkrypcja próbki" : "Używana tylko w trybie wiernej referencji";
+  ["voiceAccent", "voicePitch", "voiceTimbre", "voiceStyle"].forEach((id) => { byId(id).disabled = faithful; });
+  byId("voiceModeHint").textContent = faithful
+    ? "Tryb wierny używa audio i transkrypcji, aby odtworzyć wykonanie. Ustawienia wymowy, tonu, barwy i stylu są w nim pomijane."
+    : "Tryb sterowany przekazuje samo audio referencyjne oraz instrukcję głosu; angielski tekst próbki nie kotwiczy wymowy polskiej. Akcent pozostaje zależny od wyniku modelu.";
+}
+
+function renderVoiceSamples(samples) {
+  const panel = byId("voiceSamples");
+  panel.hidden = !samples.length;
+  panel.innerHTML = samples.map((sample) => '<article class="voice-sample-card"><div><span class="label">PRÓBKA KANDYDUJĄCA · ' + escapeHtml(sample.created_at || "") + '</span><p>' + escapeHtml(sample.text) + '</p>' + audioControl(sample.audio_url, "Polska próbka głosu") + '</div><button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '">Ustaw jako próbkę postaci</button></article>').join("");
+  panel.querySelectorAll("[data-activate-sample]").forEach((button) => button.addEventListener("click", () => activateVoiceSample(button.dataset.activateSample)));
+}
+
+function voiceControlsPayload() {
+  return {
+    mode: byId("voiceMode").value,
+    accent: byId("voiceAccent").value,
+    pitch: byId("voicePitch").value,
+    timbre: byId("voiceTimbre").value.trim(),
+    style: byId("voiceStyle").value.trim(),
+  };
+}
+
+async function saveVoiceSettings() {
+  const character = activeCharacter();
+  if (!character) return;
+  try {
+    const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(voiceControlsPayload()) });
+    ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: result.voice_reference } : item);
+    showToast("Zapisano ustawienia wymowy i głosu.");
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function generateVoiceSample() {
+  const character = activeCharacter();
+  const text = byId("voiceSampleText").value.trim();
+  if (!character || !text) { showToast("Wpisz polski tekst próbki.", true); return; }
+  const button = byId("generateVoiceSample");
+  button.disabled = true;
+  button.textContent = "Generuję próbkę na GPU…";
+  try {
+    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, ...voiceControlsPayload() }) });
+    await refreshCharacters();
+    showToast("Próbka gotowa. Odsłuchaj ją i wybierz, jeśli chcesz podmienić referencję.");
+  } catch (error) { showToast(error.message, true); }
+  finally { button.disabled = false; button.textContent = "Wygeneruj próbkę głosu"; }
+}
+
+async function activateVoiceSample(sampleId) {
+  const character = activeCharacter();
+  if (!character) return;
+  try {
+    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples/" + encodeURIComponent(sampleId) + "/activate", { method: "POST" });
+    await refreshCharacters();
+    showToast("Wybrana polska próbka jest teraz referencją tej postaci.");
+  } catch (error) { showToast(error.message, true); }
 }
 
 async function refreshDialogues() {
@@ -189,7 +264,7 @@ async function saveVoiceTranscript() {
   const character = activeCharacter();
   if (!character || !character.voice_reference) return;
   const profile = character.voice_reference;
-  const payload = profile.kind === "upload" ? { filename: profile.filename, transcript: byId("voiceTranscript").value } : { line_id: profile.line_id };
+  const payload = profile.kind === "upload" ? { filename: profile.filename, transcript: byId("voiceTranscript").value } : { line_id: profile.line_id, transcript: byId("voiceTranscript").value };
   try {
     await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/reference", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     showToast("Zapisano tekst próbki referencyjnej.");
@@ -202,6 +277,7 @@ async function uploadVoice(file) {
   const body = new FormData();
   body.append("file", file);
   body.append("transcript", byId("voiceTranscript").value);
+  Object.entries(voiceControlsPayload()).forEach(([key, value]) => body.append(key, value));
   try {
     await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/upload", { method: "POST", body });
     await refreshCharacters();
@@ -290,6 +366,15 @@ byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.
 byId("nextPage").addEventListener("click", () => { ui.page = Math.min(ui.pages, ui.page + 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("voiceUpload").addEventListener("change", (event) => uploadVoice(event.target.files[0]));
 byId("voiceTranscript").addEventListener("change", saveVoiceTranscript);
+byId("voiceMode").addEventListener("change", () => {
+  updateVoiceModeForm(byId("voiceMode").value);
+  saveVoiceSettings();
+});
+byId("voiceAccent").addEventListener("change", saveVoiceSettings);
+byId("voicePitch").addEventListener("change", saveVoiceSettings);
+byId("voiceTimbre").addEventListener("change", saveVoiceSettings);
+byId("voiceStyle").addEventListener("change", saveVoiceSettings);
+byId("generateVoiceSample").addEventListener("click", generateVoiceSample);
 
 async function init() {
   try {

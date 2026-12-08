@@ -16,10 +16,13 @@ Otwórz `http://127.0.0.1:8765`. Serwer nasłuchuje wyłącznie na loopback. Wym
 
 - `scripts/build_dialogue_manifest.py` parsuje definicje `@StrRef = ~tekst~ [ResRef]`, odczytuje TLK V1 (najpierw UTF-8, a przy niepoprawnych sekwencjach Windows-1250) i sprawdza audio w grupie wskazanej przez komponent WeiDU.
 - `manifests/generated/dialogues.json` zawiera angielski tekst moda, polski tekst gry, postać, komponent, StrRef, ResRef i względną ścieżkę audio. `dialogues-report.json` wylicza braki oraz StrRefy z wieloma ResRefami.
-- `app/server.py` udostępnia manifest, lokalne audio z obsługą HTTP Range, stan zaznaczeń, próbki postaci, kolejkę generowania VoxCPM2 i ręczne zatwierdzanie.
+- `app/server.py` udostępnia manifest, lokalne audio z obsługą HTTP Range, stan zaznaczeń, próbki postaci, kolejkę generowania VoxCPM2 i ręczne zatwierdzanie. Kandydackie próbki głosu generowane w panelu trafiają lokalnie do `generated/voice-samples/`; nie podmieniają aktywnej próbki, dopóki użytkownik ich nie odsłucha i nie wybierze.
 - `web/` zawiera interfejs bez zewnętrznych usług. Referencje wgrane przez użytkownika trafiają do ignorowanego `models/voices/`; własny stan do `manifests/generated/studio-state.json`; wyniki TTS do ignorowanego katalogu `generated/audio/`.
-- Dla każdej postaci domyślna próbka referencyjna jest pierwszą kwestią tej postaci w modzie EN. W panelu można wybrać inną linię tej postaci lub wgrać plik WAV/OGG/FLAC. Wgranej próbce można dopisać transkrypcję.
-- Generowanie używa lokalnego VoxCPM2, polskiego tekstu z TLK oraz wybranej próbki i jej tekstu referencyjnego. Audio zapisuje się jako PCM WAV do odsłuchu i późniejszego przygotowania do formatu gry.
+- Dla każdej postaci domyślna próbka referencyjna jest pierwszą kwestią tej postaci w modzie EN. W panelu można wybrać inną linię tej postaci lub wgrać plik WAV/OGG/FLAC.
+- Tryb domyślny „Steruj polską wymową i zachowaj barwę” przekazuje do VoxCPM2 próbkę audio bez angielskiej transkrypcji. Polecenie głosowe ustawia naturalną polską wymowę, a użytkownik może opisać wysokość tonu, barwę i styl. W trybie „Wiernie odtwórz audio i transkrypcję” model dostaje także tekst referencji; może lepiej zachować ekspresję, ale angielski tekst źródłowy może utrwalić angielską wymowę.
+- Przycisk „Wygeneruj próbkę głosu” tworzy polskie audio z tekstu próbnego i aktualnej referencji postaci. Kandydatów można odsłuchać i wybrać jako nową aktywną próbkę. Polski tekst aktywowanej próbki jest zapisywany jako jej transkrypcja.
+- Instrukcje tonu, barwy i akcentu są sterowaniem promptem VoxCPM2, nie twardą korekcją sygnału. Mogą zmienić wynik między próbami; nie gwarantują całkowitego usunięcia akcentu. Przed generowaniem całej obsady należy odsłuchać kilka prób.
+- Generowanie audio zapisuje PCM WAV do odsłuchu i późniejszego przygotowania do formatu gry.
 
 ## Zawartość źródeł na tej instalacji
 

@@ -5,10 +5,12 @@ from __future__ import annotations
 import copy
 import io
 import json
+import logging
 import os
 import re
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
@@ -26,6 +28,7 @@ CONFIG_PATH = next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATH
 MANIFEST_PATH = configured_path(CONFIG, "paths", "manifest", CONFIG_DIR, "../manifests/generated/dialogues.json")
 STATE_PATH = ROOT / "manifests" / "generated" / "studio-state.json"
 VOICE_DIR = ROOT / "models" / "voices"
+VOICE_SAMPLE_DIR = ROOT / "generated" / "voice-samples"
 PILOT_DIR = ROOT / "audio" / "pilot"
 WEB_DIR = ROOT / "web"
 MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "../EN") / "PST_AI_Voices"
@@ -33,6 +36,9 @@ GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
+DEFAULT_VOICE_CONTROLS = {"mode": "controlled", "accent": "polish", "pitch": "natural", "timbre": "", "style": ""}
+MAX_SAMPLE_TEXT = 1200
+LOGGER = logging.getLogger(__name__)
 
 
 def load_manifest() -> dict[str, Any]:
@@ -77,15 +83,16 @@ for _line in LINES:
 
 def read_state() -> dict[str, Any]:
     if not STATE_PATH.is_file():
-        return {"selected_ids": [], "approved_ids": [], "voice_profiles": {}}
+        return {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}}
     try:
         state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"selected_ids": [], "approved_ids": [], "voice_profiles": {}}
+        return {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}}
     return {
         "selected_ids": state.get("selected_ids", []),
         "approved_ids": state.get("approved_ids", []),
         "voice_profiles": state.get("voice_profiles", {}),
+        "voice_samples": state.get("voice_samples", {}),
     }
 
 
@@ -129,7 +136,71 @@ def default_reference(speaker_id: str) -> dict[str, Any] | None:
     line = next((item for item in LINES_BY_CHARACTER.get(speaker_id, []) if item["original_audio"]), None)
     if not line:
         return None
-    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"]}
+    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "controls": DEFAULT_VOICE_CONTROLS}
+
+
+def normalized_voice_controls(payload: dict[str, Any], fallback: dict[str, Any] | None = None) -> dict[str, str]:
+    current = fallback or DEFAULT_VOICE_CONTROLS
+    mode = payload.get("mode", current.get("mode", "controlled"))
+    accent = payload.get("accent", current.get("accent", "polish"))
+    pitch = payload.get("pitch", current.get("pitch", "natural"))
+    if mode not in {"controlled", "faithful"} or accent not in {"polish", "source"} or pitch not in {"natural", "lower", "higher"}:
+        raise HTTPException(status_code=400, detail="Nieprawidłowe ustawienie wymowy lub tonu.")
+    timbre = str(payload.get("timbre", current.get("timbre", ""))).strip()
+    style = str(payload.get("style", current.get("style", ""))).strip()
+    if len(timbre) > 240 or len(style) > 240:
+        raise HTTPException(status_code=400, detail="Opis barwy lub stylu może mieć maksymalnie 240 znaków.")
+    return {"mode": mode, "accent": accent, "pitch": pitch, "timbre": timbre, "style": style}
+
+
+def voice_instruction(controls: dict[str, Any]) -> str:
+    parts = [
+        "Speak in Polish with natural standard Polish pronunciation and no English accent."
+        if controls.get("accent", "polish") == "polish"
+        else "Speak in Polish and preserve the accent of the voice reference.",
+        "Preserve the reference speaker's vocal identity and timbre.",
+    ]
+    pitch = controls.get("pitch", "natural")
+    if pitch == "lower":
+        parts.append("Use a slightly lower pitch.")
+    elif pitch == "higher":
+        parts.append("Use a slightly higher pitch.")
+    for key in ("timbre", "style"):
+        value = re.sub(r"[()（）]", "", str(controls.get(key, ""))).strip()
+        if value:
+            parts.append(value)
+    return " ".join(parts)
+
+
+def controlled_text(text: str, controls: dict[str, Any]) -> str:
+    return f"({voice_instruction(controls)}){text}"
+
+
+def generation_options(text: str, profile: dict[str, Any], reference_path: Path) -> dict[str, Any]:
+    controls = normalized_voice_controls({}, profile.get("controls"))
+    options: dict[str, Any] = {
+        "text": text if controls["mode"] == "faithful" else controlled_text(text, controls),
+        "reference_wav_path": str(reference_path),
+        "inference_timesteps": 50,
+        "cfg_value": 2.0,
+        "retry_badcase": True,
+        "retry_badcase_max_times": 2,
+    }
+    if controls["mode"] == "faithful":
+        transcript = str(profile.get("transcript", "")).strip()
+        if not transcript:
+            raise RuntimeError("Tryb wiernego klonowania wymaga transkrypcji próbki referencyjnej.")
+        options["prompt_wav_path"] = str(reference_path)
+        options["prompt_text"] = transcript
+    return options
+
+
+def samples_for_character(speaker_id: str) -> list[dict[str, Any]]:
+    samples = state_snapshot()["voice_samples"].get(speaker_id, [])
+    return [
+        {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio"}
+        for sample in samples[-5:]
+    ]
 
 
 def profile_reference(speaker_id: str) -> tuple[dict[str, Any] | None, Path | None, str | None]:
@@ -269,6 +340,8 @@ def characters() -> list[dict[str, Any]]:
                 "voice_reference": profile,
                 "voice_reference_url": f"/api/media/voice/{speaker_id}" if profile_path else None,
                 "profile_is_custom": speaker_id in state["voice_profiles"],
+                "voice_samples": samples_for_character(speaker_id),
+                "suggested_sample_text": next((line["polish_text"] for line in lines if line["polish_text"].strip()), ""),
             }
         )
     return result
@@ -337,13 +410,21 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         line = LINE_BY_ID.get(line_id)
         if not line or line["speaker_id"] != speaker_id or not line["original_audio"]:
             raise HTTPException(status_code=400, detail="Próbka musi należeć do tej postaci i mieć oryginalne audio.")
-        profile = {"kind": "mod", "line_id": line_id, "transcript": line["english_text"]}
+        transcript = str(payload.get("transcript", line["english_text"])).strip()
+        if len(transcript) > 4000:
+            raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
+        profile = {"kind": "mod", "line_id": line_id, "transcript": transcript}
     else:
         filename = Path(str(payload.get("filename", ""))).name
         uploaded_path = (VOICE_DIR / filename).resolve()
         if uploaded_path.parent != VOICE_DIR.resolve() or not uploaded_path.is_file():
             raise HTTPException(status_code=400, detail="Nie znaleziono wgranego pliku próbki.")
-        profile = {"kind": "upload", "filename": filename, "transcript": str(payload.get("transcript", "")).strip()}
+        transcript = str(payload.get("transcript", "")).strip()
+        if len(transcript) > 4000:
+            raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
+        profile = {"kind": "upload", "filename": filename, "transcript": transcript}
+    current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
+    profile["controls"] = normalized_voice_controls(payload, current_profile.get("controls"))
 
     def transform(state: dict[str, Any]) -> dict[str, Any]:
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
@@ -357,9 +438,17 @@ async def upload_voice_reference(
     speaker_id: str,
     file: UploadFile = File(...),
     transcript: str = Form(""),
+    mode: str = Form("controlled"),
+    accent: str = Form("polish"),
+    pitch: str = Form("natural"),
+    timbre: str = Form(""),
+    style: str = Form(""),
 ) -> dict[str, Any]:
     if speaker_id not in CHARACTER_BY_ID:
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    controls = normalized_voice_controls({"mode": mode, "accent": accent, "pitch": pitch, "timbre": timbre, "style": style})
+    if len(transcript) > 4000:
+        raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in ALLOWED_VOICE_SUFFIXES:
         raise HTTPException(status_code=400, detail="Wgraj próbkę WAV, OGG lub FLAC.")
@@ -381,7 +470,7 @@ async def upload_voice_reference(
     temporary.replace(destination)
 
     def transform(state: dict[str, Any]) -> dict[str, Any]:
-        profile = {"kind": "upload", "filename": filename, "transcript": transcript.strip()}
+        profile = {"kind": "upload", "filename": filename, "transcript": transcript.strip(), "controls": controls}
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
 
     update_state(transform)
@@ -395,7 +484,111 @@ def voice_profile_view(speaker_id: str) -> dict[str, Any]:
         "voice_reference": profile,
         "transcript": transcript or "",
         "audio_url": f"/api/media/voice/{speaker_id}" if path else None,
+        "voice_samples": samples_for_character(speaker_id),
     }
+
+
+@app.put("/api/voices/{speaker_id}/settings")
+def set_voice_settings(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Postać nie ma próbki referencyjnej.")
+    controls = normalized_voice_controls(payload, profile.get("controls"))
+
+    def update_controls(state: dict[str, Any]) -> dict[str, Any]:
+        latest_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
+        if not latest_profile:
+            raise HTTPException(status_code=404, detail="Postać nie ma próbki referencyjnej.")
+        return {
+            **state,
+            "voice_profiles": {
+                **state["voice_profiles"],
+                speaker_id: {**latest_profile, "controls": controls},
+            },
+        }
+
+    update_state(update_controls)
+    return voice_profile_view(speaker_id)
+
+
+@app.post("/api/voices/{speaker_id}/samples")
+def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    text = str(payload.get("text", "")).strip()
+    if not text or len(text) > MAX_SAMPLE_TEXT:
+        raise HTTPException(status_code=400, detail=f"Wpisz tekst próbki o długości do {MAX_SAMPLE_TEXT} znaków.")
+    profile, reference_path, _ = profile_reference(speaker_id)
+    if not profile or not reference_path:
+        raise HTTPException(status_code=400, detail="Wybierz prawidłowe audio referencyjne tej postaci.")
+    controls = normalized_voice_controls(payload, profile.get("controls"))
+    with GENERATION_LOCK:
+        try:
+            model = load_voxcpm()
+            current_profile = {**profile, "controls": controls}
+            audio = model.generate(**generation_options(text, current_profile, reference_path))
+        except Exception as error:
+            raise HTTPException(status_code=500, detail=f"Nie udało się wygenerować próbki VoxCPM2: {error}") from error
+
+    sample_id = uuid.uuid4().hex
+    destination = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.stem + ".tmp.wav")
+    sf.write(temporary, audio, model.tts_model.sample_rate, subtype="PCM_16", format="WAV")
+    temporary.replace(destination)
+    sample = {"id": sample_id, "text": text, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls}
+    removed_sample_ids: list[str] = []
+
+    def append_sample(state: dict[str, Any]) -> dict[str, Any]:
+        candidates = [*state["voice_samples"].get(speaker_id, []), sample]
+        removed_sample_ids.extend(item["id"] for item in candidates[:-5])
+        return {
+            **state,
+            "voice_samples": {**state["voice_samples"], speaker_id: candidates[-5:]},
+        }
+
+    update_state(append_sample)
+    for removed_id in removed_sample_ids:
+        obsolete_audio = VOICE_SAMPLE_DIR / speaker_id / f"{removed_id}.wav"
+        try:
+            obsolete_audio.unlink(missing_ok=True)
+        except OSError as error:
+            LOGGER.warning("Nie udało się usunąć starej próbki %s: %s", obsolete_audio, error)
+    return {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"}
+
+
+@app.post("/api/voices/{speaker_id}/samples/{sample_id}/activate")
+def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
+    if speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    sample = next((item for item in state_snapshot()["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
+    source = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
+    if not sample or source.parent != (VOICE_SAMPLE_DIR / speaker_id).resolve() or not source.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono wygenerowanej próbki.")
+    VOICE_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}.wav"
+    destination = VOICE_DIR / filename
+    try:
+        destination.write_bytes(source.read_bytes())
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
+    current = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
+    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "controls": sample.get("controls", current.get("controls", DEFAULT_VOICE_CONTROLS))}
+    update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
+    return voice_profile_view(speaker_id)
+
+
+@app.get("/api/voices/{speaker_id}/samples/{sample_id}/audio")
+def voice_sample_audio(speaker_id: str, sample_id: str, request: Request) -> StreamingResponse:
+    if speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    sample = next((item for item in state_snapshot()["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
+    path = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
+    if not sample or path.parent != (VOICE_SAMPLE_DIR / speaker_id).resolve():
+        raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio.")
+    return audio_response(path, "audio/wav", request)
 
 
 @app.put("/api/review/{line_id}")
@@ -486,22 +679,10 @@ def run_generation(job_id: str, lines: list[dict[str, Any]]) -> None:
                     JOBS[job_id] = {**JOBS[job_id], "current": line["id"]}
                     LINE_JOB_STATUS[line["id"]] = "generating"
                 try:
-                    _, reference_path, reference_text = profile_reference(line["speaker_id"])
-                    if not reference_path or not reference_text:
-                        raise RuntimeError("Brak próbki głosu albo jej transkrypcji dla tej postaci.")
-                    reference_transcript = reference_text.strip()
-                    if reference_transcript.startswith('"') and reference_transcript.endswith('"'):
-                        reference_transcript = reference_transcript[1:-1]
-                    audio = model.generate(
-                        text=line["polish_text"],
-                        prompt_wav_path=str(reference_path),
-                        prompt_text=reference_transcript,
-                        reference_wav_path=str(reference_path),
-                        inference_timesteps=50,
-                        cfg_value=2.0,
-                        retry_badcase=True,
-                        retry_badcase_max_times=2,
-                    )
+                    profile, reference_path, _ = profile_reference(line["speaker_id"])
+                    if not reference_path:
+                        raise RuntimeError("Brak próbki głosu dla tej postaci.")
+                    audio = model.generate(**generation_options(line["polish_text"], profile or {}, reference_path))
                     destination = generated_path(line)
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     temporary = destination.with_name(destination.stem + ".tmp.wav")

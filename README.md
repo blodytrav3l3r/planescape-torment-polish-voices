@@ -29,7 +29,7 @@ Uruchom w PowerShell:
 .\scripts\run_voice_studio.ps1
 ```
 
-Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. Generowanie uruchamia lokalny VoxCPM2 na CUDA; wybrana referencja i transkrypcja sterują barwą. Własne pliki referencyjne, wybór i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
+Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. Generowanie uruchamia lokalny VoxCPM2 na CUDA. Domyślny tryb używa audio referencyjnego bez angielskiej transkrypcji i dodaje instrukcję naturalnej polskiej wymowy; pozwala też opisać ton, barwę i styl głosu. W panelu można najpierw wygenerować i odsłuchać kandydacką polską próbkę, a dopiero potem ustawić ją jako referencję postaci. Instrukcje głosowe są wskazówkami modelu i nie gwarantują całkowitego usunięcia akcentu. Własne pliki referencyjne, ustawienia, próbki, wybór i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
 
 ## Środowisko TTS
 

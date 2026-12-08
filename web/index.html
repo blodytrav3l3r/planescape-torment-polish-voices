@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/voice-controls.css">
 </head>
 <body>
   <div class="app-shell">
@@ -65,8 +66,24 @@
               <div class="voice-avatar" id="voiceAvatar">?</div>
               <div class="voice-meta"><span class="label">PRÓBKA GŁOSU DO GENEROWANIA</span><strong id="voiceName">—</strong><small id="voiceSourceLabel">Próbka z angielskiego moda</small></div>
               <audio id="voiceAudio" controls preload="none" aria-label="Odsłuch próbki głosu"></audio>
-              <label class="transcript-field"><span class="label">TEKST PRÓBKI (opcjonalnie)</span><input id="voiceTranscript" type="text" placeholder="Transkrypcja nagrania referencyjnego"></label>
+              <label class="transcript-field"><span class="label">TRANSKRYPCJA REFERENCJI</span><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"></label>
               <label class="button button-quiet upload-button">Wybierz próbkę<input id="voiceUpload" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
+              <div class="voice-tuning">
+                <div class="voice-tuning-heading"><span class="label">DOSTRAJANIE POLSKIEGO GŁOSU</span><small>Instrukcje są wskazówkami modelu, wynik trzeba odsłuchać.</small></div>
+                <div class="voice-settings-grid">
+                  <label><span class="label">TRYB REFERENCJI</span><select id="voiceMode"><option value="controlled">Steruj polską wymową i zachowaj barwę</option><option value="faithful">Wiernie odtwórz audio i transkrypcję</option></select></label>
+                  <label><span class="label">WYMOWA</span><select id="voiceAccent"><option value="polish">Naturalna polska, bez angielskiego akcentu</option><option value="source">Zachowaj akcent próbki</option></select></label>
+                  <label><span class="label">WYSOKOŚĆ GŁOSU</span><select id="voicePitch"><option value="natural">Bez zmiany</option><option value="lower">Nieco niższy ton</option><option value="higher">Nieco wyższy ton</option></select></label>
+                  <label><span class="label">BARWA GŁOSU</span><input id="voiceTimbre" type="text" maxlength="240" placeholder="np. cieplejsza, bardziej chropowata"></label>
+                  <label class="wide"><span class="label">STYL / EMOCJA</span><input id="voiceStyle" type="text" maxlength="240" placeholder="np. spokojnie, z lekkim smutkiem, wyraźnie"></label>
+                  <small class="wide voice-mode-hint" id="voiceModeHint"></small>
+                </div>
+                <div class="voice-sample-maker">
+                  <label><span class="label">TEKST POLSKIEJ PRÓBKI</span><textarea id="voiceSampleText" maxlength="1200" rows="2" placeholder="Wpisz tekst do próbnego nagrania"></textarea></label>
+                  <button id="generateVoiceSample" class="button button-primary">Wygeneruj próbkę głosu</button>
+                </div>
+                <div id="voiceSamples" class="voice-samples" hidden></div>
+              </div>
             </div>
             <div class="job-panel" id="jobPanel" hidden>
               <div class="job-row"><span class="job-spinner" id="jobSpinner"></span><span id="jobLabel">Przygotowuję generowanie…</span><strong id="jobPercent">0%</strong></div>
