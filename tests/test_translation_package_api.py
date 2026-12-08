@@ -27,6 +27,38 @@ def test_translation_endpoint_saves_working_text_for_strref(monkeypatch, tmp_pat
     assert json.loads((tmp_path / "studio-state.json").read_text(encoding="utf-8"))["polish_text_overrides"]["2844"] == "Dakkon mówi po polsku."
 
 
+def test_missing_text_filter_returns_only_editable_unresolved_texts():
+    response = server.dialogues(missing_only=True, page=1, page_size=100)
+    rows = response["items"]
+
+    assert response["total"] == 78
+    assert {row["strref"] for row in rows} == {row["strref"] for row in rows if row["polish_text_missing"] and not row["excluded"]}
+
+
+def test_saving_missing_polish_text_removes_that_strref_from_filter(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = next(item for item in server.LINES if item["strref"] == 2844)
+    before = server.dialogues(missing_only=True, page=1, page_size=100)
+
+    server.update_translation(line["id"], {"text": "Dakkon mówi po polsku."})
+    after = server.dialogues(missing_only=True, page=1, page_size=100)
+
+    assert before["total"] == 78
+    assert after["total"] == 77
+    assert 2844 not in {item["strref"] for item in after["items"]}
+
+
+def test_missing_text_count_matches_filter_after_exclusions(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = next(item for item in server.LINES if item["strref"] == 2844)
+    server.update_translation(line["id"], {"excluded": True})
+
+    count = server.summary()["missing_polish_text"]
+    filtered = server.dialogues(missing_only=True, page=1, page_size=100)
+
+    assert count == filtered["total"] == 77
+
+
 def test_placeholder_translation_cannot_be_saved_or_selected(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     line = next(line for line in server.LINES if line["strref"] == 2844)

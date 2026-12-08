@@ -64,10 +64,17 @@ async function refreshSummary() {
   byId("metricGenerated").textContent = formatNumber(data.generated);
   byId("metricApproved").textContent = formatNumber(data.approved);
   byId("allCount").textContent = formatNumber(data.total);
-  byId("missingFilterButton").textContent = ui.missingOnly ? "Pokaż wszystkie" : "Tylko braki (" + formatNumber(data.missing_polish_text) + ")";
+  updateMissingFilterButton();
   byId("longResrefFilterButton").textContent = ui.longResrefOnly ? "Pokaż wszystkie ResRefy" : "Długie ResRefy (" + formatNumber(data.long_resref_count) + ")";
   ui.selected = data.selected;
   renderSelectionCount();
+}
+
+function updateMissingFilterButton() {
+  const button = byId("missingFilterButton");
+  button.textContent = ui.missingOnly ? "Pokaż wszystkie" : "Brak polskiego tekstu (" + formatNumber(ui.summary?.missing_polish_text) + ")";
+  button.classList.toggle("active", ui.missingOnly);
+  button.setAttribute("aria-pressed", String(ui.missingOnly));
 }
 
 async function refreshPackageReadiness() {
@@ -249,7 +256,10 @@ function renderDialogues() {
     const longResref = line.resref_exceeds_limit ? '<span class="long-resref-tag" title="Oryginalny ResRef moda EN: ' + escapeHtml(line.resref) + '. Do paczki zostanie użyty bezkolizyjny ResRef: ' + escapeHtml(line.package_resref) + '.">RESREF ŹRÓDŁOWY ' + escapeHtml(line.resref) + ' → PACZKA ' + escapeHtml(line.package_resref) + '</span>' : "";
     const translationStatus = line.excluded ? '<span class="conflict-tag">WYKLUCZONA Z PACZKI</span>' : line.polish_text_missing ? '<span class="conflict-tag">BRAK POLSKIEGO TEKSTU</span>' : line.translation_overridden ? '<span class="group-tag">TEKST POPRAWIONY</span>' : "";
     const selectedDisabled = line.polish_text_missing || line.excluded;
-    const translationControls = '<div class="translation-editor"><textarea data-translation-text="' + escapeHtml(line.id) + '" rows="2" maxlength="4000" aria-label="Tekst polski dla StrRef ' + line.strref + '">' + escapeHtml(line.polish_text || "") + '</textarea><div><button class="button button-quiet" data-save-translation="' + escapeHtml(line.id) + '">Zapisz polski tekst</button><button class="text-button" data-exclude="' + escapeHtml(line.id) + '" data-excluded="' + (line.excluded ? "true" : "false") + '">' + (line.excluded ? "Przywróć do paczki" : "Wyklucz z paczki") + '</button></div></div>';
+    const translationValue = line.polish_text_missing ? "" : line.polish_text || "";
+    const translationPlaceholder = line.polish_text_missing ? ' placeholder="Wpisz brakujące polskie tłumaczenie…"' : "";
+    const translationClass = line.polish_text_missing ? " missing-translation" : "";
+    const translationControls = '<div class="translation-editor"><textarea class="translation-input' + translationClass + '" data-translation-text="' + escapeHtml(line.id) + '" rows="2" maxlength="4000" aria-label="Tekst polski dla StrRef ' + line.strref + '"' + translationPlaceholder + '>' + escapeHtml(translationValue) + '</textarea><div><button class="button button-quiet" data-save-translation="' + escapeHtml(line.id) + '">Zapisz polski tekst</button><button class="text-button" data-exclude="' + escapeHtml(line.id) + '" data-excluded="' + (line.excluded ? "true" : "false") + '">' + (line.excluded ? "Przywróć do paczki" : "Wyklucz z paczki") + '</button></div></div>';
     const group = '<span class="group-tag">' + escapeHtml(line.group_name) + '</span>';
     const useVoice = '<button class="voice-use" data-voice-line="' + escapeHtml(line.id) + '" title="Ustaw oryginalne nagranie jako próbkę tej postaci">Ustaw jako próbkę postaci</button>';
     const approve = line.generated_audio_url ? '<button class="approve-button' + (status === "approved" ? " is-approved" : "") + '" data-review="' + escapeHtml(line.id) + '" data-approved="' + (status === "approved") + '">' + (status === "approved" ? "✓ Zatwierdzono" : "Zatwierdź próbkę") + '</button>' : "";
@@ -285,7 +295,7 @@ async function saveTranslation(lineId) {
   const field = document.querySelector('[data-translation-text="' + CSS.escape(lineId) + '"]');
   try {
     await api("/api/dialogues/" + encodeURIComponent(lineId) + "/translation", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: field.value }) });
-    await Promise.all([refreshDialogues(), refreshSummary()]);
+    await Promise.all([refreshDialogues(), refreshSummary(), refreshPackageReadiness()]);
     showToast("Zapisano tekst dla tego StrRef; przypisanie obejmuje wszystkie jego wystąpienia.");
   } catch (error) { showToast(error.message, true); }
 }
@@ -445,7 +455,7 @@ byId("dialogueSearch").addEventListener("input", (event) => {
 byId("missingFilterButton").addEventListener("click", () => {
   ui.missingOnly = !ui.missingOnly;
   ui.page = 1;
-  byId("missingFilterButton").classList.toggle("active", ui.missingOnly);
+  updateMissingFilterButton();
   refreshDialogues().catch((error) => showToast(error.message, true));
 });
 byId("longResrefFilterButton").addEventListener("click", () => {

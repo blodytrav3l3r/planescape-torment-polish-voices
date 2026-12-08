@@ -35,7 +35,7 @@ Dwa oryginalne ResRefy moda EN przekraczają limit 8 znaków (`HA106497V`, `VH10
 ## Tekst i kompilowanie paczki
 
 - Panel pokazuje tekst źródłowy z `pl_PL/dialog.tlk` i osobno edytowalny polski tekst roboczy. Zapis tekstu dotyczy wszystkich wystąpień tego StrRefu i pozostaje w lokalnym stanie ignorowanym przez Git.
-- Przycisk „Tylko braki” ułatwia przejście po nieuzupełnionych wpisach. Każdy można przetłumaczyć albo wykluczyć.
+- Przycisk „Brak polskiego tekstu” filtruje nierozwiązane wpisy. Ich edytor ma puste pole z podpowiedzią; wpisz polski tekst i wybierz „Zapisz polski tekst”. Zapis dotyczy wszystkich wystąpień tego StrRefu i usuwa kwestię z filtra braków. Każdy wpis można też jawnie wykluczyć.
 - „Kompiluj paczkę” jest aktywny, kiedy wszystkie uwzględniane StrRefy mają tekst i aktualne wygenerowane audio, mapowanie ResRefów jest poprawne, a lokalne WeiDU jest dostępne. Wynik to ZIP z instalatorem, TP2, TRA dla `pl_PL` i mono Ogg Vorbis 22,05 kHz w plikach `.WAV`, w `generated/packages/`. Sama kompilacja nie instaluje moda do gry.
 
 ## Zasady dystrybucji

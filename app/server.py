@@ -506,7 +506,12 @@ def summary() -> dict[str, Any]:
     for group_id, group_name in (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi")):
         group_lines = [line for line in LINES if line["group_id"] == group_id]
         group_stats.append({"id": group_id, "name": group_name, **counts_for_lines(group_lines)})
-    missing_strrefs = {line["strref"] for line in canonical_package_lines() if not has_polish_text(effective_polish_text(line, state))}
+    excluded = excluded_strrefs(state)
+    missing_strrefs = {
+        line["strref"]
+        for line in canonical_package_lines()
+        if line["strref"] not in excluded and not has_polish_text(effective_polish_text(line, state))
+    }
     long_resref_count = sum(len(str(line.get("resref") or "")) > 8 for line in canonical_package_lines())
     return {
         "total": len(LINES),
