@@ -208,3 +208,14 @@ def test_delete_voice_sample_preserves_samples_added_concurrently(monkeypatch, t
     server.delete_voice_sample(speaker_id, deleted_id)
 
     assert [sample["id"] for sample in server.state_snapshot()["voice_samples"][speaker_id]] == [concurrent_id]
+
+
+def test_long_resref_filter_exposes_source_and_package_names():
+    response = server.dialogues(long_resref_only=True, page=1, page_size=100)
+    source_names = {item["resref"] for item in response["items"]}
+    package_names = {server.package_resref(item) for item in response["items"]}
+
+    assert response["total"] == 2
+    assert source_names == {"HA106497V", "VH106513V"}
+    assert package_names == {"HA106497", "VH106513"}
+    assert all(item["resref_exceeds_limit"] for item in response["items"])

@@ -30,6 +30,8 @@ Manifest zbudowany 8 grudnia 2026 r. zawiera 14 404 kwestie dla 480 postaci: 2 4
 
 21 StrRefów z wieloma ResRefami jest przypisanych według ostatniego `STRING_SET` w komponencie `BEGIN @4` moda EN. Raport zawiera kandydatów, wybór i zasoby DLG z gry. Szczegóły są w [audycie mapowania](research-weidu-audio-packaging.md).
 
+Dwa oryginalne ResRefy moda EN przekraczają limit 8 znaków (`HA106497V`, `VH106513V`). Filtr „Długie ResRefy” pokazuje je, a karta zachowuje nazwę źródłową i obok pokazuje bezkolizyjne oznaczenie używane w paczce (`HA106497`, `VH106513`).
+
 ## Tekst i kompilowanie paczki
 
 - Panel pokazuje tekst źródłowy z `pl_PL/dialog.tlk` i osobno edytowalny polski tekst roboczy. Zapis tekstu dotyczy wszystkich wystąpień tego StrRefu i pozostaje w lokalnym stanie ignorowanym przez Git.

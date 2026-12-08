@@ -300,6 +300,8 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         "polish_text_missing": not has_polish_text(polish_text),
         "translation_overridden": str(line["strref"]) in state["polish_text_overrides"],
         "excluded": excluded,
+        "resref_exceeds_limit": len(str(line.get("resref") or "")) > 8,
+        "package_resref": package_resref(line),
         "selected": line["id"] in state["selected_ids"],
         "status": line_status(line, state),
         "original_audio_url": f"/api/media/original/{line['id']}" if line["original_audio"] else None,
@@ -505,6 +507,7 @@ def summary() -> dict[str, Any]:
         group_lines = [line for line in LINES if line["group_id"] == group_id]
         group_stats.append({"id": group_id, "name": group_name, **counts_for_lines(group_lines)})
     missing_strrefs = {line["strref"] for line in canonical_package_lines() if not has_polish_text(effective_polish_text(line, state))}
+    long_resref_count = sum(len(str(line.get("resref") or "")) > 8 for line in canonical_package_lines())
     return {
         "total": len(LINES),
         "characters": len(CHARACTER_BY_ID),
@@ -515,6 +518,7 @@ def summary() -> dict[str, Any]:
         "group_stats": group_stats,
         "conflicting_strrefs": MANIFEST["summary"]["conflicting_strrefs"],
         "missing_polish_text": len(missing_strrefs),
+        "long_resref_count": long_resref_count,
     }
 
 
@@ -592,6 +596,7 @@ def dialogues(
     group_id: str | None = None,
     q: str = "",
     missing_only: bool = False,
+    long_resref_only: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(35, ge=1, le=100),
 ) -> dict[str, Any]:
@@ -599,6 +604,8 @@ def dialogues(
     state = state_snapshot()
     excluded = excluded_strrefs(state)
     filtered = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
+    if long_resref_only:
+        filtered = [line for line in filtered if len(str(line.get("resref") or "")) > 8]
     if missing_only:
         filtered = [line for line in filtered if not has_polish_text(effective_polish_text(line, state)) and line["strref"] not in excluded]
     if normalized_query:

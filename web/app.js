@@ -17,6 +17,7 @@ const ui = {
   packageJobId: "",
   packageTimer: 0,
   missingOnly: false,
+  longResrefOnly: false,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -64,6 +65,7 @@ async function refreshSummary() {
   byId("metricApproved").textContent = formatNumber(data.approved);
   byId("allCount").textContent = formatNumber(data.total);
   byId("missingFilterButton").textContent = ui.missingOnly ? "Pokaż wszystkie" : "Tylko braki (" + formatNumber(data.missing_polish_text) + ")";
+  byId("longResrefFilterButton").textContent = ui.longResrefOnly ? "Pokaż wszystkie ResRefy" : "Długie ResRefy (" + formatNumber(data.long_resref_count) + ")";
   ui.selected = data.selected;
   renderSelectionCount();
 }
@@ -216,6 +218,7 @@ async function refreshDialogues() {
   if (ui.groupId) query.set("group_id", ui.groupId);
   if (ui.search.trim()) query.set("q", ui.search.trim());
   if (ui.missingOnly) query.set("missing_only", "true");
+  if (ui.longResrefOnly) query.set("long_resref_only", "true");
   const result = await api("/api/dialogues?" + query.toString());
   ui.items = result.items;
   ui.pages = result.pages;
@@ -243,6 +246,7 @@ function renderDialogues() {
     const statusLabels = { waiting: "OCZEKUJE", queued: "W KOLEJCE", generating: "GENEROWANIE", generated: "GOTOWE", approved: "ZATWIERDZONE", error: "BŁĄD" };
     const status = line.status || "waiting";
     const conflict = line.mapping_conflict ? '<span class="conflict-tag" title="Do paczki trafi ResRef ' + escapeHtml(line.canonical_resref || "brak") + ', ostatnio przypisany w TP2 moda EN.">STRREF WSPÓŁDZIELONY · ' + escapeHtml(line.canonical_speaker_id || "brak wyboru") + ' / ' + escapeHtml(line.canonical_resref || "brak") + '</span>' : "";
+    const longResref = line.resref_exceeds_limit ? '<span class="long-resref-tag" title="Oryginalny ResRef moda EN: ' + escapeHtml(line.resref) + '. Do paczki zostanie użyty bezkolizyjny ResRef: ' + escapeHtml(line.package_resref) + '.">RESREF ŹRÓDŁOWY ' + escapeHtml(line.resref) + ' → PACZKA ' + escapeHtml(line.package_resref) + '</span>' : "";
     const translationStatus = line.excluded ? '<span class="conflict-tag">WYKLUCZONA Z PACZKI</span>' : line.polish_text_missing ? '<span class="conflict-tag">BRAK POLSKIEGO TEKSTU</span>' : line.translation_overridden ? '<span class="group-tag">TEKST POPRAWIONY</span>' : "";
     const selectedDisabled = line.polish_text_missing || line.excluded;
     const translationControls = '<div class="translation-editor"><textarea data-translation-text="' + escapeHtml(line.id) + '" rows="2" maxlength="4000" aria-label="Tekst polski dla StrRef ' + line.strref + '">' + escapeHtml(line.polish_text || "") + '</textarea><div><button class="button button-quiet" data-save-translation="' + escapeHtml(line.id) + '">Zapisz polski tekst</button><button class="text-button" data-exclude="' + escapeHtml(line.id) + '" data-excluded="' + (line.excluded ? "true" : "false") + '">' + (line.excluded ? "Przywróć do paczki" : "Wyklucz z paczki") + '</button></div></div>';
@@ -252,7 +256,7 @@ function renderDialogues() {
     const original = line.original_audio_url ? audioControl(line.original_audio_url, "Oryginalne audio: " + line.speaker_name) : '<span class="audio-empty">brak oryginalnego audio</span>';
     const generated = line.generated_audio_url ? audioControl(line.generated_audio_url, "Polskie audio: " + line.speaker_name) : '<span class="audio-empty">nie wygenerowano</span>';
     return '<article class="dialogue-card card-surface" data-line="' + escapeHtml(line.id) + '">' +
-      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + conflict + translationStatus + '<span class="status-tag ' + status + '">' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
+      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + conflict + longResref + translationStatus + '<span class="status-tag ' + status + '">' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
       '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST ŹRÓDŁOWY · pl_PL/dialog.tlk</span></div><div class="line-text">' + escapeHtml(line.source_polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' + translationControls +
       '<div class="audio-row"><div class="audio-cell"><span class="label">ORYGINAŁ</span>' + original + '</div><div class="audio-cell"><span class="label">POLSKI PODGLĄD</span>' + generated + approve + '</div></div></article>';
   }).join("");
@@ -442,6 +446,12 @@ byId("missingFilterButton").addEventListener("click", () => {
   ui.missingOnly = !ui.missingOnly;
   ui.page = 1;
   byId("missingFilterButton").classList.toggle("active", ui.missingOnly);
+  refreshDialogues().catch((error) => showToast(error.message, true));
+});
+byId("longResrefFilterButton").addEventListener("click", () => {
+  ui.longResrefOnly = !ui.longResrefOnly;
+  ui.page = 1;
+  byId("longResrefFilterButton").classList.toggle("active", ui.longResrefOnly);
   refreshDialogues().catch((error) => showToast(error.message, true));
 });
 byId("selectPageButton").addEventListener("click", () => {
