@@ -858,6 +858,36 @@ def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     return voice_profile_view(speaker_id)
 
 
+@app.delete("/api/voices/{speaker_id}/samples/{sample_id}")
+def delete_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
+    if speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    state = state_snapshot()
+    samples = state["voice_samples"].get(speaker_id, [])
+    if not any(item["id"] == sample_id for item in samples):
+        raise HTTPException(status_code=404, detail="Nie znaleziono próbki kandydackiej.")
+    sample_dir = (VOICE_SAMPLE_DIR / speaker_id).resolve()
+    audio_path = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
+    if audio_path.parent != sample_dir:
+        raise HTTPException(status_code=404, detail="Nie znaleziono próbki kandydackiej.")
+
+    def remove_sample(current: dict[str, Any]) -> dict[str, Any]:
+        current_samples = current["voice_samples"].get(speaker_id, [])
+        if not any(item["id"] == sample_id for item in current_samples):
+            raise HTTPException(status_code=404, detail="Nie znaleziono próbki kandydackiej.")
+        remaining = [item for item in current_samples if item["id"] != sample_id]
+        return {**current, "voice_samples": {**current["voice_samples"], speaker_id: remaining}}
+
+    update_state(remove_sample)
+    cleanup_warning = None
+    try:
+        audio_path.unlink(missing_ok=True)
+    except OSError as error:
+        cleanup_warning = str(error)
+        LOGGER.error("Usunięto próbkę %s ze stanu, ale nie udało się skasować audio: %s", sample_id, error)
+    return {"deleted": True, "cleanup_warning": cleanup_warning}
+
+
 @app.get("/api/voices/{speaker_id}/samples/{sample_id}/audio")
 def voice_sample_audio(speaker_id: str, sample_id: str, request: Request) -> StreamingResponse:
     if speaker_id not in CHARACTER_BY_ID:

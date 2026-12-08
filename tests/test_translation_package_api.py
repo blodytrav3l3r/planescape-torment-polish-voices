@@ -150,3 +150,61 @@ def test_game_audio_conversion_matches_source_mod_format(tmp_path):
 
     assert destination.read_bytes()[:4] == b"OggS"
     assert (info.format, info.subtype, info.samplerate, info.channels) == ("OGG", "VORBIS", 22050, 1)
+
+
+def test_delete_voice_sample_removes_candidate_but_keeps_active_voice(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    character = next(item for item in server.MANIFEST["characters"] if item["speaker_name"] == "Dakkon")
+    speaker_id = character["speaker_id"]
+    sample_id = "candidate-123"
+    sample_root = tmp_path / "voice-samples"
+    voice_root = tmp_path / "voices"
+    candidate = sample_root / speaker_id / f"{sample_id}.wav"
+    active_voice = voice_root / "active.wav"
+    candidate.parent.mkdir(parents=True)
+    active_voice.parent.mkdir(parents=True)
+    candidate.write_bytes(b"candidate audio")
+    active_voice.write_bytes(b"active voice")
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", sample_root)
+    monkeypatch.setattr(server, "VOICE_DIR", voice_root)
+    server.update_state(lambda state: {
+        **state,
+        "voice_samples": {speaker_id: [{"id": sample_id, "text": "Próbka kandydująca."}]},
+        "voice_profiles": {speaker_id: {"kind": "upload", "filename": "active.wav"}},
+    })
+
+    result = server.delete_voice_sample(speaker_id, sample_id)
+
+    assert result["deleted"] is True
+    assert server.state_snapshot()["voice_samples"][speaker_id] == []
+    assert not candidate.exists()
+    assert active_voice.read_bytes() == b"active voice"
+    assert server.state_snapshot()["voice_profiles"][speaker_id]["filename"] == "active.wav"
+
+
+def test_delete_voice_sample_preserves_samples_added_concurrently(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    character = next(item for item in server.MANIFEST["characters"] if item["speaker_name"] == "Dakkon")
+    speaker_id = character["speaker_id"]
+    sample_root = tmp_path / "voice-samples"
+    deleted_id = "candidate-to-delete"
+    concurrent_id = "candidate-added-during-delete"
+    audio = sample_root / speaker_id / f"{deleted_id}.wav"
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"candidate audio")
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", sample_root)
+    server.update_state(lambda state: {**state, "voice_samples": {speaker_id: [{"id": deleted_id, "text": "Do usunięcia."}]}})
+    update_state = server.update_state
+
+    def update_with_concurrent_sample(transform):
+        update_state(lambda current: {
+            **current,
+            "voice_samples": {speaker_id: [*current["voice_samples"][speaker_id], {"id": concurrent_id, "text": "Nowa próbka."}]},
+        })
+        return update_state(transform)
+
+    monkeypatch.setattr(server, "update_state", update_with_concurrent_sample)
+
+    server.delete_voice_sample(speaker_id, deleted_id)
+
+    assert [sample["id"] for sample in server.state_snapshot()["voice_samples"][speaker_id]] == [concurrent_id]

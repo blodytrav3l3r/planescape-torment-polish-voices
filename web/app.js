@@ -150,8 +150,9 @@ function updateVoiceModeForm(mode) {
 function renderVoiceSamples(samples) {
   const panel = byId("voiceSamples");
   panel.hidden = !samples.length;
-  panel.innerHTML = samples.map((sample) => '<article class="voice-sample-card"><div><span class="label">PRÓBKA KANDYDUJĄCA · ' + escapeHtml(sample.created_at || "") + '</span><p>' + escapeHtml(sample.text) + '</p>' + audioControl(sample.audio_url, "Polska próbka głosu") + '</div><button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '">Ustaw jako próbkę postaci</button></article>').join("");
+  panel.innerHTML = samples.map((sample) => '<article class="voice-sample-card"><div><span class="label">PRÓBKA KANDYDUJĄCA · ' + escapeHtml(sample.created_at || "") + '</span><p>' + escapeHtml(sample.text) + '</p>' + audioControl(sample.audio_url, "Polska próbka głosu") + '</div><div class="voice-sample-actions"><button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '">Ustaw jako próbkę postaci</button><button class="button button-quiet button-danger" data-delete-sample="' + escapeHtml(sample.id) + '">Usuń próbkę</button></div></article>').join("");
   panel.querySelectorAll("[data-activate-sample]").forEach((button) => button.addEventListener("click", () => activateVoiceSample(button.dataset.activateSample)));
+  panel.querySelectorAll("[data-delete-sample]").forEach((button) => button.addEventListener("click", () => deleteVoiceSample(button.dataset.deleteSample)));
 }
 
 function voiceControlsPayload() {
@@ -196,6 +197,16 @@ async function activateVoiceSample(sampleId) {
     await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples/" + encodeURIComponent(sampleId) + "/activate", { method: "POST" });
     await refreshCharacters();
     showToast("Wybrana polska próbka jest teraz referencją tej postaci.");
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function deleteVoiceSample(sampleId) {
+  const character = activeCharacter();
+  if (!character || !window.confirm("Usunąć tę próbkę głosu i jej plik audio? Aktywna próbka postaci nie zostanie zmieniona.")) return;
+  try {
+    const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples/" + encodeURIComponent(sampleId), { method: "DELETE" });
+    await refreshCharacters();
+    showToast(result.cleanup_warning ? "Próbka usunięta z listy, ale nie udało się skasować pliku audio." : "Usunięto próbkę głosu.", Boolean(result.cleanup_warning));
   } catch (error) { showToast(error.message, true); }
 }
 
