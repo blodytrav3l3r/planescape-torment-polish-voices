@@ -451,7 +451,7 @@ def test_narrator_can_trim_a_selected_mod_recording_before_setting_a_reference(m
     assert reference["kind"] == "upload"
     assert reference["source_line_id"] == selected["id"]
     audit = profile["reference_audit"]
-    assert audit["status"] == "trimmed_unchecked"
+    assert audit["status"] == "trimmed_accepted"
     assert audit["source_strref"] == selected["strref"]
     assert audit["source_start_seconds"] == 0.25
     assert audit["source_end_seconds"] == 1.25

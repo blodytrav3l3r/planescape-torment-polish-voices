@@ -34,6 +34,7 @@ const ui = {
   trimStopHandler: null,
   packageJobId: "",
   packageTimer: 0,
+  runtimeTimer: 0,
   missingOnly: false,
   longResrefOnly: false,
   audioStatus: "",
@@ -50,6 +51,7 @@ const formatDuration = (seconds) => {
   const remainder = total % 60;
   return hours ? `${hours} godz. ${minutes} min` : minutes ? `${minutes} min ${remainder} s` : `${remainder} s`;
 };
+const formatGigabytes = (bytes) => Number.isFinite(bytes) ? (bytes / (1024 ** 3)).toLocaleString("pl-PL", { maximumFractionDigits: 1 }) + " GB" : "—";
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -102,6 +104,78 @@ async function refreshSummary() {
   updateAudioFilterCards();
   ui.selected = data.selected;
   renderSelectionCount();
+  renderBulkReviewControls();
+}
+
+function renderRuntime(data) {
+  const model = data.model || {};
+  const gpu = data.gpu || {};
+  const stats = data.synthesis || {};
+  const sessionStats = data.session_synthesis || {};
+  const statusLabels = { loaded: "VoxCPM2 załadowany", loading: "Ładowanie VoxCPM2…", unloading: "Zwalnianie pamięci GPU…", error: "Błąd modelu VoxCPM2", unloaded: "VoxCPM2 niezaładowany" };
+  const status = statusLabels[model.status] ? model.status : "unloaded";
+  const pill = byId("modelStatePill");
+  pill.dataset.status = status;
+  byId("modelStateText").textContent = statusLabels[status];
+  byId("modelStateDetail").textContent = status === "loaded"
+    ? "Model gotowy do generowania na " + (model.device || "GPU") + "."
+    : status === "loading" ? "Model ładuje się w tle. Pierwsze użycie może potrwać dłużej."
+      : status === "unloading" ? "Zwalniam model i pamięć GPU."
+        : status === "error" ? "Nie udało się załadować modelu: " + (model.last_error || "sprawdź log serwera.")
+          : "Model jest wyłączony; generowanie załaduje go automatycznie.";
+  byId("runtimeVersion").textContent = "v" + (data.version || "?");
+  byId("loadModelButton").hidden = status === "loaded";
+  byId("loadModelButton").disabled = status === "loading" || status === "unloading";
+  byId("loadModelButton").textContent = status === "loading" ? "Ładowanie…" : "Włącz model";
+  byId("unloadModelButton").hidden = status !== "loaded";
+  byId("unloadModelButton").disabled = status !== "loaded";
+
+  byId("runtimeGpu").textContent = status !== "loaded" ? "Model wyłączony" : (gpu.available ? gpu.name || "CUDA" : "Niedostępne");
+  byId("runtimeGpu").title = status !== "loaded" ? "Informacje o CUDA pojawią się po załadowaniu VoxCPM2." : (gpu.error || "Urządzenie CUDA widoczne dla aplikacji.");
+  const used = Number.isFinite(gpu.allocated_bytes) ? gpu.allocated_bytes : 0;
+  byId("runtimeVram").textContent = gpu.available
+    ? formatGigabytes(used) + " / " + formatGigabytes(gpu.total_bytes)
+    : (status !== "loaded" ? "—" : "Niedostępne");
+  byId("runtimeVram").title = gpu.available ? "Wolne: " + formatGigabytes(gpu.free_bytes) + " · zarezerwowane przez proces: " + formatGigabytes(gpu.reserved_bytes) : (gpu.error || "Brak odczytu pamięci GPU.");
+  byId("runtimeSession").textContent = formatDuration(data.server_uptime_seconds);
+  byId("runtimeModelUptime").textContent = status === "loaded" ? formatDuration(model.uptime_seconds) : "—";
+  byId("runtimeInferenceTotal").textContent = formatDuration(stats.inference_seconds || 0);
+  byId("runtimeTaskTotal").textContent = formatDuration(stats.task_seconds || 0);
+  byId("runtimeSessionInference").textContent = formatDuration(sessionStats.inference_seconds || 0);
+  byId("runtimeSessionTasks").textContent = formatDuration(sessionStats.task_seconds || 0);
+  byId("runtimeFiles").textContent = formatNumber(stats.dialogue_files || 0) + " / " + formatNumber(stats.sample_files || 0);
+  byId("runtimeFiles").title = "W tej sesji: " + formatNumber(sessionStats.dialogue_files || 0) + " dialogów i " + formatNumber(sessionStats.sample_files || 0) + " próbek.";
+  byId("runtimeRtf").textContent = Number.isFinite(stats.real_time_factor) ? stats.real_time_factor.toLocaleString("pl-PL", { maximumFractionDigits: 2 }) + "×" : "—";
+  byId("runtimeRtf").title = "Niższy RTF oznacza szybsze obliczenia względem długości wygenerowanego audio.";
+  byId("runtimeFailures").textContent = formatNumber(stats.failures || 0);
+  byId("runtimeNote").textContent = "Czas obliczeń obejmuje tylko wywołania syntezy VoxCPM2. Suma trwała jest liczona " + (stats.scope || "od uruchomienia statystyk") + "; wartości w tej sesji liczą się od startu serwera.";
+  document.querySelector(".runtime-panel").dataset.status = status;
+}
+
+async function refreshRuntime() {
+  try {
+    renderRuntime(await api("/api/runtime"));
+  } catch (error) {
+    byId("modelStatePill").dataset.status = "error";
+    byId("modelStateText").textContent = "Brak statusu modelu";
+    byId("modelStateDetail").textContent = error.message;
+  } finally {
+    window.clearTimeout(ui.runtimeTimer);
+    ui.runtimeTimer = window.setTimeout(refreshRuntime, 4000);
+  }
+}
+
+async function changeModelState(enabled) {
+  const button = byId(enabled ? "loadModelButton" : "unloadModelButton");
+  button.disabled = true;
+  try {
+    await api(enabled ? "/api/model/load" : "/api/model", { method: enabled ? "POST" : "DELETE" });
+    showToast(enabled ? "Ładowanie VoxCPM2 rozpoczęte." : "VoxCPM2 wyłączony, pamięć GPU zwolniona.");
+    await refreshRuntime();
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshRuntime();
+  }
 }
 
 function updateAudioFilterCards() {
@@ -171,7 +245,9 @@ function renderCharacters() {
     : "";
   const characterEntries = visible.length ? visible.map((character) => {
     const active = character.speaker_id === (ui.activeTab === "voices" ? ui.profileSpeakerId : ui.speakerId) ? " active" : "";
-    const ready = character.generated ? " · " + formatNumber(character.generated) + " audio" : "";
+    const generatedCount = formatNumber(character.generated || 0);
+    const approvedCount = formatNumber(character.approved || 0);
+    const audioCounts = '<small class="character-audio-counts" aria-label="Wygenerowane kwestie: ' + generatedCount + '. Zaakceptowane kwestie: ' + approvedCount + '"><span>Wygenerowane <b>' + generatedCount + '</b></span><span>Zaakceptowane <b>' + approvedCount + '</b></span></small>';
     const selectable = character.package_selectable || 0;
     const selected = character.package_selected || 0;
     const selectedAll = selectable > 0 && selected >= selectable;
@@ -184,12 +260,12 @@ function renderCharacters() {
     const selectionDisabled = selectable === 0 && !deselectOnly;
     const audit = character.voice_reference_audit || {};
     const clean = audit.status === "clean_dialogue";
-    const trimmed = audit.status === "trimmed_unchecked";
+    const trimmed = audit.status === "trimmed_accepted";
     const missing = audit.status === "missing";
-    const indicatorClass = missing ? "missing" : trimmed ? "trimmed" : clean ? "" : "needs-review";
-    const indicatorText = clean ? "czysty dialog" : trimmed ? "wycięty fragment" : missing ? "brak audio" : "sprawdź próbkę";
+    const indicatorClass = missing ? "missing" : trimmed ? "accepted" : clean ? "" : "needs-review";
+    const indicatorText = clean ? "czysty dialog" : trimmed ? "zaakceptowany wycinek głosu" : missing ? "brak audio" : "sprawdź próbkę";
     const indicator = '<small class="reference-indicator ' + indicatorClass + '" title="' + escapeHtml(audit.message || "Brak oceny referencji") + '">' + indicatorText + '</small>';
-    return '<div class="character-row' + active + '"><button class="character-row-main" data-speaker="' + escapeHtml(character.speaker_id) + '"><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + ready + '</small>' + indicator + '</span><span class="character-count">' + formatNumber(character.total) + '</span></button><button class="character-select-toggle' + (selectedAll || deselectOnly ? " selected" : "") + '" data-select-speaker="' + escapeHtml(character.speaker_id) + '" aria-label="' + escapeHtml(selectionLabel) + '" title="' + escapeHtml(selectionLabel) + '" aria-pressed="' + String(selectedAll || deselectOnly) + '"' + (selectionDisabled ? " disabled" : "") + '>' + selectionIcon + '</button></div>';
+    return '<div class="character-row' + active + '"><button class="character-row-main" data-speaker="' + escapeHtml(character.speaker_id) + '"><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + '</small>' + audioCounts + indicator + '</span><span class="character-count">' + formatNumber(character.total) + '</span></button><button class="character-select-toggle' + (selectedAll || deselectOnly ? " selected" : "") + '" data-select-speaker="' + escapeHtml(character.speaker_id) + '" aria-label="' + escapeHtml(selectionLabel) + '" title="' + escapeHtml(selectionLabel) + '" aria-pressed="' + String(selectedAll || deselectOnly) + '"' + (selectionDisabled ? " disabled" : "") + '>' + selectionIcon + '</button></div>';
   }).join("") : '<div class="loading-state">Nie znaleziono postaci.</div>';
   byId("characterList").innerHTML = narratorEntry + characterEntries;
   updateClearFiltersButton();
@@ -234,6 +310,7 @@ function renderCharacters() {
   const character = activeCharacter();
   byId("activeTitle").textContent = character ? character.speaker_name : (ui.groupId ? ui.characters.find((item) => item.group_id === ui.groupId)?.group_name || "Kwestie" : "Wszystkie kwestie");
   renderCharacterSelectionButton();
+  renderBulkReviewControls();
 }
 
 function renderCharacterSelectionButton() {
@@ -512,13 +589,14 @@ async function saveVoiceTrim() {
     ui.trimSourceLineId = "";
     ui.trimSpeakerId = "";
     await refreshCharacters();
-    showToast("Zapisano wycięty fragment jako nową referencję głosu.");
+    const speakerLabel = character.speaker_id === "narrator" ? "Narratora" : "postaci";
+    showToast("Wycinek został zapisany i zaakceptowany jako próbka głosu " + speakerLabel + ".");
   } catch (error) {
     byId("voiceTrimStatus").textContent = error.message;
     showToast(error.message, true);
   } finally {
     button.disabled = false;
-    button.textContent = "Zapisz wycinek jako próbkę";
+      button.textContent = "Zapisz i zaakceptuj wycinek";
   }
 }
 
@@ -529,7 +607,7 @@ function renderVoiceReferenceAudit(audit, isNarrator, isSelected) {
     clean_dialogue: "Czysty dialog postaci · kandydat dobrej jakości",
     short_dialogue: "Krótki dialog postaci · sprawdź odsłuch",
     mixed_dialogue: "Dialog zmieszany z narracją · wymaga kontroli",
-    trimmed_unchecked: "Wycięty fragment dialogu · aktywna próbka",
+    trimmed_accepted: "Wycinek zaakceptowany jako próbka głosu",
     no_character_speech: "Nie wykryto wypowiedzi postaci · próbka niepewna",
     uploaded_unchecked: "Własna próbka · wymaga odsłuchu",
     narrator_mod_reference: "Głos narratora · źródło z moda",
@@ -538,11 +616,11 @@ function renderVoiceReferenceAudit(audit, isNarrator, isSelected) {
   };
   const auditTitle = titles[audit.status] || "Ocena próbki niedostępna";
   byId("voiceReferenceAuditTitle").textContent = isSelected
-    ? audit.status === "trimmed_unchecked" ? "Próbka aktywna · wycięty fragment dialogu" : "Próbka wybrana · " + auditTitle.charAt(0).toLocaleLowerCase("pl-PL") + auditTitle.slice(1)
+    ? audit.status === "trimmed_accepted" ? "Wycinek zaakceptowany jako próbka głosu" : "Próbka wybrana · " + auditTitle.charAt(0).toLocaleLowerCase("pl-PL") + auditTitle.slice(1)
     : auditTitle;
   const selectionMessage = isSelected
-    ? audit.status === "trimmed_unchecked"
-      ? "Zapisany wycinek jest już aktywną próbką głosu. Odsłuchaj go, aby ocenić czystość i zgodność barwy. "
+    ? audit.status === "trimmed_accepted"
+      ? "Status próbki: zapisano i zaakceptowano jako aktywny głos. "
       : "Ta próbka jest aktywna w profilu głosu. "
     : "";
   const trimRange = Number.isFinite(audit.source_start_seconds) && Number.isFinite(audit.source_end_seconds)
@@ -553,6 +631,8 @@ function renderVoiceReferenceAudit(audit, isNarrator, isSelected) {
     ? (audit.source_speaker_name ? "Głos źródłowy: " + audit.source_speaker_name + " · " : "") + "STRREF " + audit.strref + (audit.resref ? " · " + audit.resref : "") + (Number.isFinite(audit.duration_seconds) ? " · " + audit.duration_seconds.toFixed(1) + " s" : "")
     : audit.source_strref
       ? (audit.source_speaker_name ? "Źródło: " + audit.source_speaker_name + " · " : "") + "STRREF " + audit.source_strref + (audit.source_resref ? " · " + audit.source_resref : "") + trimRange + (Number.isFinite(audit.duration_seconds) ? " · wycinek " + audit.duration_seconds.toFixed(1) + " s" : "")
+      : Number.isFinite(audit.source_start_seconds) && Number.isFinite(audit.source_end_seconds)
+        ? "Wycinek z aktywnej próbki · " + audit.source_start_seconds.toFixed(1).replace(".", ",") + "–" + audit.source_end_seconds.toFixed(1).replace(".", ",") + " s"
       : isSelected ? "Aktywna próbka referencyjna. Automatyczna ocena nie zastępuje odsłuchu." : "Automatyczna ocena tekstu nie zastępuje odsłuchu nagrania.";
   byId("showReferenceOptions").hidden = false;
 }
@@ -816,6 +896,31 @@ function renderSelectionCount() {
   byId("clearAllSelectionButton").hidden = ui.selected === 0;
   byId("selectionBar").classList.toggle("visible", ui.selected > 0);
   renderCharacterSelectionButton();
+  renderBulkReviewControls();
+}
+
+function renderBulkReviewControls() {
+  const selectedButton = byId("approveSelectedButton");
+  selectedButton.hidden = ui.selected === 0;
+  selectedButton.disabled = ui.selected === 0 || Boolean(ui.jobId);
+  selectedButton.textContent = "Zatwierdź zaznaczone (" + formatNumber(ui.selected) + ")";
+
+  const scopeButton = byId("approveScopeButton");
+  const character = activeCharacter();
+  const groupStats = ui.summary?.group_stats?.find((item) => item.id === ui.groupId);
+  const scope = character
+    ? { type: "speaker", id: character.speaker_id, name: character.speaker_name, toReview: character.to_review }
+    : groupStats
+      ? { type: "group", id: groupStats.id, name: groupStats.name, toReview: groupStats.to_review }
+      : null;
+  scopeButton.hidden = !scope;
+  if (!scope) return;
+  const pending = scope.toReview || 0;
+  scopeButton.dataset.reviewScope = scope.type;
+  scopeButton.dataset.reviewScopeId = scope.id;
+  scopeButton.textContent = "Zatwierdź " + (scope.type === "speaker" ? "postać: " : "grupę: ") + scope.name + " (" + formatNumber(pending) + ")";
+  scopeButton.disabled = pending === 0 || Boolean(ui.jobId);
+  scopeButton.title = "Zatwierdza tylko aktualne nagrania oczekujące na odsłuch; pozostałe kwestie zostaną pominięte.";
 }
 
 async function updateSelection(ids, selected, speakerId) {
@@ -907,6 +1012,18 @@ async function reviewLine(lineId, approved) {
   try {
     await api("/api/review/" + encodeURIComponent(lineId), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved }) });
     await Promise.all([refreshSummary(), refreshDialogues(), refreshCharacters()]);
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function reviewBulk(scope, id) {
+  const payload = scope === "selected" ? { scope } : { scope, [scope === "speaker" ? "speaker_id" : "group_id"]: id };
+  try {
+    const result = await api("/api/review/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    await Promise.all([refreshSummary(), refreshDialogues(), refreshCharacters()]);
+    const message = result.approved
+      ? "Zatwierdzono " + formatNumber(result.approved) + " nagrań. Pominięto " + formatNumber(result.skipped) + " bez aktualnego statusu „do odsłuchu”."
+      : "Brak aktualnych nagrań oczekujących na odsłuch w tym zakresie.";
+    showToast(message);
   } catch (error) { showToast(error.message, true); }
 }
 
@@ -1082,6 +1199,13 @@ byId("selectCharacterButton").addEventListener("click", () => {
 byId("clearAllSelectionButton").addEventListener("click", () => clearAllSelection().catch((error) => showToast(error.message, true)));
 byId("clearSelectionButton").addEventListener("click", () => clearAllSelection().catch((error) => showToast(error.message, true)));
 byId("generateButton").addEventListener("click", startGeneration);
+byId("loadModelButton").addEventListener("click", () => changeModelState(true));
+byId("unloadModelButton").addEventListener("click", () => changeModelState(false));
+byId("approveSelectedButton").addEventListener("click", () => reviewBulk("selected"));
+byId("approveScopeButton").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  reviewBulk(button.dataset.reviewScope, button.dataset.reviewScopeId);
+});
 byId("buildPackageButton").addEventListener("click", buildPackage);
 byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.page - 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("nextPage").addEventListener("click", () => { ui.page = Math.min(ui.pages, ui.page + 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
@@ -1143,6 +1267,7 @@ byId("previewVoiceSample").addEventListener("click", () => generateVoiceSample(t
 byId("generateVoiceSample").addEventListener("click", () => generateVoiceSample(false));
 
 async function init() {
+  refreshRuntime();
   try {
     await Promise.all([refreshSummary(), refreshCharacters(), refreshPackageReadiness()]);
     renderCharacters();

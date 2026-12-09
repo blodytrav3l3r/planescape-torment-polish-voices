@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import gc
 import hashlib
 import io
 import json
@@ -43,6 +44,8 @@ WEB_DIR = ROOT / "web"
 MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "../EN") / "PST_AI_Voices"
 GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
 PACKAGE_DIR = ROOT / "generated" / "packages"
+RUNTIME_STATS_PATH = ROOT / "manifests" / "generated" / "runtime-stats.json"
+VERSION_PATH = ROOT / "VERSION"
 WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
@@ -130,6 +133,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         and isinstance(profile, dict)
         and isinstance(profile.get("kind"), str)
         and profile.get("kind") in ("mod", "upload", "missing")
+        and ("trim_accepted_by_user" not in profile or isinstance(profile["trim_accepted_by_user"], bool))
         and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id") if key in profile)
         and ("controls" not in profile or valid_voice_controls_shape(profile["controls"]))
         for speaker_id, profile in state.get("voice_profiles", {}).items()
@@ -189,6 +193,28 @@ for _line in LINES:
     LINES_BY_CHARACTER.setdefault(_line["speaker_id"], []).append(_line)
 
 
+def read_runtime_stats() -> dict[str, int | float]:
+    keys = (
+        "dialogue_seconds", "dialogue_audio_seconds", "dialogue_task_seconds", "dialogue_calls", "dialogue_failures", "dialogue_files",
+        "sample_seconds", "sample_audio_seconds", "sample_task_seconds", "sample_calls", "sample_failures", "sample_files",
+    )
+    defaults: dict[str, int | float] = {key: 0.0 if key.endswith(("_seconds", "_audio_seconds")) else 0 for key in keys}
+    if not RUNTIME_STATS_PATH.is_file():
+        return defaults
+    try:
+        stored = json.loads(RUNTIME_STATS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(stored, dict):
+            raise ValueError("statistics root must be an object")
+        for key in keys:
+            value = stored.get(key, defaults[key])
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"invalid runtime statistic: {key}")
+            defaults[key] = value
+    except (OSError, json.JSONDecodeError, ValueError) as error:
+        LOGGER.error("Nie można wczytać trwałych statystyk generowania %s: %s", RUNTIME_STATS_PATH, error)
+    return defaults
+
+
 def read_state() -> dict[str, Any]:
     empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": []}
     if not STATE_PATH.is_file():
@@ -214,11 +240,27 @@ STATE = read_state()
 STATE_LOCK = threading.RLock()
 JOB_LOCK = threading.RLock()
 MODEL_LOCK = threading.Lock()
+MODEL_STATE_LOCK = threading.RLock()
 GENERATION_LOCK = threading.Lock()
+MODEL_TRANSITION_LOCK = threading.Lock()
+RUNTIME_STATS_LOCK = threading.Lock()
+GPU_STATS_LOCK = threading.Lock()
+GPU_STATS_CACHE: dict[str, Any] = {"available": None, "name": None, "total_bytes": None, "free_bytes": None, "allocated_bytes": None, "reserved_bytes": None, "error": None}
+GPU_STATS_CACHE_AT = 0.0
+GPU_STATS_CACHE_TTL = 5.0
 JOBS: dict[str, dict[str, Any]] = {}
 PACKAGE_JOBS: dict[str, dict[str, Any]] = {}
 LINE_JOB_STATUS: dict[str, str] = {}
 TTS_MODEL: Any = None
+TORCH_MODULE: Any = None
+MODEL_STATUS: dict[str, Any] = {"status": "unloaded", "loaded_at": None, "device": None, "last_error": None}
+APP_STARTED_AT = time()
+RUNTIME_STAT_KEYS = (
+    "dialogue_seconds", "dialogue_audio_seconds", "dialogue_task_seconds", "dialogue_calls", "dialogue_failures", "dialogue_files",
+    "sample_seconds", "sample_audio_seconds", "sample_task_seconds", "sample_calls", "sample_failures", "sample_files",
+)
+RUNTIME_STATS = read_runtime_stats()
+SESSION_STATS = {key: 0.0 if key.endswith(("_seconds", "_audio_seconds")) else 0 for key in RUNTIME_STAT_KEYS}
 PILOT_INDEX: dict[str, Path] = {}
 if PILOT_DIR.is_dir():
     for _path in sorted(PILOT_DIR.glob("*_PL*.wav"), key=lambda path: path.stat().st_mtime, reverse=True):
@@ -500,17 +542,26 @@ def reference_audit(speaker_id: str, profile: dict[str, Any] | None, path: Path 
                 "quality": quality["status"],
             }
         source_line = LINE_BY_ID.get(profile.get("source_line_id", ""))
-        if source_line:
-            return {
-                "status": "trimmed_unchecked",
-                "message": "Zapisany wycinek jest aktywną próbką głosu narratora. Odsłuchaj go, aby potwierdzić czystość i zgodność barwy.",
+        if source_line or profile.get("trim_accepted_by_user"):
+            quality = reference_line_quality(source_line["speaker_id"], source_line) if source_line else None
+            message = "Wycinek został zapisany i zaakceptowany jako próbka głosu narratora."
+            if quality:
+                message += " Ocena całej kwestii źródłowej: " + quality["message"]
+            audit = {
+                "status": "trimmed_accepted",
+                "message": message,
                 "duration_seconds": audio_duration_seconds(str(path)),
-                "source_strref": source_line["strref"],
-                "source_resref": source_line["resref"],
-                "source_speaker_name": source_line["speaker_name"],
                 "source_start_seconds": profile.get("source_start_seconds"),
                 "source_end_seconds": profile.get("source_end_seconds"),
             }
+            if source_line and quality:
+                audit.update({
+                    "source_quality": quality["status"],
+                    "source_strref": source_line["strref"],
+                    "source_resref": source_line["resref"],
+                    "source_speaker_name": source_line["speaker_name"],
+                })
+            return audit
         return {
             "status": "uploaded_unchecked",
             "message": "Własna próbka narratora. Odsłuchaj, aby potwierdzić jej czystość.",
@@ -520,19 +571,26 @@ def reference_audit(speaker_id: str, profile: dict[str, Any] | None, path: Path 
         return {"status": "missing", "message": "Brak dostępnej próbki audio."}
     if profile.get("kind") == "upload":
         source_line = LINE_BY_ID.get(profile.get("source_line_id", ""))
-        if source_line:
-            start = profile.get("source_start_seconds")
-            end = profile.get("source_end_seconds")
-            return {
-                "status": "trimmed_unchecked",
-                "message": "Zapisany wycinek jest aktywną próbką głosu. Odsłuchaj go, aby potwierdzić, że nie zawiera narracji i pasuje do postaci.",
+        if source_line or profile.get("trim_accepted_by_user"):
+            quality = reference_line_quality(speaker_id, source_line) if source_line else None
+            message = "Wycinek został zapisany i zaakceptowany jako próbka głosu postaci."
+            if quality:
+                message += " Ocena całej kwestii źródłowej: " + quality["message"]
+            audit = {
+                "status": "trimmed_accepted",
+                "message": message,
                 "duration_seconds": audio_duration_seconds(str(path)),
-                "source_strref": source_line["strref"],
-                "source_resref": source_line["resref"],
-                "source_speaker_name": source_line["speaker_name"],
-                "source_start_seconds": start,
-                "source_end_seconds": end,
+                "source_start_seconds": profile.get("source_start_seconds"),
+                "source_end_seconds": profile.get("source_end_seconds"),
             }
+            if source_line and quality:
+                audit.update({
+                    "source_quality": quality["status"],
+                    "source_strref": source_line["strref"],
+                    "source_resref": source_line["resref"],
+                    "source_speaker_name": source_line["speaker_name"],
+                })
+            return audit
         return {
             "status": "uploaded_unchecked",
             "message": "Własna próbka. Odsłuchaj, aby potwierdzić czystość i zgodność głosu.",
@@ -799,9 +857,12 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
 
 def counts_for_lines(lines: list[dict[str, Any]]) -> dict[str, int]:
     state = state_snapshot()
-    generated = sum(current_generated_audio(line, state) for line in lines)
-    approved = sum(line["id"] in state["approved_ids"] for line in lines)
-    return {"total": len(lines), "generated": generated, "approved": approved}
+    approved_ids = set(state["approved_ids"])
+    current_audio = [current_generated_audio(line, state) for line in lines]
+    generated = sum(current_audio)
+    approved = sum(line["id"] in approved_ids for line in lines)
+    to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(lines, current_audio))
+    return {"total": len(lines), "generated": generated, "approved": approved, "to_review": to_review}
 
 
 def canonical_package_lines() -> list[dict[str, Any]]:
@@ -1455,11 +1516,17 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
         temporary.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="Nie udało się zapisać wyciętego nagrania.") from error
 
-    trimmed_profile = {"kind": "upload", "filename": filename, "transcript": transcript, "controls": controls}
+    trimmed_profile = {
+        "kind": "upload",
+        "filename": filename,
+        "transcript": transcript,
+        "controls": controls,
+        "trim_accepted_by_user": True,
+        "source_start_seconds": start_seconds,
+        "source_end_seconds": end_seconds,
+    }
     if source_line:
         trimmed_profile["source_line_id"] = source_line["id"]
-        trimmed_profile["source_start_seconds"] = start_seconds
-        trimmed_profile["source_end_seconds"] = end_seconds
     active_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
     source_identity = (
         (
@@ -1572,39 +1639,54 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
 
     update_state(persist_controls)
     started_at = perf_counter()
-    with GENERATION_LOCK:
+    generation_lock_acquired = False
+    try:
+        with MODEL_TRANSITION_LOCK:
+            with MODEL_STATE_LOCK:
+                if MODEL_STATUS["status"] == "unloading":
+                    raise HTTPException(status_code=409, detail="Model jest wyłączany. Spróbuj ponownie za chwilę.")
+            generation_lock_acquired = GENERATION_LOCK.acquire(blocking=False)
+            if not generation_lock_acquired:
+                raise HTTPException(status_code=409, detail="Silnik audio jest zajęty. Spróbuj ponownie po zakończeniu bieżącej operacji.")
         try:
             model = load_voxcpm()
             current_profile = {**profile, "controls": controls}
-            audio = model.generate(**generation_options(text, current_profile, reference_path, preview=preview))
+            audio = tracked_generate(model, "sample", generation_options(text, current_profile, reference_path, preview=preview))
+        except HTTPException:
+            raise
         except Exception as error:
             raise HTTPException(status_code=500, detail=f"Nie udało się wygenerować próbki VoxCPM2: {error}") from error
 
-    sample_id = uuid.uuid4().hex
-    destination = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(destination.stem + ".tmp.wav")
-    sf.write(temporary, audio, model.tts_model.sample_rate, subtype="PCM_16", format="WAV")
-    temporary.replace(destination)
-    sample = {"id": sample_id, "text": text, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls, "preview": preview, "generation_seconds": round(perf_counter() - started_at, 1)}
-    removed_sample_ids: list[str] = []
+        sample_id = uuid.uuid4().hex
+        destination = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(destination.stem + ".tmp.wav")
+        sf.write(temporary, audio, model.tts_model.sample_rate, subtype="PCM_16", format="WAV")
+        temporary.replace(destination)
+        record_runtime_stats("sample", {"files": 1})
+        sample = {"id": sample_id, "text": text, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls, "preview": preview, "generation_seconds": round(perf_counter() - started_at, 1)}
+        removed_sample_ids: list[str] = []
 
-    def append_sample(state: dict[str, Any]) -> dict[str, Any]:
-        candidates = [*state["voice_samples"].get(speaker_id, []), sample]
-        removed_sample_ids.extend(item["id"] for item in candidates[:-5])
-        return {
-            **state,
-            "voice_samples": {**state["voice_samples"], speaker_id: candidates[-5:]},
-        }
+        def append_sample(state: dict[str, Any]) -> dict[str, Any]:
+            candidates = [*state["voice_samples"].get(speaker_id, []), sample]
+            removed_sample_ids.extend(item["id"] for item in candidates[:-5])
+            return {
+                **state,
+                "voice_samples": {**state["voice_samples"], speaker_id: candidates[-5:]},
+            }
 
-    update_state(append_sample)
-    for removed_id in removed_sample_ids:
-        obsolete_audio = VOICE_SAMPLE_DIR / speaker_id / f"{removed_id}.wav"
-        try:
-            obsolete_audio.unlink(missing_ok=True)
-        except OSError as error:
-            LOGGER.warning("Nie udało się usunąć starej próbki %s: %s", obsolete_audio, error)
-    return {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"}
+        update_state(append_sample)
+        for removed_id in removed_sample_ids:
+            obsolete_audio = VOICE_SAMPLE_DIR / speaker_id / f"{removed_id}.wav"
+            try:
+                obsolete_audio.unlink(missing_ok=True)
+            except OSError as error:
+                LOGGER.warning("Nie udało się usunąć starej próbki %s: %s", obsolete_audio, error)
+        return {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"}
+    finally:
+        if generation_lock_acquired:
+            GENERATION_LOCK.release()
+        record_runtime_stats("sample", {"task_seconds": perf_counter() - started_at})
 
 
 @app.post("/api/voices/{speaker_id}/samples/{sample_id}/activate")
@@ -1687,9 +1769,57 @@ def review_line(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, 
     return {"approved": line_id in updated["approved_ids"]}
 
 
+@app.post("/api/review/bulk")
+def review_lines_bulk(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    scope = payload.get("scope")
+    state = state_snapshot()
+    if scope == "selected":
+        candidate_ids = set(state["selected_ids"])
+    elif scope == "speaker":
+        speaker_id = payload.get("speaker_id")
+        if not isinstance(speaker_id, str) or speaker_id not in LINES_BY_CHARACTER:
+            raise HTTPException(status_code=400, detail="Nieprawidłowa postać do zatwierdzenia.")
+        candidate_ids = {line["id"] for line in LINES_BY_CHARACTER[speaker_id]}
+    elif scope == "group":
+        group_id = payload.get("group_id")
+        group_ids = {"companions", "key_npcs", "side_npcs", "minor_npcs"}
+        if not isinstance(group_id, str) or group_id not in group_ids:
+            raise HTTPException(status_code=400, detail="Nieprawidłowa grupa do zatwierdzenia.")
+        candidate_ids = {line["id"] for line in LINES if line["group_id"] == group_id}
+    else:
+        raise HTTPException(status_code=400, detail="Wybierz zaznaczone kwestie, postać albo grupę.")
+
+    if not candidate_ids:
+        raise HTTPException(status_code=400, detail="Nie ma zaznaczonych kwestii do sprawdzenia.")
+    candidate_lines = [LINE_BY_ID[line_id] for line_id in candidate_ids if line_id in LINE_BY_ID]
+
+    def approve_current_audio(current: dict[str, Any]) -> dict[str, Any]:
+        eligible_ids = {
+            line["id"]
+            for line in candidate_lines
+            if line["id"] not in current["approved_ids"]
+            and current_generated_audio(line, current)
+        }
+        approved_ids = set(current["approved_ids"]) | eligible_ids
+        return {**current, "approved_ids": sorted(approved_ids)}
+
+    updated = update_state(approve_current_audio)
+    before = set(state["approved_ids"])
+    after = set(updated["approved_ids"])
+    approved_count = len((after - before) & candidate_ids)
+    return {
+        "approved": approved_count,
+        "skipped": max(0, len(candidate_ids) - approved_count),
+        "requested": len(candidate_ids),
+    }
+
+
 @app.post("/api/generation")
 def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     with JOB_LOCK:
+        with MODEL_STATE_LOCK:
+            if MODEL_STATUS["status"] == "unloading":
+                raise HTTPException(status_code=409, detail="Model jest wyłączany. Spróbuj ponownie za chwilę.")
         if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
             raise HTTPException(status_code=409, detail="Generowanie już trwa.")
         requested_ids = payload.get("ids")
@@ -1744,24 +1874,215 @@ def generation_status(job_id: str) -> dict[str, Any]:
         return generation_progress(copy.deepcopy(job))
 
 
-def load_voxcpm():
+def set_model_status(status: str, **values: Any) -> None:
+    global MODEL_STATUS
+    with MODEL_STATE_LOCK:
+        MODEL_STATUS = {**MODEL_STATUS, **values, "status": status}
+
+
+def record_runtime_stats(category: str, updates: dict[str, int | float]) -> None:
+    global RUNTIME_STATS, SESSION_STATS
+    prefix = category + "_"
+    with RUNTIME_STATS_LOCK:
+        deltas = {prefix + key: value for key, value in updates.items()}
+        RUNTIME_STATS = {
+            **RUNTIME_STATS,
+            **{key: RUNTIME_STATS.get(key, 0) + value for key, value in deltas.items()},
+        }
+        SESSION_STATS = {
+            **SESSION_STATS,
+            **{key: SESSION_STATS.get(key, 0) + value for key, value in deltas.items()},
+        }
+        temporary_path = RUNTIME_STATS_PATH.with_suffix(".tmp")
+        try:
+            RUNTIME_STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path.write_text(json.dumps(RUNTIME_STATS, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary_path.replace(RUNTIME_STATS_PATH)
+        except OSError as error:
+            LOGGER.error("Nie udało się zapisać statystyk generowania: %s", error)
+        if "seconds" in updates:
+            set_model_status(MODEL_STATUS["status"], last_inference_seconds=round(float(updates["seconds"]), 2), last_inference_category=category)
+
+
+def tracked_generate(model: Any, category: str, options: dict[str, Any]) -> Any:
+    started_at = perf_counter()
+    try:
+        audio = model.generate(**options)
+    except Exception:
+        record_runtime_stats(category, {"seconds": perf_counter() - started_at, "calls": 1, "failures": 1})
+        raise
+    audio_seconds = len(audio) / float(model.tts_model.sample_rate)
+    record_runtime_stats(category, {"seconds": perf_counter() - started_at, "audio_seconds": audio_seconds, "calls": 1})
+    return audio
+
+
+def runtime_snapshot() -> dict[str, Any]:
+    global GPU_STATS_CACHE, GPU_STATS_CACHE_AT
+    now = time()
+    with MODEL_STATE_LOCK:
+        model = {**MODEL_STATUS}
+    gpu = runtime_gpu_snapshot(model.get("status") == "loaded")
+    with RUNTIME_STATS_LOCK:
+        totals = {**RUNTIME_STATS}
+        session = {**SESSION_STATS}
+    inference_seconds = totals["dialogue_seconds"] + totals["sample_seconds"]
+    audio_seconds = totals["dialogue_audio_seconds"] + totals["sample_audio_seconds"]
+    task_seconds = totals["dialogue_task_seconds"] + totals["sample_task_seconds"]
+    session_inference_seconds = session["dialogue_seconds"] + session["sample_seconds"]
+    session_audio_seconds = session["dialogue_audio_seconds"] + session["sample_audio_seconds"]
+    session_task_seconds = session["dialogue_task_seconds"] + session["sample_task_seconds"]
+    try:
+        version = VERSION_PATH.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        LOGGER.error("Nie można odczytać wersji aplikacji %s: %s", VERSION_PATH, error)
+        version = "nieznana"
+    return {
+        "version": version,
+        "server_uptime_seconds": max(0, now - APP_STARTED_AT),
+        "model": {**model, "uptime_seconds": max(0, now - model["loaded_at"]) if model.get("status") == "loaded" and model.get("loaded_at") else 0},
+        "gpu": gpu,
+        "synthesis": {
+            "dialogue_files": totals["dialogue_files"], "sample_files": totals["sample_files"],
+            "dialogue_calls": totals["dialogue_calls"], "sample_calls": totals["sample_calls"],
+            "failures": totals["dialogue_failures"] + totals["sample_failures"],
+            "inference_seconds": inference_seconds, "task_seconds": task_seconds, "audio_seconds": audio_seconds,
+            "real_time_factor": inference_seconds / audio_seconds if audio_seconds else None,
+            "scope": "od uruchomienia statystyk",
+        },
+        "session_synthesis": {
+            "dialogue_files": session["dialogue_files"], "sample_files": session["sample_files"],
+            "calls": session["dialogue_calls"] + session["sample_calls"],
+            "failures": session["dialogue_failures"] + session["sample_failures"],
+            "inference_seconds": session_inference_seconds, "task_seconds": session_task_seconds, "audio_seconds": session_audio_seconds,
+            "real_time_factor": session_inference_seconds / session_audio_seconds if session_audio_seconds else None,
+        },
+    }
+
+
+def runtime_gpu_snapshot(model_loaded: bool) -> dict[str, Any]:
+    global GPU_STATS_CACHE, GPU_STATS_CACHE_AT
+    unavailable = {"available": None, "name": None, "total_bytes": None, "free_bytes": None, "allocated_bytes": None, "reserved_bytes": None, "error": "Dane CUDA są odczytywane, gdy VoxCPM2 jest załadowany."}
+    if not model_loaded:
+        return unavailable
+    now = perf_counter()
+    with GPU_STATS_LOCK:
+        if now - GPU_STATS_CACHE_AT < GPU_STATS_CACHE_TTL:
+            return {**GPU_STATS_CACHE}
+        try:
+            torch = TORCH_MODULE
+            if torch is None:
+                return unavailable
+            cuda_available = torch.cuda.is_available()
+            gpu = {**unavailable, "available": cuda_available, "error": None}
+            if cuda_available:
+                device_index = torch.cuda.current_device()
+                properties = torch.cuda.get_device_properties(device_index)
+                free_bytes, total_bytes = torch.cuda.mem_get_info(device_index)
+                gpu = {
+                    **gpu,
+                    "name": properties.name,
+                    "total_bytes": total_bytes,
+                    "free_bytes": free_bytes,
+                    "allocated_bytes": torch.cuda.memory_allocated(device_index),
+                    "reserved_bytes": torch.cuda.memory_reserved(device_index),
+                }
+        except Exception as error:
+            gpu = {**unavailable, "available": False, "error": str(error)}
+        GPU_STATS_CACHE = gpu
+        GPU_STATS_CACHE_AT = now
+        return {**gpu}
+
+
+@app.get("/api/runtime")
+def get_runtime_status() -> dict[str, Any]:
+    return runtime_snapshot()
+
+
+@app.post("/api/model/load")
+def start_model_load() -> dict[str, Any]:
+    with MODEL_STATE_LOCK:
+        if MODEL_STATUS["status"] == "loaded":
+            return {"status": "loaded"}
+        if MODEL_STATUS["status"] == "loading":
+            return {"status": "loading"}
+        if MODEL_STATUS["status"] == "unloading":
+            raise HTTPException(status_code=409, detail="Model jest właśnie zwalniany z pamięci.")
+        set_model_status("loading", last_error=None)
+    threading.Thread(target=load_model_worker, daemon=True, name="voxcpm-model-loader").start()
+    return {"status": "loading"}
+
+
+def load_model_worker() -> None:
+    try:
+        with GENERATION_LOCK:
+            load_voxcpm()
+    except Exception as error:
+        LOGGER.exception("Nie udało się załadować VoxCPM2.")
+        set_model_status("error", last_error=str(error), loaded_at=None, device=None)
+
+
+@app.delete("/api/model")
+def unload_model() -> dict[str, Any]:
     global TTS_MODEL
+    with JOB_LOCK:
+        if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można wyłączyć modelu podczas generowania dialogów.")
+        with MODEL_TRANSITION_LOCK:
+            if not GENERATION_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Trwa generowanie audio. Poczekaj na jego zakończenie.")
+            with MODEL_STATE_LOCK:
+                if MODEL_STATUS["status"] in {"loading", "unloading"}:
+                    GENERATION_LOCK.release()
+                    raise HTTPException(status_code=409, detail="Model jest w trakcie zmiany stanu.")
+                if TTS_MODEL is None:
+                    set_model_status("unloaded", loaded_at=None, device=None)
+                    GENERATION_LOCK.release()
+                    return {"status": "unloaded"}
+                set_model_status("unloading")
+    try:
+        with MODEL_LOCK:
+            old_model = TTS_MODEL
+            TTS_MODEL = None
+            del old_model
+            gc.collect()
+            if TORCH_MODULE is not None and TORCH_MODULE.cuda.is_available():
+                TORCH_MODULE.cuda.empty_cache()
+        set_model_status("unloaded", loaded_at=None, device=None, last_error=None)
+        return {"status": "unloaded"}
+    except Exception as error:
+        LOGGER.exception("Błąd podczas zwalniania VoxCPM2.")
+        set_model_status("error", last_error=str(error), loaded_at=None, device=None)
+        raise HTTPException(status_code=500, detail="Model zwolniono z pamięci, ale nie udało się wyczyścić pamięci CUDA.") from error
+    finally:
+        GENERATION_LOCK.release()
+
+
+def load_voxcpm():
+    global TTS_MODEL, TORCH_MODULE
     with MODEL_LOCK:
         if TTS_MODEL is not None:
             return TTS_MODEL
         os.environ.setdefault("HF_HOME", str(ROOT / ".tools" / "huggingface"))
-        import torch
-        from voxcpm import VoxCPM
+        set_model_status("loading", last_error=None)
+        try:
+            import torch as torch_module
+            from voxcpm import VoxCPM
 
-        if not torch.cuda.is_available():
-            raise RuntimeError("VoxCPM2 wymaga dostępnego CUDA; nie uruchamiam generowania na CPU.")
-        TTS_MODEL = VoxCPM.from_pretrained(
-            "openbmb/VoxCPM2",
-            load_denoiser=False,
-            optimize=False,
-            device="cuda",
-            local_files_only=True,
-        )
+            TORCH_MODULE = torch_module
+            if not torch_module.cuda.is_available():
+                raise RuntimeError("VoxCPM2 wymaga dostępnego CUDA; nie uruchamiam generowania na CPU.")
+            loaded_model = VoxCPM.from_pretrained(
+                "openbmb/VoxCPM2",
+                load_denoiser=False,
+                optimize=False,
+                device="cuda",
+                local_files_only=True,
+            )
+        except Exception as error:
+            set_model_status("error", last_error=str(error), loaded_at=None, device=None)
+            raise
+        TTS_MODEL = loaded_model
+        set_model_status("loaded", loaded_at=time(), device=f"cuda:{torch_module.cuda.current_device()}", last_error=None)
         return TTS_MODEL
 
 
@@ -1803,7 +2124,7 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                         profile, reference_path, _ = profile_reference(segment_speaker, generation_state)
                         if not reference_path:
                             raise RuntimeError("Brak próbki głosu dla " + ("narratora." if segment_speaker == NARRATOR_PROFILE_ID else "postaci."))
-                        rendered = model.generate(**generation_options(segment["text"], profile or {}, reference_path))
+                        rendered = tracked_generate(model, "dialogue", generation_options(segment["text"], profile or {}, reference_path))
                         audio_parts.append(numpy.asarray(rendered, dtype=numpy.float32).reshape(-1))
                     if not audio_parts:
                         raise RuntimeError("Kwestia nie zawiera segmentu do wygenerowania.")
@@ -1823,6 +2144,7 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                     marker_temporary = marker.with_suffix(".tmp.json")
                     marker_temporary.write_text(json.dumps({"generation_sha256": generation_signature(line, line["polish_text"], generation_state)}), encoding="utf-8")
                     marker_temporary.replace(marker)
+                    record_runtime_stats("dialogue", {"files": 1})
                     LINE_JOB_STATUS[line["id"]] = "generated"
                     with JOB_LOCK:
                         JOBS[job_id] = {**JOBS[job_id], "completed": index, "completed_tokens": JOBS[job_id]["completed_tokens"] + tokens_by_line[line["id"]]}
@@ -1834,11 +2156,15 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
         with JOB_LOCK:
             state = "completed_with_errors" if JOBS[job_id]["failed"] else "completed"
             JOBS[job_id] = {**JOBS[job_id], "state": state, "current": None}
+            task_seconds = max(0, time() - JOBS[job_id]["started_at"])
+        record_runtime_stats("dialogue", {"task_seconds": task_seconds})
     except Exception as error:
         with JOB_LOCK:
             for line in lines:
                 LINE_JOB_STATUS[line["id"]] = "error"
             JOBS[job_id] = {**JOBS[job_id], "state": "failed", "current": None, "errors": [{"message": str(error)}]}
+            task_seconds = max(0, time() - JOBS[job_id]["started_at"])
+        record_runtime_stats("dialogue", {"task_seconds": task_seconds})
 
 
 def audio_response(path: Path, media_type: str, request: Request) -> StreamingResponse:
