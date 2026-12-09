@@ -1,0 +1,47 @@
+import threading
+import types
+
+from app import server
+
+
+def test_model_load_endpoint_enables_voxcpm_compile_optimization(monkeypatch):
+    calls = []
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: True, current_device=lambda: 0)
+    fake_voxcpm = types.ModuleType("voxcpm")
+
+    class FakeVoxCPM:
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            calls.append((args, kwargs))
+            return object()
+
+    class ImmediateThread:
+        def __init__(self, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    fake_voxcpm.VoxCPM = FakeVoxCPM
+    monkeypatch.setitem(__import__("sys").modules, "torch", fake_torch)
+    monkeypatch.setitem(__import__("sys").modules, "voxcpm", fake_voxcpm)
+    monkeypatch.setattr(server.threading, "Thread", ImmediateThread)
+    monkeypatch.setattr(server, "TTS_MODEL", None)
+    monkeypatch.setattr(server, "MODEL_STATUS", {"status": "unloaded", "loaded_at": None, "device": None, "last_error": None})
+    monkeypatch.setattr(server, "MODEL_LOCK", threading.Lock())
+
+    response = server.start_model_load()
+
+    assert response == {"status": "loading"}
+    assert len(calls) == 1
+    assert calls[0][1]["optimize"] is True
+    assert server.MODEL_STATUS["status"] == "loaded"
+
+
+def test_polish_generation_instruction_prioritizes_verbatim_articulation(tmp_path):
+    options = server.generation_options("Nie odchodź, Dakkonie.", {}, tmp_path / "reference.wav")
+
+    assert options["inference_timesteps"] == 30
+    assert "Read every word exactly as written" in options["text"]
+    assert "Do not omit, add, or repeat words" in options["text"]

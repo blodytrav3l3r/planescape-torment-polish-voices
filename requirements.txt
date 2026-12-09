@@ -1,1 +1,2 @@
 voxcpm==2.0.3
+triton-windows==3.6.0.post26; platform_system == "Windows"

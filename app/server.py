@@ -366,6 +366,7 @@ migrate_voice_quality_defaults()
 
 def voice_instruction(controls: dict[str, Any]) -> str:
     parts = [
+        "Read every word exactly as written. Do not omit, add, or repeat words. Use Polish phonetics for Polish spelling.",
         "Speak in Polish with natural standard Polish pronunciation and no English accent."
         if controls.get("accent", "polish") == "polish"
         else "Speak in Polish and preserve the accent of the voice reference.",
@@ -2074,7 +2075,7 @@ def load_voxcpm():
             loaded_model = VoxCPM.from_pretrained(
                 "openbmb/VoxCPM2",
                 load_denoiser=False,
-                optimize=False,
+                optimize=True,
                 device="cuda",
                 local_files_only=True,
             )

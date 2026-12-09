@@ -43,6 +43,8 @@ if (-not (Test-Path $python)) {
 }
 
 $env:HF_HOME = Join-Path $projectRoot ".tools\huggingface"
+$env:TRITON_CACHE_DIR = Join-Path $projectRoot ".tools\triton-cache"
+$env:TORCHINDUCTOR_CACHE_DIR = Join-Path $projectRoot ".tools\torchinductor-cache"
 & $python scripts\build_dialogue_manifest.py
 if ($LASTEXITCODE -ne 0) {
     throw "Nie udało się przygotować manifestu dialogów. Sprawdź lokalne ścieżki w config\local.toml."
