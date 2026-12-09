@@ -416,6 +416,16 @@ def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]
     return split_voice_segments(text, speaker_id)
 
 
+def suggested_character_transcript(line: dict[str, Any]) -> str:
+    speaker_id = line.get("canonical_speaker_id") or line["speaker_id"]
+    segments = split_voice_segments(line.get("english_text", ""), speaker_id)
+    speech = [
+        segment["text"] for segment in segments
+        if segment["role"] == "character" and segment.get("speaker_id") == speaker_id
+    ]
+    return " ".join(speech)
+
+
 def reference_line_quality(speaker_id: str, line: dict[str, Any]) -> dict[str, Any]:
     segments = split_voice_segments(line.get("english_text", ""), speaker_id)
     own_speech = [
@@ -474,6 +484,33 @@ def reference_audit(speaker_id: str, profile: dict[str, Any] | None, path: Path 
     if speaker_id == NARRATOR_PROFILE_ID:
         if not profile or not path:
             return {"status": "narrator_unassigned", "message": "Narrator wymaga osobnego, czystego nagrania referencyjnego."}
+        if profile.get("kind") == "mod":
+            line = LINE_BY_ID.get(profile.get("line_id", ""))
+            if not line:
+                return {"status": "missing", "message": "Nie można odnaleźć kwestii źródłowej narratora."}
+            quality = reference_line_quality(line["speaker_id"], line)
+            return {
+                "status": "narrator_mod_reference",
+                "message": f"Głos narratora używa barwy nagrania postaci {line['speaker_name']}. Odsłuchaj je i potwierdź, że pasuje.",
+                "strref": line["strref"],
+                "resref": line["resref"],
+                "source_speaker_name": line["speaker_name"],
+                "duration_seconds": audio_duration_seconds(str(path)),
+                "line_id": line["id"],
+                "quality": quality["status"],
+            }
+        source_line = LINE_BY_ID.get(profile.get("source_line_id", ""))
+        if source_line:
+            return {
+                "status": "trimmed_unchecked",
+                "message": "Zapisany wycinek jest aktywną próbką głosu narratora. Odsłuchaj go, aby potwierdzić czystość i zgodność barwy.",
+                "duration_seconds": audio_duration_seconds(str(path)),
+                "source_strref": source_line["strref"],
+                "source_resref": source_line["resref"],
+                "source_speaker_name": source_line["speaker_name"],
+                "source_start_seconds": profile.get("source_start_seconds"),
+                "source_end_seconds": profile.get("source_end_seconds"),
+            }
         return {
             "status": "uploaded_unchecked",
             "message": "Własna próbka narratora. Odsłuchaj, aby potwierdzić jej czystość.",
@@ -482,6 +519,20 @@ def reference_audit(speaker_id: str, profile: dict[str, Any] | None, path: Path 
     if not profile or not path:
         return {"status": "missing", "message": "Brak dostępnej próbki audio."}
     if profile.get("kind") == "upload":
+        source_line = LINE_BY_ID.get(profile.get("source_line_id", ""))
+        if source_line:
+            start = profile.get("source_start_seconds")
+            end = profile.get("source_end_seconds")
+            return {
+                "status": "trimmed_unchecked",
+                "message": "Zapisany wycinek jest aktywną próbką głosu. Odsłuchaj go, aby potwierdzić, że nie zawiera narracji i pasuje do postaci.",
+                "duration_seconds": audio_duration_seconds(str(path)),
+                "source_strref": source_line["strref"],
+                "source_resref": source_line["resref"],
+                "source_speaker_name": source_line["speaker_name"],
+                "source_start_seconds": start,
+                "source_end_seconds": end,
+            }
         return {
             "status": "uploaded_unchecked",
             "message": "Własna próbka. Odsłuchaj, aby potwierdzić czystość i zgodność głosu.",
@@ -536,31 +587,40 @@ def reference_candidates(speaker_id: str, limit: int = 12) -> list[dict[str, Any
 
 def reference_audio_catalog(speaker_id: str, query: str = "", offset: int = 0, limit: int = 60) -> dict[str, Any]:
     normalized_query = query.strip().casefold()
-    options = []
     mod_root = MOD_ROOT.resolve()
-    for line in LINES_BY_CHARACTER.get(speaker_id, []):
+    source_lines = LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER.get(speaker_id, [])
+    candidates = []
+    for line in source_lines:
         if not line.get("original_audio"):
             continue
         audio_path = (MOD_ROOT / line["original_audio"]).resolve()
         if not audio_path.is_relative_to(mod_root) or not audio_path.is_file():
             continue
-        searchable = f"{line['strref']} {line.get('resref') or ''} {line.get('english_text') or ''}".casefold()
+        source_speaker = line.get("speaker_name", "") if speaker_id == NARRATOR_PROFILE_ID else ""
+        searchable = f"{source_speaker} {line['strref']} {line.get('resref') or ''} {line.get('english_text') or ''}".casefold()
         if normalized_query and normalized_query not in searchable:
             continue
-        quality = reference_line_quality(speaker_id, line)
-        options.append({
+        source_speaker_id = line["speaker_id"] if speaker_id == NARRATOR_PROFILE_ID else speaker_id
+        quality = reference_line_quality(source_speaker_id, line)
+        candidates.append((quality["status"] != "clean_dialogue", line["strref"], line, quality, audio_path))
+    candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
+    options = [
+        {
             "line_id": line["id"],
-            "speaker_id": speaker_id,
+            "speaker_id": line["speaker_id"],
+            "speaker_name": line["speaker_name"],
             "strref": line["strref"],
             "resref": line.get("resref"),
             "english_text": line.get("english_text", ""),
+            "suggested_transcript": suggested_character_transcript(line),
             "quality": quality["status"],
             "quality_message": quality["message"],
             "duration_seconds": audio_duration_seconds(str(audio_path)),
             "audio_url": f"/api/media/original/{line['id']}",
-        })
-    options.sort(key=lambda option: (option["quality"] != "clean_dialogue", option["strref"]))
-    return {"total": len(options), "offset": offset, "limit": limit, "options": options[offset:offset + limit]}
+        }
+        for _, _, line, quality, audio_path in candidates[offset:offset + limit]
+    ]
+    return {"total": len(candidates), "offset": offset, "limit": limit, "options": options}
 
 
 def generation_progress(job: dict[str, Any], now: float | None = None) -> dict[str, Any]:
@@ -1201,11 +1261,10 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or {"kind": "missing", "controls": DEFAULT_VOICE_CONTROLS}
         profile = {"kind": "missing", "transcript": transcript, "controls": normalized_voice_controls(payload, current_profile.get("controls"))}
     elif line_id:
-        if speaker_id == NARRATOR_PROFILE_ID:
-            raise HTTPException(status_code=400, detail="Narrator nie może używać nagrania przypisanego do postaci.")
         line = LINE_BY_ID.get(line_id)
-        if not line or line["speaker_id"] != speaker_id or not line["original_audio"]:
-            raise HTTPException(status_code=400, detail="Próbka musi należeć do tej postaci i mieć oryginalne audio.")
+        if not line or (speaker_id != NARRATOR_PROFILE_ID and line["speaker_id"] != speaker_id) or not line["original_audio"]:
+            message = "Wybierz nagranie moda z oryginalnym audio." if speaker_id == NARRATOR_PROFILE_ID else "Próbka musi należeć do tej postaci i mieć oryginalne audio."
+            raise HTTPException(status_code=400, detail=message)
         transcript = str(payload.get("transcript", line["english_text"])).strip()
         if len(transcript) > 4000:
             raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
@@ -1240,9 +1299,7 @@ def get_voice_reference_options(
 ) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    if speaker_id == NARRATOR_PROFILE_ID:
-        return {"speaker_id": speaker_id, "options": []}
-    if include_all:
+    if include_all or speaker_id == NARRATOR_PROFILE_ID:
         return {"speaker_id": speaker_id, **reference_audio_catalog(speaker_id, query, offset, limit)}
     return {"speaker_id": speaker_id, "options": reference_candidates(speaker_id)}
 
@@ -1256,8 +1313,6 @@ def get_voice_reference_audio(
 ) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    if speaker_id == NARRATOR_PROFILE_ID:
-        return {"total": 0, "offset": offset, "limit": limit, "options": []}
     return reference_audio_catalog(speaker_id, query, offset, limit)
 
 
@@ -1342,14 +1397,17 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
     state = state_snapshot()
     current = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
     profile, active_path, _ = profile_reference(speaker_id, state)
-    if not current:
-        raise HTTPException(status_code=400, detail="Ta postać nie ma dostępnego audio, z którego można wyciąć fragment.")
     source_line_id = payload.get("source_line_id")
+    if not current and speaker_id == NARRATOR_PROFILE_ID and source_line_id:
+        current = {"kind": "missing", "controls": DEFAULT_VOICE_CONTROLS}
+    if not current or (not source_line_id and (not profile or not active_path)):
+        raise HTTPException(status_code=400, detail="Ta postać nie ma dostępnego audio, z którego można wyciąć fragment.")
     source_line = None
     if source_line_id:
         source_line = LINE_BY_ID.get(str(source_line_id))
-        if speaker_id == NARRATOR_PROFILE_ID or not source_line or source_line["speaker_id"] != speaker_id or not source_line.get("original_audio"):
-            raise HTTPException(status_code=400, detail="Wybrane nagranie musi należeć do tej postaci i mieć oryginalne audio.")
+        if not source_line or (speaker_id != NARRATOR_PROFILE_ID and source_line["speaker_id"] != speaker_id) or not source_line.get("original_audio"):
+            message = "Wybierz nagranie moda z oryginalnym audio." if speaker_id == NARRATOR_PROFILE_ID else "Wybrane nagranie musi należeć do tej postaci i mieć oryginalne audio."
+            raise HTTPException(status_code=400, detail=message)
         source_path = (MOD_ROOT / source_line["original_audio"]).resolve()
         if not source_path.is_relative_to(MOD_ROOT.resolve()) or not source_path.is_file():
             raise HTTPException(status_code=404, detail="Nie znaleziono oryginalnego nagrania tej kwestii.")
@@ -1359,7 +1417,7 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
             raise HTTPException(status_code=400, detail="Ta postać nie ma dostępnego audio, z którego można wyciąć fragment.")
         if current.get("kind") == "mod":
             source_line = LINE_BY_ID.get(current.get("line_id", ""))
-            if not source_line or source_line["speaker_id"] != speaker_id:
+            if not source_line or (speaker_id != NARRATOR_PROFILE_ID and source_line["speaker_id"] != speaker_id):
                 raise HTTPException(status_code=400, detail="Wybrane audio nie należy do tej postaci.")
         elif current.get("kind") != "upload":
             raise HTTPException(status_code=400, detail="Aktywna próbka nie może być źródłem wycinka.")
@@ -1402,23 +1460,32 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
         trimmed_profile["source_line_id"] = source_line["id"]
         trimmed_profile["source_start_seconds"] = start_seconds
         trimmed_profile["source_end_seconds"] = end_seconds
+    active_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
     source_identity = (
-        current.get("kind"),
-        current.get("line_id"),
-        current.get("filename"),
-        current.get("transcript", ""),
-        current.get("controls"),
+        (
+            active_profile.get("kind"),
+            active_profile.get("line_id"),
+            active_profile.get("filename"),
+            active_profile.get("transcript", ""),
+            active_profile.get("controls"),
+        )
+        if active_profile
+        else None
     )
 
     def activate_trimmed_profile(state: dict[str, Any]) -> dict[str, Any]:
         latest = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
         latest_identity = (
-            latest.get("kind"),
-            latest.get("line_id"),
-            latest.get("filename"),
-            latest.get("transcript", ""),
-            latest.get("controls"),
-        ) if latest else None
+            (
+                latest.get("kind"),
+                latest.get("line_id"),
+                latest.get("filename"),
+                latest.get("transcript", ""),
+                latest.get("controls"),
+            )
+            if latest
+            else None
+        )
         if latest_identity != source_identity:
             raise HTTPException(status_code=409, detail="Aktywna próbka zmieniła się podczas wycinania. Wybierz zakres ponownie.")
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: trimmed_profile}}
@@ -1836,11 +1903,12 @@ def generated_audio(line_id: str, request: Request) -> StreamingResponse:
 
 @app.get("/api/media/voice/{speaker_id}")
 def voice_audio(speaker_id: str, request: Request) -> StreamingResponse:
-    if speaker_id not in CHARACTER_BY_ID:
+    if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
     _, path, _ = profile_reference(speaker_id)
     if not path:
-        raise HTTPException(status_code=404, detail="Postać nie ma próbki referencyjnej.")
+        message = "Narrator nie ma próbki referencyjnej." if speaker_id == NARRATOR_PROFILE_ID else "Postać nie ma próbki referencyjnej."
+        raise HTTPException(status_code=404, detail=message)
     if path.suffix.lower() == ".wav":
         with path.open("rb") as handle:
             signature = handle.read(4)

@@ -103,7 +103,7 @@
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
         </section>
         <section class="voice-settings-view card-surface" id="voiceSettingsView" hidden>
-          <header class="voice-settings-header"><div><span class="label">PROFILE GŁOSOWE · VOXCPM2</span><h2>Ustawienia głosu</h2><p>Każda postać i narrator mają osobny głos, referencję oraz parametry generowania.</p></div><button type="button" class="button button-quiet" id="selectNarratorButton">Głos narratora</button></header>
+          <header class="voice-settings-header"><div><span class="label">PROFILE GŁOSOWE · VOXCPM2</span><h2>Ustawienia głosu</h2><p>Każda postać i narrator mają osobny głos, referencję oraz parametry generowania.</p></div></header>
           <div class="voice-profile" id="voiceProfile" hidden>
               <div class="voice-avatar" id="voiceAvatar">?</div>
               <div class="voice-meta"><span class="label">PRÓBKA GŁOSU DO GENEROWANIA</span><strong id="voiceName">—</strong><small id="voiceSourceLabel">Próbka z angielskiego moda</small></div>
@@ -116,10 +116,11 @@
                 <button type="button" class="button button-quiet" id="showReferenceOptions">Przeglądaj nagrania z moda</button>
               </section>
               <section class="voice-trim-panel" id="voiceTrimPanel" aria-labelledby="voiceTrimTitle" hidden>
-                <div class="voice-trim-heading"><div><strong id="voiceTrimTitle">Wytnij fragment nagrania</strong><p>Wybierz dowolną kwestię tej postaci albo aktywną próbkę. Odsłuchaj nagranie i zaznacz fragment; zapis utworzy nową próbkę bez zmiany pliku źródłowego.</p></div><small id="voiceTrimDuration">Czas audio: —</small></div>
+                <div class="voice-trim-heading"><div><strong id="voiceTrimTitle">Wytnij fragment nagrania</strong><p>Wybierz nagranie z moda albo aktywną próbkę. Odsłuchaj audio i zaznacz fragment; zapis utworzy nową próbkę bez zmiany pliku źródłowego.</p></div><small id="voiceTrimDuration">Czas audio: —</small></div>
                 <div class="voice-trim-source">
                   <label><span class="label">SZUKAJ KWESTII / STRREF / RESREF</span><input id="voiceTrimSearch" type="search" maxlength="160" placeholder="np. 106513 albo fragment dialogu"></label>
                   <label><span class="label">ŹRÓDŁO AUDIO</span><select id="voiceTrimSource"><option value="">Aktywna próbka referencyjna</option></select></label>
+                  <button type="button" class="button button-quiet" id="voiceTrimBrowse">Przeglądaj nagrania z moda</button>
                   <button type="button" class="button button-quiet" id="voiceTrimMore" hidden>Wczytaj więcej</button>
                 </div>
                 <audio id="voiceTrimAudio" controls preload="metadata" aria-label="Odsłuch wybranego źródła audio"></audio>
@@ -135,7 +136,7 @@
                   <button type="button" class="button button-quiet" id="previewVoiceTrim">Odsłuchaj wycinek</button>
                   <button type="button" class="button button-primary" id="saveVoiceTrim">Zapisz wycinek jako próbkę</button>
                 </div>
-                <label class="voice-trim-transcript"><span class="label">TEKST WYCIĘTEJ WYPOWIEDZI · OPCJONALNIE</span><input id="voiceTrimTranscript" type="text" maxlength="4000" placeholder="Wpisz słowa postaci z zaznaczonego fragmentu, jeśli je znasz"></label>
+                <label class="voice-trim-transcript"><span class="label">TEKST WYCIĘTEJ WYPOWIEDZI</span><input id="voiceTrimTranscript" type="text" maxlength="4000" placeholder="Tekst kwestii pojawi się tu automatycznie; możesz go poprawić"><small class="voice-trim-status">Tekst z dialogu EN jest podpowiedzią. Edytuj go, aby odpowiadał wyciętemu fragmentowi.</small></label>
                 <small class="voice-trim-status" id="voiceTrimStatus" role="status">Zalecane dla VoxCPM2: 5–30 sekund pojedynczego głosu.</small>
               </section>
               <div class="voice-reference-options" id="voiceReferenceOptions" hidden></div>

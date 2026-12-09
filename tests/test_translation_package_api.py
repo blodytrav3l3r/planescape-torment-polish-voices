@@ -385,6 +385,79 @@ def test_character_reference_options_are_single_speaker_dialogue(monkeypatch, tm
     assert all(option["english_text"].startswith('"') and option["english_text"].endswith('"') for option in options)
 
 
+def test_narrator_reference_catalog_searches_all_mod_speakers_and_paginates(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    mod_root = tmp_path / "mod"
+    audio_root = mod_root / "voices"
+    audio_root.mkdir(parents=True)
+    lines = []
+    for index, (speaker_id, speaker_name) in enumerate((("circlez", "Circlez"), ("dakkon", "Dakkon")), start=1):
+        audio_path = audio_root / f"voice-{index}.wav"
+        audio_path.write_bytes(b"audio")
+        source = next(line for line in server.LINES if line["speaker_id"] == speaker_id and line["original_audio"])
+        lines.append({**source, "id": f"narrator-option-{index}", "strref": 990000 + index, "resref": f"NARR{index}", "english_text": f'"{speaker_name} speaks clearly for the narration reference."', "original_audio": f"voices/voice-{index}.wav"})
+    monkeypatch.setattr(server, "LINES", lines)
+    monkeypatch.setattr(server, "MOD_ROOT", mod_root)
+    monkeypatch.setattr(server, "audio_duration_seconds", lambda _: 8.0)
+
+    first_page = server.reference_audio_catalog("narrator", query="dakkon", limit=1)
+    next_page = server.reference_audio_catalog("narrator", limit=1, offset=1)
+    api_options = server.get_voice_reference_options("narrator", include_all=True, query="", offset=0, limit=1)
+
+    assert first_page["total"] == 1
+    assert first_page["options"][0]["speaker_id"] == "dakkon"
+    assert first_page["options"][0]["line_id"] == "narrator-option-2"
+    assert next_page["total"] == 2
+    assert next_page["options"][0]["line_id"] == "narrator-option-2"
+    assert api_options["total"] == 2
+    assert api_options["options"][0]["line_id"] == "narrator-option-1"
+
+
+def test_narrator_can_select_any_original_mod_recording(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = next(line for line in server.LINES if line["speaker_id"] == "dakkon" and line["original_audio"])
+
+    profile = server.set_voice_reference("narrator", {"line_id": line["id"]})
+
+    assert profile["voice_reference"]["kind"] == "mod"
+    assert profile["voice_reference"]["line_id"] == line["id"]
+    assert profile["audio_url"] == "/api/media/voice/narrator"
+    assert server.profile_reference("narrator")[1] == server.MOD_ROOT / line["original_audio"]
+    from starlette.requests import Request
+
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b"", "client": ("127.0.0.1", 1)})
+    assert server.voice_audio("narrator", request).status_code == 200
+
+
+def test_narrator_can_trim_a_selected_mod_recording_before_setting_a_reference(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    import numpy
+    import soundfile
+
+    mod_root = tmp_path / "mod"
+    source_path = mod_root / "voices" / "character.wav"
+    source_path.parent.mkdir(parents=True)
+    soundfile.write(source_path, numpy.arange(16000, dtype=numpy.float32) / 16000, 8000, format="WAV")
+    source = next(line for line in server.LINES if line["speaker_id"] == "circlez" and line["original_audio"])
+    selected = {**source, "id": "narrator-trim-source", "strref": 991003, "original_audio": "voices/character.wav"}
+    voice_dir = tmp_path / "voices"
+    monkeypatch.setattr(server, "MOD_ROOT", mod_root)
+    monkeypatch.setattr(server, "VOICE_DIR", voice_dir)
+    monkeypatch.setattr(server, "LINE_BY_ID", {**server.LINE_BY_ID, selected["id"]: selected})
+
+    profile = server.trim_voice_reference("narrator", {"source_line_id": selected["id"], "start_seconds": 0.25, "end_seconds": 1.25, "transcript": "Narrator sample."})
+
+    reference = profile["voice_reference"]
+    assert reference["kind"] == "upload"
+    assert reference["source_line_id"] == selected["id"]
+    audit = profile["reference_audit"]
+    assert audit["status"] == "trimmed_unchecked"
+    assert audit["source_strref"] == selected["strref"]
+    assert audit["source_start_seconds"] == 0.25
+    assert audit["source_end_seconds"] == 1.25
+    assert soundfile.info(voice_dir / reference["filename"]).frames == 8000
+
+
 def test_reference_audio_catalog_includes_mixed_dialogue_and_paginates(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     import numpy
@@ -412,6 +485,26 @@ def test_reference_audio_catalog_includes_mixed_dialogue_and_paginates(monkeypat
     assert response.json()["options"][0]["audio_url"] == f"/api/media/original/{mixed['id']}"
     assert second_page.json()["options"][0]["line_id"] == mixed_next["id"]
     assert audit_picker.json()["options"][0]["quality"] == "mixed_dialogue"
+
+
+def test_reference_catalog_suggests_character_speech_for_trim_transcript(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    import numpy
+    import soundfile
+
+    mod_root = tmp_path / "mod"
+    audio_path = mod_root / "voices" / "mixed.wav"
+    audio_path.parent.mkdir(parents=True)
+    soundfile.write(audio_path, numpy.zeros(8000, dtype=numpy.float32), 8000, format="WAV")
+    source = next(line for line in server.LINES if line["speaker_id"] == "circlez" and line["original_audio"])
+    mixed = {**source, "id": "circlez-transcript-source", "strref": 991004, "english_text": 'He looks at Circlez. "I am Circlez, and I speak." She walks away.', "original_audio": "voices/mixed.wav"}
+    monkeypatch.setattr(server, "MOD_ROOT", mod_root)
+    monkeypatch.setattr(server, "LINES_BY_CHARACTER", {**server.LINES_BY_CHARACTER, "circlez": [mixed]})
+
+    option = server.reference_audio_catalog("circlez")["options"][0]
+
+    assert option["quality"] == "mixed_dialogue"
+    assert option["suggested_transcript"] == "I am Circlez, and I speak."
 
 
 def test_trimming_selected_character_audio_uses_that_line_not_active_profile(monkeypatch, tmp_path):
