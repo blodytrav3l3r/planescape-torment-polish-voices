@@ -124,7 +124,6 @@ function renderRuntime(data) {
         : status === "error" ? "Nie udało się załadować modelu: " + (model.last_error || "sprawdź log serwera.")
           : "Model jest wyłączony; generowanie załaduje go automatycznie.";
   byId("runtimeVersion").textContent = "v" + (data.version || "?");
-  byId("serverSessionUptime").textContent = formatDuration(data.server_uptime_seconds);
   byId("loadModelButton").hidden = status === "loaded";
   byId("loadModelButton").disabled = status === "loading" || status === "unloading";
   byId("loadModelButton").textContent = status === "loading" ? "Ładowanie…" : "Włącz model";
