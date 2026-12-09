@@ -39,6 +39,10 @@
         <button type="button" class="metric card-surface metric-filter" data-audio-filter="approved" aria-pressed="false" title="Pokaż zatwierdzone polskie nagrania"><span class="metric-icon icon-review">✓</span><span class="metric-copy"><span class="label">ZATWIERDZONE</span><strong id="metricApproved">—</strong><small>zaakceptowane ręcznie</small></span></button>
       </section>
 
+      <nav class="studio-tabs" aria-label="Widoki pracowni">
+        <button type="button" class="studio-tab active" data-studio-tab="dialogues" aria-selected="true">Kwestie</button>
+        <button type="button" class="studio-tab" data-studio-tab="voices" aria-selected="false">Ustawienia głosów</button>
+      </nav>
       <div class="workspace">
         <aside class="roster card-surface">
           <div class="section-title"><div><span class="label">OBSADA</span><h2>Postacie</h2></div><span class="count-badge" id="rosterCount">—</span></div>
@@ -54,48 +58,38 @@
           <div class="roster-foot"><span class="legend-dot"></span> Próbka z angielskiego moda</div>
         </aside>
 
-        <section class="dialogue-area">
+        <section class="dialogue-area" id="dialogueArea">
           <div class="toolbar card-surface">
             <div class="toolbar-title"><div><span class="label" id="activeGroupLabel">WSZYSTKIE GRUPY</span><h2 id="activeTitle">Wszystkie kwestie</h2></div><span class="results-count" id="resultCount">—</span></div>
             <div class="toolbar-controls">
               <label class="search-field dialogue-search"><span>⌕</span><input id="dialogueSearch" type="search" placeholder="Szukaj polskiego lub oryginalnego tekstu…" autocomplete="off"></label>
-              <button id="missingFilterButton" class="button button-quiet" aria-pressed="false">Brak polskiego tekstu</button>
-              <button id="longResrefFilterButton" class="button button-quiet" aria-pressed="false" title="Pokaż kwestie, których oryginalny ResRef przekracza limit 8 znaków">Długie ResRefy</button>
-              <button id="selectPageButton" class="button button-quiet">Zaznacz stronę</button>
-              <button id="clearAllSelectionButton" class="button button-quiet" hidden>Odznacz całość</button>
-              <button id="selectCharacterButton" class="button button-quiet" hidden></button>
-              <button id="generateButton" class="button button-primary" disabled><span>♫</span> Generuj zaznaczone <b id="selectionCount">0</b></button>
-            </div>
-            <div class="voice-profile" id="voiceProfile" hidden>
-              <div class="voice-avatar" id="voiceAvatar">?</div>
-              <div class="voice-meta"><span class="label">PRÓBKA GŁOSU DO GENEROWANIA</span><strong id="voiceName">—</strong><small id="voiceSourceLabel">Próbka z angielskiego moda</small></div>
-              <audio id="voiceAudio" controls preload="none" aria-label="Odsłuch próbki głosu"></audio>
-              <label class="transcript-field"><span class="label">TRANSKRYPCJA REFERENCJI</span><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"></label>
-              <label class="button button-quiet upload-button">Wybierz próbkę<input id="voiceUpload" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
-              <div class="voice-tuning">
-                <div class="voice-tuning-heading"><span class="label">DOSTRAJANIE POLSKIEGO GŁOSU</span><small>Instrukcje są wskazówkami modelu, wynik trzeba odsłuchać.</small></div>
-                <div class="voice-settings-grid">
-                  <label><span class="label">TRYB REFERENCJI</span><select id="voiceMode"><option value="controlled">Steruj polską wymową i zachowaj barwę</option><option value="faithful">Wiernie odtwórz audio i transkrypcję</option></select></label>
-                  <label><span class="label">WYMOWA</span><select id="voiceAccent"><option value="polish">Naturalna polska, bez angielskiego akcentu</option><option value="source">Zachowaj akcent próbki</option></select></label>
-                  <label><span class="label">WYSOKOŚĆ GŁOSU</span><select id="voicePitch"><option value="natural">Bez zmiany</option><option value="lower">Nieco niższy ton</option><option value="higher">Nieco wyższy ton</option></select></label>
-                  <label><span class="label">BARWA GŁOSU</span><input id="voiceTimbre" type="text" maxlength="240" placeholder="np. cieplejsza, bardziej chropowata"></label>
-                  <label class="wide"><span class="label">STYL / EMOCJA</span><input id="voiceStyle" type="text" maxlength="240" placeholder="np. spokojnie, z lekkim smutkiem, wyraźnie"></label>
-                  <small class="wide voice-mode-hint" id="voiceModeHint"></small>
-                </div>
-                <div class="voice-sample-maker">
-                  <label><span class="label">TEKST POLSKIEJ PRÓBKI</span><textarea id="voiceSampleText" maxlength="1200" rows="2" placeholder="Wpisz tekst do próbnego nagrania"></textarea></label>
-                  <button id="generateVoiceSample" class="button button-primary">Wygeneruj próbkę głosu</button>
-                </div>
-                <div id="voiceSamples" class="voice-samples" hidden></div>
+              <div class="toolbar-filter-group" aria-label="Filtry kwestii">
+                <span class="toolbar-group-label">FILTRUJ</span>
+                <button id="missingFilterButton" class="button button-quiet" aria-pressed="false">Brak polskiego tekstu</button>
+                <button id="longResrefFilterButton" class="button button-quiet" aria-pressed="false" title="Pokaż kwestie, których oryginalny ResRef przekracza limit 8 znaków">Długie ResRefy</button>
+                <button id="clearFiltersButton" class="button button-quiet filter-reset" hidden>Wyczyść filtry</button>
               </div>
+              <div class="toolbar-selection-group" aria-label="Zaznaczanie kwestii">
+                <span class="toolbar-group-label">ZAZNACZ</span>
+                <button id="selectPageButton" class="button button-quiet">Zaznacz stronę</button>
+                <button id="clearAllSelectionButton" class="button button-quiet" hidden>Odznacz całość</button>
+                <button id="selectCharacterButton" class="button button-quiet" hidden></button>
+              </div>
+              <button id="generateButton" class="button button-primary" disabled><span>♫</span> Generuj zaznaczone <b id="selectionCount">0</b></button>
             </div>
             <div class="job-panel" id="jobPanel" hidden>
               <div class="job-row"><span class="job-spinner" id="jobSpinner"></span><span id="jobLabel">Przygotowuję generowanie…</span><strong id="jobPercent">0%</strong></div>
               <div class="progress-track"><span id="jobFill"></span></div>
+              <div class="job-metrics" aria-live="polite">
+                <div><small>KWESTIE</small><strong id="jobItemsMetric">—</strong></div>
+                <div><small>POZOSTAŁO</small><strong id="jobRemainingMetric">—</strong></div>
+                <div><small>TOKENY TEKSTU · OBSŁUŻONE / CAŁOŚĆ</small><strong id="jobTokensMetric">—</strong></div>
+                <div><small>MINĘŁO</small><strong id="jobElapsedMetric">—</strong></div>
+                <div><small>SZACOWANY CZAS DO KOŃCA</small><strong id="jobEtaMetric">—</strong></div>
+              </div>
               <div class="job-foot" id="jobFoot"></div>
             </div>
           </div>
-
           <div class="selection-bar" id="selectionBar"><span><b id="selectedLabel">0</b> zaznaczonych</span><button id="clearSelectionButton" class="text-button">Wyczyść zaznaczenie</button></div>
           <section class="package-panel card-surface" aria-live="polite">
             <div class="package-heading"><div><span class="label">INSTALATOR WEIDU</span><h3>Polska paczka audio</h3></div><button id="buildPackageButton" class="button button-primary" disabled>Kompiluj paczkę</button></div>
@@ -107,6 +101,69 @@
           </section>
           <div class="dialogue-list" id="dialogueList"><div class="loading-card card-surface">Przygotowuję polskie kwestie…</div></div>
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
+        </section>
+        <section class="voice-settings-view card-surface" id="voiceSettingsView" hidden>
+          <header class="voice-settings-header"><div><span class="label">PROFILE GŁOSOWE · VOXCPM2</span><h2>Ustawienia głosu</h2><p>Każda postać i narrator mają osobny głos, referencję oraz parametry generowania.</p></div><button type="button" class="button button-quiet" id="selectNarratorButton">Głos narratora</button></header>
+          <div class="voice-profile" id="voiceProfile" hidden>
+              <div class="voice-avatar" id="voiceAvatar">?</div>
+              <div class="voice-meta"><span class="label">PRÓBKA GŁOSU DO GENEROWANIA</span><strong id="voiceName">—</strong><small id="voiceSourceLabel">Próbka z angielskiego moda</small></div>
+              <audio id="voiceAudio" controls preload="none" aria-label="Odsłuch próbki głosu"></audio>
+              <label class="transcript-field"><span class="label">TRANSKRYPCJA REFERENCJI</span><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"></label>
+              <label class="button button-quiet upload-button">Wybierz próbkę<input id="voiceUpload" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
+              <small class="voice-reference-hint" id="voiceReferenceHint"></small>
+              <section class="voice-reference-audit" id="voiceReferenceAudit" aria-live="polite">
+                <div><strong id="voiceReferenceAuditTitle">Ocena próbki</strong><p id="voiceReferenceAuditMessage"></p><small id="voiceReferenceAuditSource"></small></div>
+                <button type="button" class="button button-quiet" id="showReferenceOptions">Przeglądaj nagrania z moda</button>
+              </section>
+              <section class="voice-trim-panel" id="voiceTrimPanel" aria-labelledby="voiceTrimTitle" hidden>
+                <div class="voice-trim-heading"><div><strong id="voiceTrimTitle">Wytnij fragment nagrania</strong><p>Wybierz dowolną kwestię tej postaci albo aktywną próbkę. Odsłuchaj nagranie i zaznacz fragment; zapis utworzy nową próbkę bez zmiany pliku źródłowego.</p></div><small id="voiceTrimDuration">Czas audio: —</small></div>
+                <div class="voice-trim-source">
+                  <label><span class="label">SZUKAJ KWESTII / STRREF / RESREF</span><input id="voiceTrimSearch" type="search" maxlength="160" placeholder="np. 106513 albo fragment dialogu"></label>
+                  <label><span class="label">ŹRÓDŁO AUDIO</span><select id="voiceTrimSource"><option value="">Aktywna próbka referencyjna</option></select></label>
+                  <button type="button" class="button button-quiet" id="voiceTrimMore" hidden>Wczytaj więcej</button>
+                </div>
+                <audio id="voiceTrimAudio" controls preload="metadata" aria-label="Odsłuch wybranego źródła audio"></audio>
+                <div class="voice-trim-timeline" aria-label="Zakres wycinanego fragmentu">
+                  <div class="voice-trim-times"><label>POCZĄTEK <output id="voiceTrimStartValue">0,0 s</output></label><label>KONIEC <output id="voiceTrimEndValue">—</output></label></div>
+                  <input id="voiceTrimStartRange" type="range" min="0" max="30" step="0.1" value="0" aria-label="Początek wycinka w sekundach">
+                  <input id="voiceTrimEndRange" type="range" min="1" max="30" step="0.1" value="10" aria-label="Koniec wycinka w sekundach">
+                  <small id="voiceTrimSourceQuality">Nagrania z tekstem narratora oznaczamy do ręcznej kontroli.</small>
+                </div>
+                <div class="voice-trim-controls">
+                  <label><span class="label">OD · SEKUNDY</span><input id="voiceTrimStart" type="number" min="0" step="0.1" value="0"></label>
+                  <label><span class="label">DO · SEKUNDY</span><input id="voiceTrimEnd" type="number" min="1" step="0.1" placeholder="np. 8.5"></label>
+                  <button type="button" class="button button-quiet" id="previewVoiceTrim">Odsłuchaj wycinek</button>
+                  <button type="button" class="button button-primary" id="saveVoiceTrim">Zapisz wycinek jako próbkę</button>
+                </div>
+                <label class="voice-trim-transcript"><span class="label">TEKST WYCIĘTEJ WYPOWIEDZI · OPCJONALNIE</span><input id="voiceTrimTranscript" type="text" maxlength="4000" placeholder="Wpisz słowa postaci z zaznaczonego fragmentu, jeśli je znasz"></label>
+                <small class="voice-trim-status" id="voiceTrimStatus" role="status">Zalecane dla VoxCPM2: 5–30 sekund pojedynczego głosu.</small>
+              </section>
+              <div class="voice-reference-options" id="voiceReferenceOptions" hidden></div>
+              <div class="voice-tuning">
+                <div class="voice-tuning-heading"><span class="label">DOSTRAJANIE POLSKIEGO GŁOSU</span><small>Suwaki sterują generowaniem. Barwa, ton i emocje są instrukcjami tekstowymi dla modelu.</small></div>
+                <div class="voice-settings-grid">
+                  <label><span class="label">TRYB REFERENCJI</span><select id="voiceMode"><option value="controlled">Steruj polską wymową i zachowaj barwę</option><option value="faithful">Wiernie odtwórz audio i transkrypcję</option></select></label>
+                  <label><span class="label">WYMOWA</span><select id="voiceAccent"><option value="polish">Naturalna polska, bez angielskiego akcentu</option><option value="source">Zachowaj akcent próbki</option></select></label>
+                  <label><span class="label">WYSOKOŚĆ GŁOSU</span><select id="voicePitch"><option value="natural">Bez zmiany</option><option value="lower">Nieco niższy ton</option><option value="higher">Nieco wyższy ton</option></select></label>
+                  <label class="range-setting"><span class="label">KROKI JAKOŚCI <output id="voiceStepsValue" for="voiceSteps">30</output></span><input id="voiceSteps" type="range" min="4" max="30" step="1" value="30"><small>Ustawienie jakości projektu: 30 kroków. Mniej przyspiesza generowanie.</small></label>
+                  <label class="range-setting"><span class="label">SIŁA STEROWANIA CFG <output id="voiceCfgValue" for="voiceCfg">2.0</output></span><input id="voiceCfg" type="range" min="1" max="3" step="0.1" value="2"><small>Parametr modelu wpływający na trzymanie się instrukcji.</small></label>
+                  <label class="check-setting"><span><input id="voiceNormalize" type="checkbox"> Normalizuj tekst dla modelu</span><small>Włącz tylko gdy zapis skrótów lub liczb poprawia wymowę.</small></label>
+                  <label class="check-setting"><span><input id="voiceRetry" type="checkbox" checked> Ponawiaj podejrzane wyniki</span><small>Próba ponownego wygenerowania przy anomalii długości.</small></label>
+                  <label class="range-setting"><span class="label">MAKS. PONOWIEŃ <output id="voiceRetryCountValue" for="voiceRetryCount">3</output></span><input id="voiceRetryCount" type="range" min="0" max="5" step="1" value="3"></label>
+                  <label class="range-setting"><span class="label">PRÓG DŁUGOŚCI <output id="voiceRetryRatioValue" for="voiceRetryRatio">6.0</output></span><input id="voiceRetryRatio" type="range" min="1" max="20" step="0.5" value="6"></label>
+                  <label><span class="label">BARWA GŁOSU</span><input id="voiceTimbre" type="text" maxlength="240" placeholder="np. cieplejsza, bardziej chropowata"></label>
+                  <label class="wide"><span class="label">STYL / EMOCJA</span><input id="voiceStyle" type="text" maxlength="240" placeholder="np. spokojnie, z lekkim smutkiem, wyraźnie"></label>
+                  <small class="wide voice-mode-hint" id="voiceModeHint"></small>
+                </div>
+                <div class="voice-sample-maker">
+                  <label><span class="label">TEKST POLSKIEJ PRÓBKI</span><textarea id="voiceSampleText" maxlength="1200" rows="2" placeholder="Wpisz tekst do próbnego nagrania"></textarea></label>
+                  <div class="voice-sample-buttons"><button id="previewVoiceSample" class="button button-quiet">Szybki podgląd · 6 kroków</button><button id="generateVoiceSample" class="button button-primary">Generuj w jakości ustawionej suwakiem</button></div>
+                </div>
+                <small class="voice-mode-hint">Szybki podgląd przyjmuje maksymalnie 240 znaków i nie ponawia słabego wyniku. Pełna próbka korzysta z ustawionej liczby kroków i ponowień.</small>
+                <div id="voiceSamples" class="voice-samples" hidden></div>
+              </div>
+            </div>
+          <div class="voice-profile-empty" id="voiceProfileEmpty" hidden>Wybierz postać z listy albo ustaw próbkę dla narratora.</div>
         </section>
       </div>
     </main>

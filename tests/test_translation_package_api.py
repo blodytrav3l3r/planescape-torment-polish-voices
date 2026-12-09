@@ -1,18 +1,60 @@
+import io
 import json
 import time
 import zipfile
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from app import server
+
+
+def api_client():
+    return TestClient(server.app, base_url="http://127.0.0.1:8765")
 
 
 def reset_state(monkeypatch, tmp_path):
     state_path = tmp_path / "studio-state.json"
     monkeypatch.setattr(server, "STATE_PATH", state_path)
     monkeypatch.setattr(server, "STATE", {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": []})
+    monkeypatch.setattr(server, "PROJECT_POLISH_TEXT_OVERRIDES", {})
+    monkeypatch.setattr(server, "PROJECT_EXCLUDED_STRREFS", set())
+    monkeypatch.setattr(server, "PROJECT_SILENT_STRREFS", set())
     return state_path
+
+
+def test_corrupt_persisted_state_fails_closed_without_overwriting_it(monkeypatch, tmp_path):
+    state_path = tmp_path / "studio-state.json"
+    corrupt_state = "{invalid json"
+    state_path.write_text(corrupt_state, encoding="utf-8")
+    monkeypatch.setattr(server, "STATE_PATH", state_path)
+
+    with pytest.raises(RuntimeError, match="Nie można wczytać stanu aplikacji"):
+        server.read_state()
+
+    assert state_path.read_text(encoding="utf-8") == corrupt_state
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "[]",
+        "null",
+        "{\"voice_profiles\": []}",
+        "{\"polish_text_overrides\": {\"2844\": []}}",
+        "{\"voice_profiles\": {\"dakkon\": {\"kind\": []}}}",
+        "{\"voice_profiles\": {\"dakkon\": {\"kind\": \"upload\", \"filename\": \"x.wav\", \"controls\": {\"inference_steps\": []}}}}",
+        "{\"voice_samples\": {\"dakkon\": [{\"text\": \"próbka\"}]}}",
+    ],
+)
+def test_invalid_persisted_state_shape_fails_clearly(monkeypatch, tmp_path, contents):
+    state_path = tmp_path / "studio-state.json"
+    state_path.write_text(contents, encoding="utf-8")
+    monkeypatch.setattr(server, "STATE_PATH", state_path)
+
+    with pytest.raises(RuntimeError, match="Nieprawidłowy format stanu aplikacji"):
+        server.read_state()
 
 
 def test_translation_endpoint_saves_working_text_for_strref(monkeypatch, tmp_path):
@@ -27,7 +69,8 @@ def test_translation_endpoint_saves_working_text_for_strref(monkeypatch, tmp_pat
     assert json.loads((tmp_path / "studio-state.json").read_text(encoding="utf-8"))["polish_text_overrides"]["2844"] == "Dakkon mówi po polsku."
 
 
-def test_missing_text_filter_returns_only_editable_unresolved_texts():
+def test_missing_text_filter_returns_only_editable_unresolved_texts(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
     response = server.dialogues(missing_only=True, page=1, page_size=100)
     rows = response["items"]
 
@@ -79,7 +122,8 @@ def test_translation_edit_makes_previous_audio_stale(monkeypatch, tmp_path):
     audio = server.generated_path(line)
     audio.parent.mkdir(parents=True)
     audio.write_bytes(b"old audio")
-    server.audio_text_marker_path(line).write_text(json.dumps({"text_sha256": server.text_hash(line["polish_text"])}), encoding="utf-8")
+    state = server.state_snapshot()
+    server.audio_text_marker_path(line).write_text(json.dumps({"generation_sha256": server.generation_signature(line, line["polish_text"], state)}), encoding="utf-8")
 
     assert server.generated_audio_is_current(line, line["polish_text"])
     server.update_translation(line["id"], {"text": "Dakkon mówi po polsku."})
@@ -135,7 +179,8 @@ def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_pat
     audio_path = server.generated_path(line)
     audio_path.parent.mkdir(parents=True)
     audio_path.write_bytes(b"RIFF-test-wave")
-    server.audio_text_marker_path(line).write_text(json.dumps({"text_sha256": server.text_hash(line["polish_text"])}), encoding="utf-8")
+    state = server.state_snapshot()
+    server.audio_text_marker_path(line).write_text(json.dumps({"generation_sha256": server.generation_signature(line, line["polish_text"], state)}), encoding="utf-8")
 
     started = server.start_package_build()
     job_id = started["job_id"]
@@ -251,3 +296,401 @@ def test_long_resref_filter_exposes_source_and_package_names():
     assert source_names == {"HA106497V", "VH106513V"}
     assert package_names == {"HA106497", "VH106513"}
     assert all(item["resref_exceeds_limit"] for item in response["items"])
+
+
+def test_mutation_requires_a_matching_local_origin(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    response = api_client().delete("/api/selection", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Origin": "https://attacker.example"},
+        {"Host": "attacker.example", "Origin": "http://127.0.0.1:8765"},
+        {"Origin": "http://localhost:8766"},
+    ],
+)
+def test_mutation_rejects_missing_or_untrusted_origin_and_host(headers):
+    response = api_client().delete("/api/selection", headers=headers)
+
+    assert response.status_code == 403
+
+
+def test_narrator_profile_api_is_separate_from_character_roster():
+    client = api_client()
+
+    characters = client.get("/api/characters")
+    narrator = client.get("/api/voices/narrator")
+
+    assert characters.status_code == narrator.status_code == 200
+    assert len(characters.json()) == len(server.MANIFEST["characters"])
+    assert all(character["speaker_id"] != "narrator" for character in characters.json())
+    assert all(character["voice_reference_audit"]["status"] for character in characters.json())
+    assert narrator.json()["speaker_id"] == "narrator"
+
+
+def test_character_voice_sample_suggestions_contain_only_quoted_character_speech(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    characters = api_client().get("/api/characters").json()
+    with_suggestions = [character for character in characters if character["suggested_sample_text"]]
+
+    assert with_suggestions
+    assert all(
+        character["suggested_sample_text"].startswith('"')
+        and character["suggested_sample_text"].endswith('"')
+        for character in with_suggestions
+    )
+
+
+def test_narrator_voice_sample_suggestion_uses_unquoted_narration(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    response = api_client().get("/api/voices/narrator")
+
+    assert response.status_code == 200
+    suggestion = response.json()["suggested_sample_text"]
+    assert suggestion
+    assert not suggestion.startswith('"')
+    assert not suggestion.endswith('"')
+
+
+def test_character_voice_profile_prefers_a_clean_english_dialogue_reference(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    response = api_client().get("/api/voices/circlez")
+    profile = response.json()
+
+    assert response.status_code == 200
+    assert profile["reference_audit"]["status"] == "clean_dialogue"
+    assert profile["reference_audit"]["line_id"] == profile["voice_reference"]["line_id"]
+    assert profile["reference_audit"]["english_text"].startswith('"')
+    assert profile["reference_audit"]["english_text"].endswith('"')
+
+
+def test_character_reference_options_are_single_speaker_dialogue(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    response = api_client().get("/api/voices/circlez/reference-options")
+
+    assert response.status_code == 200
+    options = response.json()["options"]
+    assert options
+    assert all(option["quality"] == "clean_dialogue" for option in options)
+    assert all(option["speaker_id"] == "circlez" for option in options)
+    assert all(option["english_text"].startswith('"') and option["english_text"].endswith('"') for option in options)
+
+
+def test_reference_audio_catalog_includes_mixed_dialogue_and_paginates(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    import numpy
+    import soundfile
+
+    mod_root = tmp_path / "mod"
+    audio_path = mod_root / "voices" / "mixed.wav"
+    audio_path.parent.mkdir(parents=True)
+    soundfile.write(audio_path, numpy.zeros(16000, dtype=numpy.float32), 8000, format="WAV")
+    source = next(line for line in server.LINES if line["speaker_id"] == "circlez" and line["original_audio"])
+    mixed = {**source, "id": "circlez-mixed-source", "strref": 991001, "resref": "MIXEDSRC", "english_text": 'He looks at Circlez. "I am Circlez, and I speak."', "original_audio": "voices/mixed.wav"}
+    mixed_next = {**mixed, "id": "circlez-mixed-source-2", "strref": 991002, "resref": "MIXEDNEXT"}
+    monkeypatch.setattr(server, "MOD_ROOT", mod_root)
+    monkeypatch.setattr(server, "LINES_BY_CHARACTER", {**server.LINES_BY_CHARACTER, "circlez": [mixed, mixed_next]})
+    monkeypatch.setattr(server, "LINE_BY_ID", {**server.LINE_BY_ID, mixed["id"]: mixed, mixed_next["id"]: mixed_next})
+
+    client = api_client()
+    response = client.get("/api/voices/circlez/reference-audio?limit=1")
+    second_page = client.get("/api/voices/circlez/reference-audio?limit=1&offset=1")
+    audit_picker = client.get("/api/voices/circlez/reference-options?include_all=true&limit=1")
+
+    assert response.status_code == 200
+    assert response.json()["total"] == 2
+    assert response.json()["options"][0]["quality"] == "mixed_dialogue"
+    assert response.json()["options"][0]["audio_url"] == f"/api/media/original/{mixed['id']}"
+    assert second_page.json()["options"][0]["line_id"] == mixed_next["id"]
+    assert audit_picker.json()["options"][0]["quality"] == "mixed_dialogue"
+
+
+def test_trimming_selected_character_audio_uses_that_line_not_active_profile(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    import numpy
+    import soundfile
+
+    mod_root = tmp_path / "mod"
+    source_path = mod_root / "voices" / "circlez.wav"
+    source_path.parent.mkdir(parents=True)
+    soundfile.write(source_path, numpy.arange(24000, dtype=numpy.float32) / 24000, 8000, format="WAV")
+    voice_dir = tmp_path / "voices"
+    voice_dir.mkdir()
+    active_path = voice_dir / "active.wav"
+    soundfile.write(active_path, numpy.ones(16000, dtype=numpy.float32), 8000, format="WAV")
+    source = next(line for line in server.LINES if line["speaker_id"] == "circlez" and line["original_audio"])
+    selected = {**source, "id": "circlez-trim-source", "strref": 991002, "original_audio": "voices/circlez.wav"}
+    monkeypatch.setattr(server, "MOD_ROOT", mod_root)
+    monkeypatch.setattr(server, "VOICE_DIR", voice_dir)
+    monkeypatch.setattr(server, "LINE_BY_ID", {**server.LINE_BY_ID, selected["id"]: selected})
+    server.update_state(lambda state: {**state, "voice_profiles": {"circlez": {"kind": "upload", "filename": active_path.name, "transcript": "active"}}})
+
+    response = api_client().post(
+        "/api/voices/circlez/trim",
+        json={"source_line_id": selected["id"], "start_seconds": 1, "end_seconds": 2, "transcript": "source clip"},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 200
+    reference = response.json()["voice_reference"]
+    assert reference["source_line_id"] == selected["id"]
+    assert soundfile.info(voice_dir / reference["filename"]).frames == 8000
+
+
+def test_generation_job_progress_reports_remaining_elapsed_and_text_tokens():
+    job = {"id": "job", "state": "running", "total": 5, "completed": 2, "failed": 0, "current": "line-3", "started_at": 100.0, "total_tokens": 240, "completed_tokens": 80}
+
+    progress = server.generation_progress(job, now=160.0)
+
+    assert progress["remaining_items"] == 3
+    assert progress["elapsed_seconds"] == 60
+    assert progress["eta_seconds"] == 90
+    assert progress["total_text_tokens"] == 240
+    assert progress["completed_text_tokens"] == 80
+    assert server.generation_progress({**job, "completed": 0}, now=160.0)["eta_seconds"] is None
+    assert server.generation_progress({**job, "state": "completed", "completed": 5}, now=160.0)["eta_seconds"] == 0
+
+
+def test_trimming_rejects_audio_from_a_different_character(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    other_character_line = next(line for line in server.LINES if line["speaker_id"] == "circlez" and line["original_audio"])
+    response = api_client().post(
+        "/api/voices/dakkon/trim",
+        json={"source_line_id": other_character_line["id"], "start_seconds": 0, "end_seconds": 1},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 400
+
+
+def test_setting_a_clean_voice_reference_updates_the_audit(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    client = api_client()
+    option = client.get("/api/voices/circlez/reference-options").json()["options"][0]
+
+    response = client.put(
+        "/api/voices/circlez/reference",
+        json={"line_id": option["line_id"]},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["reference_audit"]["status"] == "clean_dialogue"
+    assert response.json()["reference_audit"]["line_id"] == option["line_id"]
+
+
+def test_voice_upload_rejects_non_audio_and_oversized_data(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "VOICE_DIR", tmp_path / "voices")
+    monkeypatch.setattr(server, "MAX_UPLOAD_BYTES", 4096)
+    client = api_client()
+    headers = {"Origin": "http://127.0.0.1:8765"}
+    import numpy
+    import soundfile
+
+    audio_data = io.BytesIO()
+    soundfile.write(audio_data, numpy.zeros(800, dtype=numpy.float32), 8000, format="WAV")
+    valid_audio = audio_data.getvalue()
+
+    invalid_audio = client.post(
+        "/api/voices/dakkon/upload",
+        files={"file": ("sample.wav", b"not audio", "audio/wav")},
+        headers=headers,
+    )
+    unsupported_audio = client.post(
+        "/api/voices/dakkon/upload",
+        files={"file": ("sample.txt", valid_audio, "text/plain")},
+        headers=headers,
+    )
+    oversized_audio = client.post(
+        "/api/voices/dakkon/upload",
+        files={"file": ("sample.wav", b"x" * 4097, "audio/wav")},
+        headers=headers,
+    )
+    accepted_audio = client.post(
+        "/api/voices/dakkon/upload",
+        files={"file": ("sample.wav", valid_audio, "audio/wav")},
+        headers=headers,
+    )
+
+    assert invalid_audio.status_code == 400
+    assert unsupported_audio.status_code == 400
+    assert oversized_audio.status_code == 413
+    assert accepted_audio.status_code == 200
+    assert accepted_audio.json()["voice_reference"]["kind"] == "upload"
+    assert len(list((tmp_path / "voices").glob("*.wav"))) == 1
+
+
+def test_trimming_active_voice_reference_saves_only_selected_audio_segment(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    voice_dir = tmp_path / "voices"
+    voice_dir.mkdir()
+    monkeypatch.setattr(server, "VOICE_DIR", voice_dir)
+    source_path = voice_dir / "dakkon-source.wav"
+    source_audio = io.BytesIO()
+    import numpy
+    import soundfile
+
+    soundfile.write(source_audio, numpy.arange(16000, dtype=numpy.float32) / 16000, 8000, format="WAV")
+    source_path.write_bytes(source_audio.getvalue())
+    server.update_state(lambda state: {
+        **state,
+        "voice_profiles": {"dakkon": {"kind": "upload", "filename": source_path.name, "transcript": "Narrator and Dakkon."}},
+    })
+
+    response = api_client().post(
+        "/api/voices/dakkon/trim",
+        json={"start_seconds": 0.5, "end_seconds": 1.5, "transcript": "Dakkon's line."},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 200
+    reference = response.json()["voice_reference"]
+    assert reference["kind"] == "upload"
+    assert reference["transcript"] == "Dakkon's line."
+    assert reference["filename"] != source_path.name
+    assert response.json()["reference_audit"]["duration_seconds"] == 1.0
+    trimmed = voice_dir / reference["filename"]
+    metadata = soundfile.info(trimmed)
+    assert metadata.frames == 8000
+    assert metadata.samplerate == 8000
+    assert source_path.is_file()
+
+
+def test_trimming_voice_reference_rejects_invalid_ranges_without_creating_audio(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    voice_dir = tmp_path / "voices"
+    voice_dir.mkdir()
+    monkeypatch.setattr(server, "VOICE_DIR", voice_dir)
+    source_path = voice_dir / "dakkon-source.wav"
+    import numpy
+    import soundfile
+
+    soundfile.write(source_path, numpy.zeros(16000, dtype=numpy.float32), 8000, format="WAV")
+    server.update_state(lambda state: {
+        **state,
+        "voice_profiles": {"dakkon": {"kind": "upload", "filename": source_path.name, "transcript": "Source."}},
+    })
+
+    response = api_client().post(
+        "/api/voices/dakkon/trim",
+        json={"start_seconds": 1.5, "end_seconds": 2.5, "transcript": "Out of range."},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 400
+    assert list(voice_dir.glob("*.wav")) == [source_path]
+
+
+def test_trimming_voice_reference_rejects_huge_times_and_invalid_controls_without_orphans(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    voice_dir = tmp_path / "voices"
+    voice_dir.mkdir()
+    monkeypatch.setattr(server, "VOICE_DIR", voice_dir)
+    source_path = voice_dir / "dakkon-source.wav"
+    import numpy
+    import soundfile
+
+    soundfile.write(source_path, numpy.zeros(16000, dtype=numpy.float32), 8000, format="WAV")
+    server.update_state(lambda state: {
+        **state,
+        "voice_profiles": {"dakkon": {"kind": "upload", "filename": source_path.name, "transcript": "Source."}},
+    })
+    client = api_client()
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    huge_range = client.post(
+        "/api/voices/dakkon/trim",
+        json={"start_seconds": 10**400, "end_seconds": 10**400 + 1},
+        headers=headers,
+    )
+    invalid_controls = client.post(
+        "/api/voices/dakkon/trim",
+        json={"start_seconds": 0, "end_seconds": 1, "cfg_value": 99},
+        headers=headers,
+    )
+    huge_cfg = client.post(
+        "/api/voices/dakkon/trim",
+        json={"start_seconds": 0, "end_seconds": 1, "cfg_value": 10**400},
+        headers=headers,
+    )
+    invalid_mode = client.post(
+        "/api/voices/dakkon/trim",
+        json={"start_seconds": 0, "end_seconds": 1, "mode": []},
+        headers=headers,
+    )
+
+    assert huge_range.status_code == 400
+    assert invalid_controls.status_code == 400
+    assert huge_cfg.status_code == 400
+    assert invalid_mode.status_code == 400
+    assert list(voice_dir.glob("*.wav")) == [source_path]
+
+
+def test_trimming_voice_reference_does_not_replace_a_concurrently_changed_profile(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    voice_dir = tmp_path / "voices"
+    voice_dir.mkdir()
+    monkeypatch.setattr(server, "VOICE_DIR", voice_dir)
+    source_path = voice_dir / "dakkon-source.wav"
+    replacement_path = voice_dir / "dakkon-replacement.wav"
+    import numpy
+    import soundfile
+
+    soundfile.write(source_path, numpy.zeros(16000, dtype=numpy.float32), 8000, format="WAV")
+    soundfile.write(replacement_path, numpy.ones(16000, dtype=numpy.float32), 8000, format="WAV")
+    original_write = server.sf.write
+
+    def write_then_change_profile(*args, **kwargs):
+        result = original_write(*args, **kwargs)
+        server.update_state(lambda state: {
+            **state,
+            "voice_profiles": {"dakkon": {"kind": "upload", "filename": replacement_path.name, "transcript": "New source."}},
+        })
+        return result
+
+    monkeypatch.setattr(server.sf, "write", write_then_change_profile)
+    server.update_state(lambda state: {
+        **state,
+        "voice_profiles": {"dakkon": {"kind": "upload", "filename": source_path.name, "transcript": "Old source."}},
+    })
+
+    response = api_client().post(
+        "/api/voices/dakkon/trim",
+        json={"start_seconds": 0, "end_seconds": 1, "transcript": "Old source crop."},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 409
+    assert server.state_snapshot()["voice_profiles"]["dakkon"]["filename"] == replacement_path.name
+    assert {path.name for path in voice_dir.glob("*.wav")} == {source_path.name, replacement_path.name}
+
+
+def test_voice_reference_rejects_path_traversal(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    voice_dir = tmp_path / "voices"
+    voice_dir.mkdir()
+    outside_audio = tmp_path / "outside.wav"
+    outside_audio.write_bytes(b"not a reference")
+    monkeypatch.setattr(server, "VOICE_DIR", voice_dir)
+    client = api_client()
+    profile_before = client.get("/api/voices/dakkon").json()
+
+    response = client.put(
+        "/api/voices/dakkon/reference",
+        json={"filename": "../outside.wav", "transcript": "próba"},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 400
+    assert client.get("/api/voices/dakkon").json() == profile_before
+    assert outside_audio.read_bytes() == b"not a reference"

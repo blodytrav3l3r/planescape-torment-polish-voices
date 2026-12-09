@@ -1,5 +1,8 @@
 const ui = {
   characters: [],
+  narratorProfile: null,
+  activeTab: "dialogues",
+  profileSpeakerId: "narrator",
   summary: null,
   items: [],
   speakerId: "",
@@ -14,6 +17,15 @@ const ui = {
   jobTimer: 0,
   searchTimer: 0,
   sampleSpeakerId: "",
+  referenceOptionsSpeakerId: "",
+  trimSpeakerId: "",
+  trimSourceLineId: "",
+  trimSourceItems: [],
+  trimSourceOffset: 0,
+  trimSourceTotal: 0,
+  trimSourceTimer: 0,
+  trimSourceRequestId: 0,
+  trimStopHandler: null,
   packageJobId: "",
   packageTimer: 0,
   missingOnly: false,
@@ -24,6 +36,14 @@ const ui = {
 const byId = (id) => document.getElementById(id);
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
 const formatNumber = (value) => new Intl.NumberFormat("pl-PL").format(value || 0);
+const formatDuration = (seconds) => {
+  if (!Number.isFinite(seconds)) return "Obliczam…";
+  const total = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const remainder = total % 60;
+  return hours ? `${hours} godz. ${minutes} min` : minutes ? `${minutes} min ${remainder} s` : `${remainder} s`;
+};
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -43,6 +63,12 @@ function showToast(message, isError) {
 
 function activeCharacter() {
   return ui.characters.find((character) => character.speaker_id === ui.speakerId) || null;
+}
+
+function activeVoiceProfile() {
+  if (ui.profileSpeakerId === "narrator") return ui.narratorProfile;
+  const character = ui.characters.find((item) => item.speaker_id === ui.profileSpeakerId);
+  return character ? { ...character, audio_url: character.voice_reference_url } : null;
 }
 
 function groupLabel(groupId) {
@@ -94,6 +120,15 @@ function updateLongResrefFilterButton() {
   button.setAttribute("aria-pressed", String(ui.longResrefOnly));
 }
 
+function updateClearFiltersButton() {
+  const active = Boolean(
+    ui.speakerId || ui.groupId || ui.search.trim() || ui.characterSearch.trim() ||
+    byId("dialogueSearch").value.trim() || byId("characterSearch").value.trim() ||
+    ui.missingOnly || ui.longResrefOnly || ui.audioStatus
+  );
+  byId("clearFiltersButton").hidden = !active;
+}
+
 async function refreshPackageReadiness() {
   const data = await api("/api/package/readiness");
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
@@ -105,6 +140,12 @@ async function refreshPackageReadiness() {
 
 async function refreshCharacters() {
   ui.characters = await api("/api/characters");
+  try {
+    ui.narratorProfile = await api("/api/voices/narrator");
+  } catch (error) {
+    ui.narratorProfile = null;
+    showToast("Obsada jest dostępna, ale serwer nie obsługuje jeszcze profilu narratora. Uruchom ponownie pracownię.", true);
+  }
   renderCharacters();
   renderVoiceProfile();
 }
@@ -118,17 +159,51 @@ function renderCharacters() {
   });
   byId("rosterCount").textContent = formatNumber(visible.length);
   byId("characterList").innerHTML = visible.length ? visible.map((character) => {
-    const active = character.speaker_id === ui.speakerId ? " active" : "";
+    const active = character.speaker_id === (ui.activeTab === "voices" ? ui.profileSpeakerId : ui.speakerId) ? " active" : "";
     const ready = character.generated ? " · " + formatNumber(character.generated) + " audio" : "";
-    return '<button class="character-row' + active + '" data-speaker="' + escapeHtml(character.speaker_id) + '"><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + ready + '</small></span><span class="character-count">' + formatNumber(character.total) + '</span></button>';
+    const selectable = character.package_selectable || 0;
+    const selected = character.package_selected || 0;
+    const selectedAll = selectable > 0 && selected >= selectable;
+    const deselectOnly = selectable === 0 && (character.character_selected || 0) > 0;
+    const hasPartialSelection = !selectedAll && !deselectOnly && selected > 0;
+    const selectionLabel = selectedAll || deselectOnly
+      ? "Odznacz całą postać (" + formatNumber(character.character_selected || selected) + ")"
+      : "Zaznacz całą postać (" + formatNumber(selectable) + ")";
+    const selectionIcon = selectedAll ? "✓" : hasPartialSelection ? "−" : "";
+    const selectionDisabled = selectable === 0 && !deselectOnly;
+    const audit = character.voice_reference_audit || {};
+    const clean = audit.status === "clean_dialogue";
+    const missing = audit.status === "missing";
+    const indicatorClass = missing ? "missing" : clean ? "" : "needs-review";
+    const indicatorText = clean ? "czysty dialog" : missing ? "brak audio" : "sprawdź próbkę";
+    const indicator = '<small class="reference-indicator ' + indicatorClass + '" title="' + escapeHtml(audit.message || "Brak oceny referencji") + '">' + indicatorText + '</small>';
+    return '<div class="character-row' + active + '"><button class="character-row-main" data-speaker="' + escapeHtml(character.speaker_id) + '"><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + ready + '</small>' + indicator + '</span><span class="character-count">' + formatNumber(character.total) + '</span></button><button class="character-select-toggle' + (selectedAll || deselectOnly ? " selected" : "") + '" data-select-speaker="' + escapeHtml(character.speaker_id) + '" aria-label="' + escapeHtml(selectionLabel) + '" title="' + escapeHtml(selectionLabel) + '" aria-pressed="' + String(selectedAll || deselectOnly) + '"' + (selectionDisabled ? " disabled" : "") + '>' + selectionIcon + '</button></div>';
   }).join("") : '<div class="loading-state">Nie znaleziono postaci.</div>';
+  updateClearFiltersButton();
   byId("characterList").querySelectorAll("[data-speaker]").forEach((button) => {
     button.addEventListener("click", () => {
-      ui.speakerId = button.dataset.speaker;
-      ui.page = 1;
+      if (ui.activeTab === "voices") {
+        ui.profileSpeakerId = button.dataset.speaker;
+      } else {
+        ui.speakerId = button.dataset.speaker;
+        ui.page = 1;
+      }
       renderCharacters();
       renderVoiceProfile();
-      refreshDialogues().catch((error) => showToast(error.message, true));
+      if (ui.activeTab === "dialogues") refreshDialogues().catch((error) => showToast(error.message, true));
+    });
+  });
+  byId("characterList").querySelectorAll("[data-select-speaker]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const character = ui.characters.find((item) => item.speaker_id === button.dataset.selectSpeaker);
+      if (!character) return;
+      const selectable = character.package_selectable || 0;
+      const selectedAll = selectable > 0 && (character.package_selected || 0) >= selectable;
+      const deselectOnly = selectable === 0 && (character.character_selected || 0) > 0;
+      updateSelection([], !(selectedAll || deselectOnly), character.speaker_id)
+        .then(() => refreshCharacters())
+        .then(() => showToast(selectedAll || deselectOnly ? "Odznaczono kwestie postaci." : "Zaznaczono całą postać do paczki."))
+        .catch((error) => showToast(error.message, true));
     });
   });
   byId("activeGroupLabel").textContent = ui.audioStatus === "review" ? "DO ODSŁUCHU" : ui.audioStatus === "approved" ? "ZATWIERDZONE" : groupLabel(ui.groupId);
@@ -155,30 +230,337 @@ function renderCharacterSelectionButton() {
 }
 
 function renderVoiceProfile() {
-  const character = activeCharacter();
+  const character = activeVoiceProfile();
   const panel = byId("voiceProfile");
+  byId("voiceProfileEmpty").hidden = Boolean(character);
   panel.hidden = !character;
   if (!character) return;
-  byId("voiceAvatar").textContent = character.speaker_name.slice(0, 1).toLocaleUpperCase("pl-PL");
-  byId("voiceName").textContent = character.speaker_name;
+  const isNarrator = character.speaker_id === "narrator";
   const profile = character.voice_reference || {};
-  byId("voiceSourceLabel").textContent = profile.kind === "upload" ? "Własna próbka referencyjna" : "Próbka z angielskiego moda";
+  const audit = character.reference_audit || character.voice_reference_audit || { status: "missing", message: "Brak oceny próbki." };
+  byId("voiceAvatar").textContent = isNarrator ? "N" : character.speaker_name.slice(0, 1).toLocaleUpperCase("pl-PL");
+  byId("voiceName").textContent = isNarrator ? "Narrator" : character.speaker_name;
+  byId("selectNarratorButton").classList.toggle("active", isNarrator);
+  byId("voiceSourceLabel").textContent = profile.kind === "upload" ? "Własna próbka referencyjna" : profile.kind === "missing" ? "Brak próbki referencyjnej" : "Próbka z angielskiego moda";
+  renderVoiceReferenceAudit(audit, isNarrator);
+  const optionsPanel = byId("voiceReferenceOptions");
+  if (ui.referenceOptionsSpeakerId !== character.speaker_id) {
+    optionsPanel.hidden = true;
+    optionsPanel.replaceChildren();
+  }
   byId("voiceTranscript").value = profile.transcript || "";
-  const controls = profile.controls || { mode: "controlled", accent: "polish", pitch: "natural", timbre: "", style: "" };
+  const controls = profile.controls || { mode: "controlled", accent: "polish", pitch: "natural", timbre: "", style: "", inference_steps: 30, cfg_value: 2, normalize: false, retry_badcase: true, retry_badcase_max_times: 3, retry_badcase_ratio_threshold: 6 };
   byId("voiceMode").value = controls.mode || "controlled";
   byId("voiceAccent").value = controls.accent || "polish";
   byId("voicePitch").value = controls.pitch || "natural";
   byId("voiceTimbre").value = controls.timbre || "";
   byId("voiceStyle").value = controls.style || "";
+  byId("voiceSteps").value = controls.inference_steps ?? 30;
+  byId("voiceCfg").value = controls.cfg_value ?? 2;
+  byId("voiceNormalize").checked = controls.normalize ?? false;
+  byId("voiceRetry").checked = controls.retry_badcase ?? true;
+  byId("voiceRetryCount").value = controls.retry_badcase_max_times ?? 3;
+  byId("voiceRetryRatio").value = controls.retry_badcase_ratio_threshold ?? 6;
+  byId("voiceMode").querySelector('[value="faithful"]').disabled = !character.audio_url;
+  byId("previewVoiceSample").disabled = !character.audio_url;
+  byId("generateVoiceSample").disabled = !character.audio_url;
+  byId("voiceReferenceHint").textContent = character.audio_url
+    ? "Odsłuchaj referencję. Wgranie nowego pliku zastąpi źródło głosu tej postaci."
+    : "VoxCPM2 wymaga audio referencyjnego. Wgraj czysty klip jednej osoby, najlepiej 5–30 sekund.";
+  updateVoiceRangeLabels();
   updateVoiceModeForm(controls.mode || "controlled");
   if (ui.sampleSpeakerId !== character.speaker_id) {
     ui.sampleSpeakerId = character.speaker_id;
-    byId("voiceSampleText").value = character.suggested_sample_text || "";
+    byId("voiceSampleText").value = character.suggested_sample_text || (isNarrator ? "Witaj, wędrowcze. Sigil skrywa więcej tajemnic, niż zdołasz odkryć." : "");
   }
   const audio = byId("voiceAudio");
-  audio.src = character.voice_reference_url || "";
-  audio.hidden = !character.voice_reference_url;
+  if (ui.trimStopHandler) {
+    audio.removeEventListener("timeupdate", ui.trimStopHandler);
+    ui.trimStopHandler = null;
+    audio.pause();
+  }
+  audio.preload = character.audio_url ? "metadata" : "none";
+  audio.src = character.audio_url || "";
+  audio.hidden = !character.audio_url;
+  if (character.audio_url) audio.load();
+  byId("voiceTrimPanel").hidden = !character.audio_url;
+  if (ui.trimSpeakerId !== character.speaker_id) {
+    ui.trimSpeakerId = character.speaker_id;
+    ui.trimSourceLineId = "";
+    byId("voiceTrimStart").value = "0";
+    byId("voiceTrimEnd").value = "";
+    byId("voiceTrimTranscript").value = "";
+    byId("voiceTrimStatus").textContent = "Zalecane dla VoxCPM2: 5–30 sekund pojedynczego głosu.";
+    byId("voiceTrimSearch").value = "";
+    byId("voiceTrimSource").value = "";
+    loadVoiceTrimSources(character.speaker_id, false);
+  }
+  const trimAudio = byId("voiceTrimAudio");
+  if (!ui.trimSourceLineId && character.audio_url && trimAudio.dataset.sourceUrl !== character.audio_url) {
+    trimAudio.dataset.sourceUrl = character.audio_url;
+    trimAudio.src = character.audio_url;
+    trimAudio.load();
+  }
+  updateVoiceTrimDuration(audit.duration_seconds);
   renderVoiceSamples(character.voice_samples || []);
+}
+
+function updateVoiceTrimDuration(durationOverride) {
+  const audio = byId("voiceTrimAudio");
+  const duration = Number.isFinite(durationOverride) ? durationOverride : audio.duration;
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  byId("voiceTrimDuration").textContent = "Czas nagrania: " + duration.toFixed(1) + " s";
+  for (const id of ["voiceTrimStartRange", "voiceTrimEndRange"]) byId(id).max = String(duration);
+  const endField = byId("voiceTrimEnd");
+  endField.max = String(duration);
+  if (!endField.value || Number.parseFloat(endField.value) > duration) {
+    endField.value = String(Math.min(duration, 30).toFixed(1));
+  }
+  const startField = byId("voiceTrimStart");
+  startField.max = String(Math.max(0, duration - 1));
+  if (Number.parseFloat(startField.value) >= duration) startField.value = "0";
+  syncTrimRanges("fields");
+}
+
+function syncTrimRanges(source) {
+  const start = byId("voiceTrimStart");
+  const end = byId("voiceTrimEnd");
+  const startRange = byId("voiceTrimStartRange");
+  const endRange = byId("voiceTrimEndRange");
+  if (source !== "start-range") startRange.value = start.value || "0";
+  if (source !== "end-range") endRange.value = end.value || endRange.max;
+  const duration = Number.parseFloat(endRange.max);
+  const minEnd = Math.min(duration, Number.parseFloat(startRange.value) + 1);
+  const maxStart = Math.max(0, Number.parseFloat(endRange.value) - 1);
+  start.max = String(maxStart);
+  end.min = String(minEnd);
+  if (source === "fields" && Number.parseFloat(startRange.value) > maxStart) {
+    startRange.value = String(maxStart);
+  }
+  if (source === "fields" && Number.parseFloat(endRange.value) < minEnd) {
+    endRange.value = String(minEnd);
+  }
+  if (source === "start-range" && Number.parseFloat(startRange.value) > maxStart) startRange.value = String(maxStart);
+  if (source === "end-range" && Number.parseFloat(endRange.value) < minEnd) endRange.value = String(minEnd);
+  start.value = startRange.value;
+  end.value = endRange.value;
+  byId("voiceTrimStartValue").textContent = Number.parseFloat(start.value).toFixed(1).replace(".", ",") + " s";
+  byId("voiceTrimEndValue").textContent = Number.parseFloat(end.value).toFixed(1).replace(".", ",") + " s";
+}
+
+async function loadVoiceTrimSources(speakerId, append) {
+  if (speakerId === "narrator") return;
+  const offset = append ? ui.trimSourceOffset : 0;
+  const query = byId("voiceTrimSearch").value.trim();
+  const requestId = ++ui.trimSourceRequestId;
+  try {
+    const result = await api("/api/voices/" + encodeURIComponent(speakerId) + "/reference-options?include_all=true&query=" + encodeURIComponent(query) + "&offset=" + offset + "&limit=60");
+    if (activeVoiceProfile()?.speaker_id !== speakerId || requestId !== ui.trimSourceRequestId || byId("voiceTrimSearch").value.trim() !== query) return;
+    ui.trimSourceItems = append ? [...ui.trimSourceItems, ...result.options] : result.options;
+    ui.trimSourceOffset = offset + result.options.length;
+    ui.trimSourceTotal = result.total;
+    const select = byId("voiceTrimSource");
+    const selected = ui.trimSourceLineId;
+    select.innerHTML = '<option value="">Aktywna próbka referencyjna</option>' + ui.trimSourceItems.map((item) => {
+      const duration = Number.isFinite(item.duration_seconds) ? " · " + item.duration_seconds.toFixed(1) + " s" : "";
+      return '<option value="' + escapeHtml(item.line_id) + '">STRREF ' + escapeHtml(String(item.strref)) + ' · ' + escapeHtml(item.resref || "bez ResRef") + duration + ' · ' + escapeHtml(item.quality.replaceAll("_", " ")) + '</option>';
+    }).join("");
+    if (selected && ui.trimSourceItems.some((item) => item.line_id === selected)) select.value = selected;
+    else if (selected) selectVoiceTrimSource("");
+    byId("voiceTrimMore").hidden = ui.trimSourceOffset >= ui.trimSourceTotal;
+    byId("voiceTrimMore").textContent = "Wczytaj więcej · " + formatNumber(Math.max(0, ui.trimSourceTotal - ui.trimSourceOffset)) + " pozostało";
+    byId("voiceTrimSourceQuality").textContent = formatNumber(ui.trimSourceTotal) + " nagrań źródłowych. Wyniki oznaczone jako mieszane mogą zawierać narrację.";
+  } catch (error) {
+    if (requestId !== ui.trimSourceRequestId || byId("voiceTrimSearch").value.trim() !== query || activeVoiceProfile()?.speaker_id !== speakerId) return;
+    byId("voiceTrimSourceQuality").textContent = error.message;
+  }
+}
+
+function selectVoiceTrimSource(lineId) {
+  const audio = byId("voiceTrimAudio");
+  const option = ui.trimSourceItems.find((item) => item.line_id === lineId);
+  const nextLineId = option?.line_id || "";
+  const transcript = byId("voiceTrimTranscript");
+  if (ui.trimSourceLineId !== nextLineId) transcript.value = "";
+  ui.trimSourceLineId = option?.line_id || "";
+  if (!option) {
+    const character = activeVoiceProfile();
+    audio.dataset.sourceUrl = character?.audio_url || "";
+    audio.src = character?.audio_url || "";
+    byId("voiceTrimSourceQuality").textContent = "Aktywna próbka referencyjna.";
+    updateVoiceTrimDuration();
+    return;
+  }
+  audio.dataset.sourceUrl = option.audio_url;
+  audio.src = option.audio_url;
+  audio.load();
+  if (option.quality === "clean_dialogue" && !transcript.value) {
+    transcript.value = option.english_text;
+  }
+  const statusText = ({clean_dialogue:"Czysta wypowiedź według tekstu EN.", short_dialogue:"Krótka kwestia; odsłuchaj przed wycięciem.", mixed_dialogue:"Ta kwestia może zawierać narrację. Wybierz suwakiem tylko mowę postaci.", no_character_speech:"Tekst nie potwierdza mowy tej postaci. Sprawdź nagranie."})[option.quality] || option.quality_message;
+  byId("voiceTrimSourceQuality").textContent = statusText;
+  byId("voiceTrimStart").value = "0";
+  byId("voiceTrimEnd").value = String(Math.min(option.duration_seconds || 10, 30).toFixed(1));
+  updateVoiceTrimDuration(option.duration_seconds);
+}
+
+async function previewVoiceTrim() {
+  const audio = byId("voiceTrimAudio");
+  const start = Number.parseFloat(byId("voiceTrimStart").value);
+  const end = Number.parseFloat(byId("voiceTrimEnd").value);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+    byId("voiceTrimStatus").textContent = "Podaj początek i koniec fragmentu.";
+    return;
+  }
+  if (!await waitForVoiceAudioMetadata(audio)) {
+    byId("voiceTrimStatus").textContent = "Nie udało się odczytać długości wybranego audio.";
+    return;
+  }
+  if (end > audio.duration) {
+    byId("voiceTrimStatus").textContent = "Podaj zakres mieszczący się w długości nagrania.";
+    return;
+  }
+  if (ui.trimStopHandler) audio.removeEventListener("timeupdate", ui.trimStopHandler);
+  audio.pause();
+  audio.currentTime = start;
+  ui.trimStopHandler = () => {
+    if (audio.currentTime >= end) {
+      audio.pause();
+      audio.removeEventListener("timeupdate", ui.trimStopHandler);
+      ui.trimStopHandler = null;
+    }
+  };
+  audio.addEventListener("timeupdate", ui.trimStopHandler);
+  byId("voiceTrimStatus").textContent = "Odsłuch fragmentu " + start.toFixed(1) + "–" + end.toFixed(1) + " s.";
+  try { await audio.play(); }
+  catch { byId("voiceTrimStatus").textContent = "Nie udało się odtworzyć zaznaczonego fragmentu."; }
+}
+
+function waitForVoiceAudioMetadata(audio) {
+  if (Number.isFinite(audio.duration) && audio.duration > 0) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let timeoutId;
+    const finish = (loaded) => {
+      window.clearTimeout(timeoutId);
+      audio.removeEventListener("loadedmetadata", onLoaded);
+      audio.removeEventListener("error", onError);
+      resolve(loaded);
+    };
+    const onLoaded = () => finish(Number.isFinite(audio.duration) && audio.duration > 0);
+    const onError = () => finish(false);
+    audio.addEventListener("loadedmetadata", onLoaded, { once: true });
+    audio.addEventListener("error", onError, { once: true });
+    timeoutId = window.setTimeout(() => finish(false), 10000);
+    audio.preload = "metadata";
+    audio.load();
+  });
+}
+
+async function saveVoiceTrim() {
+  const character = activeVoiceProfile();
+  if (!character) return;
+  const start = Number.parseFloat(byId("voiceTrimStart").value);
+  const end = Number.parseFloat(byId("voiceTrimEnd").value);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 1 || end - start > 30) {
+    byId("voiceTrimStatus").textContent = "Wycinek musi mieć od 1 do 30 sekund.";
+    return;
+  }
+  const button = byId("saveVoiceTrim");
+  button.disabled = true;
+  button.textContent = "Zapisuję wycinek…";
+  try {
+    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/trim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ start_seconds: start, end_seconds: end, source_line_id: ui.trimSourceLineId || undefined, transcript: byId("voiceTrimTranscript").value, ...voiceControlsPayload() }),
+    });
+    ui.referenceOptionsSpeakerId = "";
+    ui.trimSourceLineId = "";
+    ui.trimSpeakerId = "";
+    await refreshCharacters();
+    showToast("Zapisano wycięty fragment jako nową referencję głosu.");
+  } catch (error) {
+    byId("voiceTrimStatus").textContent = error.message;
+    showToast(error.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Zapisz wycinek jako próbkę";
+  }
+}
+
+function renderVoiceReferenceAudit(audit, isNarrator) {
+  const panel = byId("voiceReferenceAudit");
+  panel.className = "voice-reference-audit is-" + (audit.status || "missing");
+  const titles = {
+    clean_dialogue: "Czysty dialog postaci · kandydat dobrej jakości",
+    short_dialogue: "Krótki dialog postaci · sprawdź odsłuch",
+    mixed_dialogue: "Dialog zmieszany z narracją · wymaga kontroli",
+    no_character_speech: "Nie wykryto wypowiedzi postaci · próbka niepewna",
+    uploaded_unchecked: "Własna próbka · wymaga odsłuchu",
+    missing: "Brak dostępnej próbki audio",
+    narrator_unassigned: "Narrator nie ma przypisanej referencji",
+  };
+  byId("voiceReferenceAuditTitle").textContent = titles[audit.status] || "Ocena próbki niedostępna";
+  byId("voiceReferenceAuditMessage").textContent = audit.message || "Sprawdź nagranie przed użyciem do klonowania głosu.";
+  byId("voiceReferenceAuditSource").textContent = audit.strref ? "STRREF " + audit.strref + (audit.resref ? " · " + audit.resref : "") + (Number.isFinite(audit.duration_seconds) ? " · " + audit.duration_seconds.toFixed(1) + " s" : "") : "Automatyczna ocena tekstu nie zastępuje odsłuchu nagrania.";
+  byId("showReferenceOptions").hidden = isNarrator;
+}
+
+async function showVoiceReferenceOptions() {
+  const character = activeVoiceProfile();
+  if (!character || character.speaker_id === "narrator") return;
+  const panel = byId("voiceReferenceOptions");
+  panel.hidden = false;
+  panel.innerHTML = '<div class="loading-card">Wczytuję nagrania z moda, także mieszane z narracją…</div>';
+  try {
+    const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/reference-options?include_all=true&limit=60");
+    if (activeVoiceProfile()?.speaker_id !== character.speaker_id) return;
+    ui.referenceOptionsSpeakerId = character.speaker_id;
+    if (!result.options.length) {
+      panel.innerHTML = '<div class="loading-card">Nie znaleziono nagrań tej postaci. Wgraj krótkie nagranie referencyjne albo wyszukaj kwestię w panelu wycinania.</div>';
+      return;
+    }
+    panel.innerHTML = '<p class="voice-reference-catalog-note">Lista zawiera też nagrania mieszane i niepewne. Odsłuchaj je, wybierz „Użyj do wycięcia”, a potem zaznacz samą wypowiedź postaci.</p>' + result.options.map((option) => '<article class="voice-reference-option"><div><small>STRREF ' + escapeHtml(String(option.strref)) + ' · ' + escapeHtml(option.resref || "bez ResRef") + (Number.isFinite(option.duration_seconds) ? " · " + option.duration_seconds.toFixed(1) + " s" : "") + " · " + escapeHtml((option.quality || "nieznana jakość").replaceAll("_", " ")) + '</small><p>' + escapeHtml(option.english_text) + '</p>' + audioControl(option.audio_url, "Odsłuch próbki EN " + option.strref) + '</div><div class="voice-reference-actions"><button type="button" class="button button-primary" data-trim-reference="' + escapeHtml(option.line_id) + '">Użyj do wycięcia</button><button type="button" class="button button-quiet" data-use-reference="' + escapeHtml(option.line_id) + '">Ustaw jako referencję</button></div></article>').join("");
+    panel.querySelectorAll("[data-use-reference]").forEach((button) => button.addEventListener("click", () => setVoiceReferenceCandidate(character.speaker_id, button.dataset.useReference)));
+    panel.querySelectorAll("[data-trim-reference]").forEach((button) => button.addEventListener("click", () => chooseVoiceReferenceForTrim(character.speaker_id, result.options.find((option) => option.line_id === button.dataset.trimReference))));
+  } catch (error) {
+    if (activeVoiceProfile()?.speaker_id !== character.speaker_id) return;
+    panel.innerHTML = '<div class="loading-card">' + escapeHtml(error.message) + '</div>';
+  }
+}
+
+function chooseVoiceReferenceForTrim(speakerId, option) {
+  if (!option || activeVoiceProfile()?.speaker_id !== speakerId) return;
+  ui.trimSourceRequestId += 1;
+  ui.trimSourceItems = [option, ...ui.trimSourceItems.filter((item) => item.line_id !== option.line_id)];
+  const select = byId("voiceTrimSource");
+  let sourceOption = [...select.options].find((item) => item.value === option.line_id);
+  if (!sourceOption) {
+    sourceOption = document.createElement("option");
+    sourceOption.value = option.line_id;
+    sourceOption.textContent = "STRREF " + option.strref + " · " + (option.resref || "bez ResRef") + " · " + (option.quality || "nieznana jakość").replaceAll("_", " ");
+    select.append(sourceOption);
+  }
+  select.value = option.line_id;
+  selectVoiceTrimSource(option.line_id);
+  byId("voiceTrimPanel").scrollIntoView({ behavior: "smooth", block: "center" });
+  byId("voiceTrimStatus").textContent = "Wybrano nagranie STRREF " + option.strref + ". Zaznacz suwakiem czysty fragment wypowiedzi.";
+}
+
+async function setVoiceReferenceCandidate(speakerId, lineId) {
+  try {
+    await api("/api/voices/" + encodeURIComponent(speakerId) + "/reference", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ line_id: lineId }) });
+    ui.referenceOptionsSpeakerId = "";
+    await refreshCharacters();
+    showToast("Ustawiono odsłuchaną próbkę jako referencję postaci.");
+  } catch (error) { showToast(error.message, true); }
+}
+
+function updateVoiceRangeLabels() {
+  byId("voiceStepsValue").textContent = byId("voiceSteps").value;
+  byId("voiceCfgValue").textContent = Number(byId("voiceCfg").value).toFixed(1);
+  byId("voiceRetryCountValue").textContent = byId("voiceRetryCount").value;
+  byId("voiceRetryRatioValue").textContent = Number(byId("voiceRetryRatio").value).toFixed(1);
 }
 
 function updateVoiceModeForm(mode) {
@@ -193,8 +575,10 @@ function updateVoiceModeForm(mode) {
 
 function renderVoiceSamples(samples) {
   const panel = byId("voiceSamples");
+  const activeProfile = activeVoiceProfile();
+  const activateLabel = activeProfile?.speaker_id === "narrator" ? "Ustaw jako głos narratora" : "Ustaw jako próbkę postaci";
   panel.hidden = !samples.length;
-  panel.innerHTML = samples.map((sample) => '<article class="voice-sample-card"><div><span class="label">PRÓBKA KANDYDUJĄCA · ' + escapeHtml(sample.created_at || "") + '</span><p>' + escapeHtml(sample.text) + '</p>' + audioControl(sample.audio_url, "Polska próbka głosu") + '</div><div class="voice-sample-actions"><button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '">Ustaw jako próbkę postaci</button><button class="button button-quiet button-danger" data-delete-sample="' + escapeHtml(sample.id) + '">Usuń próbkę</button></div></article>').join("");
+  panel.innerHTML = samples.map((sample) => '<article class="voice-sample-card"><div><span class="label">' + (sample.preview ? "SZYBKI PODGLĄD · 6 KROKÓW" : "PRÓBKA KANDYDUJĄCA") + ' · ' + escapeHtml(sample.created_at || "") + (Number.isFinite(sample.generation_seconds) ? ' · ' + escapeHtml(String(sample.generation_seconds)) + ' s' : "") + '</span><p>' + escapeHtml(sample.text) + '</p>' + audioControl(sample.audio_url, "Polska próbka głosu") + '</div><div class="voice-sample-actions"><button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '">' + activateLabel + '</button><button class="button button-quiet button-danger" data-delete-sample="' + escapeHtml(sample.id) + '">Usuń próbkę</button></div></article>').join("");
   panel.querySelectorAll("[data-activate-sample]").forEach((button) => button.addEventListener("click", () => activateVoiceSample(button.dataset.activateSample)));
   panel.querySelectorAll("[data-delete-sample]").forEach((button) => button.addEventListener("click", () => deleteVoiceSample(button.dataset.deleteSample)));
 }
@@ -206,36 +590,55 @@ function voiceControlsPayload() {
     pitch: byId("voicePitch").value,
     timbre: byId("voiceTimbre").value.trim(),
     style: byId("voiceStyle").value.trim(),
+    inference_steps: Number.parseInt(byId("voiceSteps").value, 10),
+    cfg_value: Number.parseFloat(byId("voiceCfg").value),
+    normalize: byId("voiceNormalize").checked,
+    retry_badcase: byId("voiceRetry").checked,
+    retry_badcase_max_times: Number.parseInt(byId("voiceRetryCount").value, 10),
+    retry_badcase_ratio_threshold: Number.parseFloat(byId("voiceRetryRatio").value),
   };
 }
 
+function fastPreviewText(text) {
+  if (text.length <= 240) return text;
+  const fragment = text.slice(0, 240);
+  const sentenceStops = Array.from(fragment.matchAll(/[.!?](?=\s|$)/g), (match) => match.index).filter((index) => index >= 120);
+  if (sentenceStops.length) return fragment.slice(0, sentenceStops[sentenceStops.length - 1] + 1).trim();
+  const wordBoundary = fragment.lastIndexOf(" ");
+  return fragment.slice(0, wordBoundary > 0 ? wordBoundary : 240).trim() + "…";
+}
+
 async function saveVoiceSettings() {
-  const character = activeCharacter();
+  const character = activeVoiceProfile();
   if (!character) return;
   try {
     const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(voiceControlsPayload()) });
-    ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: result.voice_reference } : item);
+    if (character.speaker_id === "narrator") ui.narratorProfile = result;
+    else ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: result.voice_reference, voice_reference_audit: result.reference_audit } : item);
     showToast("Zapisano ustawienia wymowy i głosu.");
   } catch (error) { showToast(error.message, true); }
 }
 
-async function generateVoiceSample() {
-  const character = activeCharacter();
-  const text = byId("voiceSampleText").value.trim();
+async function generateVoiceSample(preview = false) {
+  const character = activeVoiceProfile();
+  const enteredText = byId("voiceSampleText").value.trim();
+  const text = preview ? fastPreviewText(enteredText) : enteredText;
   if (!character || !text) { showToast("Wpisz polski tekst próbki.", true); return; }
-  const button = byId("generateVoiceSample");
-  button.disabled = true;
-  button.textContent = "Generuję próbkę na GPU…";
+  const button = byId(preview ? "previewVoiceSample" : "generateVoiceSample");
+  const originalLabel = button.textContent;
+  const buttons = [byId("previewVoiceSample"), byId("generateVoiceSample")];
+  buttons.forEach((item) => { item.disabled = true; });
+  button.textContent = preview ? "Tworzę szybki podgląd…" : "Generuję pełną próbkę…";
   try {
-    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, ...voiceControlsPayload() }) });
+    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, preview, ...voiceControlsPayload() }) });
     await refreshCharacters();
-    showToast("Próbka gotowa. Odsłuchaj ją i wybierz, jeśli chcesz podmienić referencję.");
+    showToast((preview ? "Szybki podgląd" : "Próbka jakościowa") + " gotowa. Odsłuchaj ją i w razie potrzeby ustaw jako próbkę postaci.");
   } catch (error) { showToast(error.message, true); }
-  finally { button.disabled = false; button.textContent = "Wygeneruj próbkę głosu"; }
+  finally { buttons.forEach((item) => { item.disabled = !character.audio_url; }); button.textContent = originalLabel; }
 }
 
 async function activateVoiceSample(sampleId) {
-  const character = activeCharacter();
+  const character = activeVoiceProfile();
   if (!character) return;
   try {
     await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples/" + encodeURIComponent(sampleId) + "/activate", { method: "POST" });
@@ -245,7 +648,7 @@ async function activateVoiceSample(sampleId) {
 }
 
 async function deleteVoiceSample(sampleId) {
-  const character = activeCharacter();
+  const character = activeVoiceProfile();
   if (!character || !window.confirm("Usunąć tę próbkę głosu i jej plik audio? Aktywna próbka postaci nie zostanie zmieniona.")) return;
   try {
     const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples/" + encodeURIComponent(sampleId), { method: "DELETE" });
@@ -297,12 +700,15 @@ function renderDialogues() {
     const translationClass = line.polish_text_missing ? " missing-translation" : "";
     const translationControls = '<div class="translation-editor"><textarea class="translation-input' + translationClass + '" data-translation-text="' + escapeHtml(line.id) + '" rows="2" maxlength="4000" aria-label="Tekst polski dla StrRef ' + line.strref + '"' + translationPlaceholder + '>' + escapeHtml(translationValue) + '</textarea><div><button class="button button-quiet" data-save-translation="' + escapeHtml(line.id) + '">Zapisz polski tekst</button><button class="text-button" data-exclude="' + escapeHtml(line.id) + '" data-excluded="' + (line.excluded ? "true" : "false") + '">' + (line.excluded ? "Przywróć do paczki" : "Wyklucz z paczki") + '</button></div></div>';
     const group = '<span class="group-tag">' + escapeHtml(line.group_name) + '</span>';
+    const voiceRoute = line.voice_segments?.length > 1 || line.voice_segments?.some((segment) => segment.role === "narrator")
+      ? '<span class="voice-route-tag" title="Głosy używane w kolejności podczas generowania">GŁOSY · ' + escapeHtml(line.voice_segments.map((segment) => segment.speaker_name).join(" → ")) + '</span>'
+      : "";
     const useVoice = '<button class="voice-use" data-voice-line="' + escapeHtml(line.id) + '" title="Ustaw oryginalne nagranie jako próbkę tej postaci">Ustaw jako próbkę postaci</button>';
     const approve = line.reviewable_audio || status === "approved" ? '<button class="approve-button' + (status === "approved" ? " is-approved" : "") + '" data-review="' + escapeHtml(line.id) + '" data-approved="' + (status === "approved") + '">' + (status === "approved" ? "Cofnij zatwierdzenie" : "Zatwierdź próbkę") + '</button>' : "";
     const original = line.original_audio_url ? audioControl(line.original_audio_url, "Oryginalne audio: " + line.speaker_name) : '<span class="audio-empty">brak oryginalnego audio</span>';
     const generated = line.generated_audio_url ? audioControl(line.generated_audio_url, "Polskie audio: " + line.speaker_name) : line.silent_audio ? '<span class="audio-empty">cisza · plik powstanie w paczce</span>' : '<span class="audio-empty">nie wygenerowano</span>';
     return '<article class="dialogue-card card-surface" data-line="' + escapeHtml(line.id) + '">' +
-      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + conflict + longResref + translationStatus + '<span class="status-tag ' + status + '">' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
+      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + voiceRoute + conflict + longResref + translationStatus + '<span class="status-tag ' + status + '">' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
       '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST ŹRÓDŁOWY · pl_PL/dialog.tlk</span></div><div class="line-text">' + escapeHtml(line.source_polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' + translationControls +
       '<div class="audio-row"><div class="audio-cell"><span class="label">ORYGINAŁ</span>' + original + '</div><div class="audio-cell"><span class="label">POLSKI PODGLĄD</span>' + generated + approve + '</div></div></article>';
   }).join("");
@@ -330,6 +736,7 @@ async function updateSelection(ids, selected, speakerId) {
     ui.characters = ui.characters.map((character) => character.speaker_id === speakerId ? { ...character, ...counts } : character);
   }
   renderSelectionCount();
+  renderCharacters();
   renderCharacterSelectionButton();
   refreshDialogues().catch((error) => showToast(error.message, true));
 }
@@ -381,7 +788,7 @@ async function setVoiceFromLine(lineId) {
 }
 
 async function saveVoiceTranscript() {
-  const character = activeCharacter();
+  const character = activeVoiceProfile();
   if (!character || !character.voice_reference) return;
   const profile = character.voice_reference;
   const payload = profile.kind === "upload" ? { filename: profile.filename, transcript: byId("voiceTranscript").value } : { line_id: profile.line_id, transcript: byId("voiceTranscript").value };
@@ -392,7 +799,7 @@ async function saveVoiceTranscript() {
 }
 
 async function uploadVoice(file) {
-  const character = activeCharacter();
+  const character = activeVoiceProfile();
   if (!character || !file) return;
   const body = new FormData();
   body.append("file", file);
@@ -434,7 +841,14 @@ async function pollJob() {
     byId("jobFill").style.width = percent + "%";
     byId("jobPercent").textContent = percent + "%";
     byId("jobLabel").textContent = job.current ? "Generuję polski głos…" : (job.state === "queued" ? "Zadanie oczekuje w kolejce…" : "Przetwarzanie zakończone");
-    byId("jobFoot").textContent = formatNumber(job.completed) + " / " + formatNumber(job.total) + " · błędy: " + formatNumber(job.failed) + (job.current ? " · aktualna kwestia „" + (ui.items.find((line) => line.id === job.current)?.speaker_name || "") + "”" : "");
+    byId("jobItemsMetric").textContent = formatNumber(job.completed) + " / " + formatNumber(job.total);
+    byId("jobRemainingMetric").textContent = formatNumber(job.remaining_items ?? Math.max(0, job.total - job.completed));
+    byId("jobTokensMetric").textContent = job.total_text_tokens === null || job.total_text_tokens === undefined
+      ? "Obliczam…"
+      : formatNumber(job.completed_text_tokens) + " / " + formatNumber(job.total_text_tokens);
+    byId("jobElapsedMetric").textContent = formatDuration(job.elapsed_seconds);
+    byId("jobEtaMetric").textContent = job.eta_seconds === null ? "Obliczam…" : formatDuration(job.eta_seconds);
+    byId("jobFoot").textContent = "Błędy: " + formatNumber(job.failed) + (job.current ? " · aktualna kwestia „" + (ui.items.find((line) => line.id === job.current)?.speaker_name || "") + "”" : "") + " · Licznik dotyczy tokenów tekstu wejściowego VoxCPM2, nie tokenów audio.";
     if (["completed", "completed_with_errors", "failed"].includes(job.state)) {
       window.clearTimeout(ui.jobTimer);
       ui.jobId = "";
@@ -502,6 +916,7 @@ function setGroup(groupId) {
     button.classList.toggle("active", selected);
     button.setAttribute("aria-pressed", String(selected));
   });
+  updateClearFiltersButton();
   renderCharacters();
   renderVoiceProfile();
   refreshDialogues().catch((error) => showToast(error.message, true));
@@ -513,19 +928,22 @@ byId("groupFilters").addEventListener("click", (event) => {
 });
 byId("characterSearch").addEventListener("input", (event) => { ui.characterSearch = event.target.value; renderCharacters(); });
 byId("dialogueSearch").addEventListener("input", (event) => {
+  updateClearFiltersButton();
   window.clearTimeout(ui.searchTimer);
-  ui.searchTimer = window.setTimeout(() => { ui.search = event.target.value; ui.page = 1; refreshDialogues().catch((error) => showToast(error.message, true)); }, 250);
+  ui.searchTimer = window.setTimeout(() => { ui.search = event.target.value; ui.page = 1; updateClearFiltersButton(); refreshDialogues().catch((error) => showToast(error.message, true)); }, 250);
 });
 byId("missingFilterButton").addEventListener("click", () => {
   ui.missingOnly = !ui.missingOnly;
   ui.page = 1;
   updateMissingFilterButton();
+  updateClearFiltersButton();
   refreshDialogues().catch((error) => showToast(error.message, true));
 });
 byId("longResrefFilterButton").addEventListener("click", () => {
   ui.longResrefOnly = !ui.longResrefOnly;
   ui.page = 1;
   updateLongResrefFilterButton();
+  updateClearFiltersButton();
   refreshDialogues().catch((error) => showToast(error.message, true));
 });
 document.querySelectorAll("[data-audio-filter]").forEach((button) => {
@@ -533,9 +951,36 @@ document.querySelectorAll("[data-audio-filter]").forEach((button) => {
     ui.audioStatus = ui.audioStatus === button.dataset.audioFilter ? "" : button.dataset.audioFilter;
     ui.page = 1;
     updateAudioFilterCards();
+    updateClearFiltersButton();
     renderCharacters();
     refreshDialogues().catch((error) => showToast(error.message, true));
   });
+});
+byId("clearFiltersButton").addEventListener("click", () => {
+  window.clearTimeout(ui.searchTimer);
+  ui.speakerId = "";
+  ui.groupId = "";
+  ui.search = "";
+  ui.characterSearch = "";
+  ui.missingOnly = false;
+  ui.longResrefOnly = false;
+  ui.audioStatus = "";
+  ui.page = 1;
+  byId("dialogueSearch").value = "";
+  byId("characterSearch").value = "";
+  document.querySelectorAll(".group-chip").forEach((button) => {
+    const active = button.dataset.group === "";
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  updateMissingFilterButton();
+  updateLongResrefFilterButton();
+  updateAudioFilterCards();
+  renderCharacters();
+  renderVoiceProfile();
+  updateClearFiltersButton();
+  refreshDialogues().catch((error) => showToast(error.message, true));
+  showToast("Wyczyszczono filtry. Zaznaczenie kwestii do generowania pozostało bez zmian.");
 });
 byId("selectPageButton").addEventListener("click", () => {
   const selected = !(ui.items.length && ui.items.every((item) => item.selected));
@@ -551,6 +996,41 @@ byId("buildPackageButton").addEventListener("click", buildPackage);
 byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.page - 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("nextPage").addEventListener("click", () => { ui.page = Math.min(ui.pages, ui.page + 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("voiceUpload").addEventListener("change", (event) => uploadVoice(event.target.files[0]));
+byId("showReferenceOptions").addEventListener("click", showVoiceReferenceOptions);
+byId("voiceAudio").addEventListener("loadedmetadata", updateVoiceTrimDuration);
+byId("voiceTrimAudio").addEventListener("loadedmetadata", () => updateVoiceTrimDuration());
+byId("voiceTrimSource").addEventListener("change", (event) => selectVoiceTrimSource(event.target.value));
+byId("voiceTrimSearch").addEventListener("input", () => {
+  window.clearTimeout(ui.trimSourceTimer);
+  ui.trimSourceTimer = window.setTimeout(() => loadVoiceTrimSources(ui.trimSpeakerId, false), 220);
+});
+byId("voiceTrimMore").addEventListener("click", () => loadVoiceTrimSources(ui.trimSpeakerId, true));
+byId("voiceTrimStartRange").addEventListener("input", () => syncTrimRanges("start-range"));
+byId("voiceTrimEndRange").addEventListener("input", () => syncTrimRanges("end-range"));
+byId("voiceTrimStart").addEventListener("input", () => syncTrimRanges("fields"));
+byId("voiceTrimEnd").addEventListener("input", () => syncTrimRanges("fields"));
+byId("previewVoiceTrim").addEventListener("click", () => previewVoiceTrim());
+byId("saveVoiceTrim").addEventListener("click", () => saveVoiceTrim());
+document.querySelectorAll("[data-studio-tab]").forEach((button) => {
+  button.addEventListener("click", () => {
+    ui.activeTab = button.dataset.studioTab;
+    const voicesActive = ui.activeTab === "voices";
+    byId("dialogueArea").hidden = voicesActive;
+    byId("voiceSettingsView").hidden = !voicesActive;
+    document.querySelectorAll("[data-studio-tab]").forEach((tab) => {
+      const active = tab === button;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    });
+    renderCharacters();
+    renderVoiceProfile();
+  });
+});
+byId("selectNarratorButton").addEventListener("click", () => {
+  ui.profileSpeakerId = "narrator";
+  renderCharacters();
+  renderVoiceProfile();
+});
 byId("voiceTranscript").addEventListener("change", saveVoiceTranscript);
 byId("voiceMode").addEventListener("change", () => {
   updateVoiceModeForm(byId("voiceMode").value);
@@ -560,7 +1040,14 @@ byId("voiceAccent").addEventListener("change", saveVoiceSettings);
 byId("voicePitch").addEventListener("change", saveVoiceSettings);
 byId("voiceTimbre").addEventListener("change", saveVoiceSettings);
 byId("voiceStyle").addEventListener("change", saveVoiceSettings);
-byId("generateVoiceSample").addEventListener("click", generateVoiceSample);
+["voiceSteps", "voiceCfg", "voiceRetryCount", "voiceRetryRatio"].forEach((id) => {
+  byId(id).addEventListener("input", updateVoiceRangeLabels);
+  byId(id).addEventListener("change", saveVoiceSettings);
+});
+byId("voiceNormalize").addEventListener("change", saveVoiceSettings);
+byId("voiceRetry").addEventListener("change", saveVoiceSettings);
+byId("previewVoiceSample").addEventListener("click", () => generateVoiceSample(true));
+byId("generateVoiceSample").addEventListener("click", () => generateVoiceSample(false));
 
 async function init() {
   try {
