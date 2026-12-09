@@ -40,7 +40,7 @@
       </section>
 
       <section class="runtime-panel card-surface" aria-label="Stan modelu i statystyki pracy">
-        <div class="runtime-heading"><div><span class="label">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div>
+        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div>
         <div class="runtime-metrics">
           <div><small>URZĄDZENIE</small><strong id="runtimeGpu">—</strong></div>
           <div><small>PAMIĘĆ GPU · UŻYTA / CAŁOŚĆ</small><strong id="runtimeVram">—</strong></div>
@@ -126,11 +126,12 @@
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
         </section>
         <section class="voice-settings-view card-surface" id="voiceSettingsView" hidden>
-          <header class="voice-settings-header"><div><span class="label">PROFILE GŁOSOWE · VOXCPM2</span><h2>Ustawienia głosu</h2><p>Każda postać i narrator mają osobny głos, referencję oraz parametry generowania.</p></div></header>
+          <header class="voice-settings-header"><div><span class="label" id="voiceSettingsEngineLabel">PROFILE GŁOSOWE · VOXCPM2</span><h2>Ustawienia głosu</h2><p>Każda postać i narrator mają osobny głos, referencję oraz parametry generowania.</p></div></header>
           <div class="voice-profile" id="voiceProfile" hidden>
               <div class="voice-avatar" id="voiceAvatar">?</div>
               <div class="voice-meta"><span class="label">PRÓBKA GŁOSU DO GENEROWANIA</span><strong id="voiceName">—</strong><small id="voiceSourceLabel">Próbka z angielskiego moda</small></div>
               <audio id="voiceAudio" controls preload="none" aria-label="Odsłuch próbki głosu"></audio>
+              <label class="reference-language-field"><span class="label">JĘZYK PRÓBKI</span><select id="referenceLanguage"><option value="en">Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
               <label class="transcript-field"><span class="label">TRANSKRYPCJA REFERENCJI</span><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"></label>
               <label class="button button-quiet upload-button">Wybierz próbkę<input id="voiceUpload" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
               <small class="voice-reference-hint" id="voiceReferenceHint"></small>
@@ -166,17 +167,20 @@
               <div class="voice-tuning">
                 <div class="voice-tuning-heading"><span class="label">DOSTRAJANIE POLSKIEGO GŁOSU</span><small>Suwaki sterują generowaniem. Barwa, ton i emocje są instrukcjami tekstowymi dla modelu.</small></div>
                 <div class="voice-settings-grid">
-                  <label><span class="label">TRYB REFERENCJI</span><select id="voiceMode"><option value="controlled">Steruj polską wymową i zachowaj barwę</option><option value="faithful">Wiernie odtwórz audio i transkrypcję</option></select></label>
-                  <label><span class="label">WYMOWA</span><select id="voiceAccent"><option value="polish">Naturalna polska, bez angielskiego akcentu</option><option value="source">Zachowaj akcent próbki</option></select></label>
-                  <label><span class="label">WYSOKOŚĆ GŁOSU</span><select id="voicePitch"><option value="natural">Bez zmiany</option><option value="lower">Nieco niższy ton</option><option value="higher">Nieco wyższy ton</option></select></label>
-                  <label class="range-setting"><span class="label">KROKI JAKOŚCI <output id="voiceStepsValue" for="voiceSteps">30</output></span><input id="voiceSteps" type="range" min="4" max="30" step="1" value="30"><small>Ustawienie jakości projektu: 30 kroków. Mniej przyspiesza generowanie.</small></label>
-                  <label class="range-setting"><span class="label">SIŁA STEROWANIA CFG <output id="voiceCfgValue" for="voiceCfg">2.0</output></span><input id="voiceCfg" type="range" min="1" max="3" step="0.1" value="2"><small>Parametr modelu wpływający na trzymanie się instrukcji.</small></label>
-                  <label class="check-setting"><span><input id="voiceNormalize" type="checkbox"> Normalizuj tekst dla modelu</span><small>Włącz tylko gdy zapis skrótów lub liczb poprawia wymowę.</small></label>
-                  <label class="check-setting"><span><input id="voiceRetry" type="checkbox" checked> Ponawiaj podejrzane wyniki</span><small>Próba ponownego wygenerowania przy anomalii długości.</small></label>
-                  <label class="range-setting"><span class="label">MAKS. PONOWIEŃ <output id="voiceRetryCountValue" for="voiceRetryCount">3</output></span><input id="voiceRetryCount" type="range" min="0" max="5" step="1" value="3"></label>
-                  <label class="range-setting"><span class="label">PRÓG DŁUGOŚCI <output id="voiceRetryRatioValue" for="voiceRetryRatio">6.0</output></span><input id="voiceRetryRatio" type="range" min="1" max="20" step="0.5" value="6"></label>
-                  <label><span class="label">BARWA GŁOSU</span><input id="voiceTimbre" type="text" maxlength="240" placeholder="np. cieplejsza, bardziej chropowata"></label>
-                  <label class="wide"><span class="label">STYL / EMOCJA</span><input id="voiceStyle" type="text" maxlength="240" placeholder="np. spokojnie, z lekkim smutkiem, wyraźnie"></label>
+                  <label class="engine-specific-control" data-engine="voxcpm2"><span class="label">TRYB REFERENCJI</span><select id="voiceMode"><option value="controlled">Steruj polską wymową i zachowaj barwę</option><option value="faithful">Wiernie odtwórz audio i transkrypcję</option></select></label>
+                  <label class="engine-specific-control" data-engine="voxcpm2"><span class="label">WYMOWA</span><select id="voiceAccent"><option value="polish">Naturalna polska, bez angielskiego akcentu</option><option value="source">Zachowaj akcent próbki</option></select></label>
+                  <label class="engine-specific-control" data-engine="voxcpm2"><span class="label">WYSOKOŚĆ GŁOSU</span><select id="voicePitch"><option value="natural">Bez zmiany</option><option value="lower">Nieco niższy ton</option><option value="higher">Nieco wyższy ton</option></select></label>
+                  <label class="range-setting engine-specific-control" data-engine="voxcpm2"><span class="label">KROKI JAKOŚCI <output id="voiceStepsValue" for="voiceSteps">30</output></span><input id="voiceSteps" type="range" min="4" max="30" step="1" value="30"><small>Ustawienie jakości projektu: 30 kroków. Mniej przyspiesza generowanie.</small></label>
+                  <label class="range-setting engine-specific-control" data-engine="reverb"><span class="label">KROKI REVERB <output id="reverbStepsValue" for="reverbSteps">8</output></span><input id="reverbSteps" type="range" min="1" max="32" step="1" value="8"><small>Domyślne 8 kroków to ustawienie strojone przez autorów Reverb.</small></label>
+                  <label class="range-setting engine-specific-control" data-engine="reverb"><span class="label">TEMPO REVERB <output id="reverbSpeedValue" for="reverbSpeed">1,00×</output></span><input id="reverbSpeed" type="range" min="0.7" max="1.3" step="0.05" value="1"><small>Niższa wartość spowalnia mowę, wyższa przyspiesza.</small></label>
+                  <label class="check-setting engine-specific-control" data-engine="reverb"><span><input id="reverbRemasking" type="checkbox" checked> Remasking samplera</span><small>Pozwala modelowi poprawiać wcześniejsze wybory w trakcie syntezy.</small></label>
+                  <label class="range-setting engine-specific-control" data-engine="voxcpm2"><span class="label">SIŁA STEROWANIA CFG <output id="voiceCfgValue" for="voiceCfg">2.0</output></span><input id="voiceCfg" type="range" min="1" max="3" step="0.1" value="2"><small>Parametr modelu wpływający na trzymanie się instrukcji.</small></label>
+                  <label class="check-setting engine-specific-control" data-engine="voxcpm2"><span><input id="voiceNormalize" type="checkbox"> Normalizuj tekst dla modelu</span><small>Włącz tylko gdy zapis skrótów lub liczb poprawia wymowę.</small></label>
+                  <label class="check-setting engine-specific-control" data-engine="voxcpm2"><span><input id="voiceRetry" type="checkbox" checked> Ponawiaj podejrzane wyniki</span><small>Próba ponownego wygenerowania przy anomalii długości.</small></label>
+                  <label class="range-setting engine-specific-control" data-engine="voxcpm2"><span class="label">MAKS. PONOWIEŃ <output id="voiceRetryCountValue" for="voiceRetryCount">3</output></span><input id="voiceRetryCount" type="range" min="0" max="5" step="1" value="3"></label>
+                  <label class="range-setting engine-specific-control" data-engine="voxcpm2"><span class="label">PRÓG DŁUGOŚCI <output id="voiceRetryRatioValue" for="voiceRetryRatio">6.0</output></span><input id="voiceRetryRatio" type="range" min="1" max="20" step="0.5" value="6"></label>
+                  <label class="engine-specific-control" data-engine="voxcpm2"><span class="label">BARWA GŁOSU</span><input id="voiceTimbre" type="text" maxlength="240" placeholder="np. cieplejsza, bardziej chropowata"></label>
+                  <label class="wide engine-specific-control" data-engine="voxcpm2"><span class="label">STYL / EMOCJA</span><input id="voiceStyle" type="text" maxlength="240" placeholder="np. spokojnie, z lekkim smutkiem, wyraźnie"></label>
                   <small class="wide voice-mode-hint" id="voiceModeHint"></small>
                 </div>
                 <div class="voice-sample-maker">

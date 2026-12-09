@@ -37,3 +37,16 @@ Dlatego dodanie wyboru wymaga adaptera silników obejmującego ładowanie/zwalni
 5. Jeśli wynik głosu postaci jest dobry, zaimplementować wybór silnika i modelowe ustawienia jako pilot. Zachować możliwość cofnięcia się do VoxCPM2.
 
 **Rekomendacja:** warto zrobić powyższy pilot. Największy potencjalny zysk to mniejszy i znacznie szybszy silnik z polskim wsparciem oraz cross-language voice cloning. Ostateczny wybór do dubbingu powinien zależeć od odsłuchu angielska referencja → polska wypowiedź, bo benchmark WER mierzy błędy transkrypcji, nie sam brak angielskiego akcentu ani trafność aktorską postaci.
+
+## Integracja w Planescape Voice Studio
+
+Kod aplikacji obsługuje teraz wybór Reverb-TTS obok VoxCPM2:
+
+- Silnik wybiera się w panelu stanu. Zmiana wyboru bezpiecznie zwalnia załadowany model przed przełączeniem; aplikacja utrzymuje najwyżej jeden model w GPU.
+- Reverb jest ładowany w wariancie FP16 safetensors i z jawnym `dtype=torch.float16` na CUDA, z przypiętą rewizją wag `v1.0.0`; pierwszy start pobiera wagi i dekoder do lokalnego cache Hugging Face.
+- Profile głosu przechowują język referencji. Dla źródła z angielskiego moda ustawiane jest `en`, a dla wygenerowanej próbki polskiej `pl`. Dla własnego uploadu język można wybrać w profilu.
+- Reverb używa ustawień samplera `steps`, `speed` i `remasking`. Kontrolki CFG, instrukcje barwy/stylu oraz retry VoxCPM2 są ukrywane, bo Reverb nie obsługuje ich przez publiczne API.
+- Dla Reverb wymagamy transkrypcji przed rozpoczęciem generowania. Zakodowane referencje są buforowane w pamięci na czas załadowania modelu i kluczowane ścieżką, metadanymi pliku, transkrypcją oraz językiem.
+- Format plików WAV, nazwy ResRefów i kompilowanie WeiDU pozostają wspólne dla obu silników.
+
+Zależności `reverb-tts==1.0.1` i `verbalis==0.1.1` są dodane do plików wymagań i zainstalowane w `.venv-voices`. Kontrola importu pakietu, składni i zależności przeszła. Wagi modelu nie zostały jeszcze pobrane ani uruchomione. Pierwsze załadowanie wymaga dostępu do Hugging Face; generowanie i odsłuch porównawczy trzeba jeszcze zweryfikować lokalnie.

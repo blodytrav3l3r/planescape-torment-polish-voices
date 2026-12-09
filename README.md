@@ -7,7 +7,7 @@ Projekt przygotowuje polskie nagrania TTS dla polskiej wersji Planescape: Tormen
 - Lokalna instalacja gry: `L:\GRY\steamapps\common\Project P`
 - Angielska paczka referencyjna jest lokalnie w `EN/` i celowo wykluczona z Gita. Nie publikujemy jej tekstów, instalatora ani nagrań.
 - Python 3.11, Git, Git LFS i FFmpeg są dostępne na tym komputerze.
-- VoxCPM2 2.0.3 jest silnikiem docelowym: ma syntezować polski tekst z angielskich nagrań referencyjnych danej postaci. Komputer ma RTX 4090 24 GB VRAM. WeiDU 250.01 i Near Infinity 2.4-20260616 są przygotowane w katalogu projektu.
+- VoxCPM2 2.0.3 oraz Reverb-TTS 1.0.1 są lokalnymi silnikami TTS do wyboru. Oba generują polski tekst z próbek referencyjnych postaci; Reverb obsługuje referencję angielską i polski tekst docelowy. Komputer ma RTX 4090 24 GB VRAM. WeiDU 250.01 i Near Infinity 2.4-20260616 są przygotowane w katalogu projektu.
 - W repozytorium śledzimy kod, konfigurację przykładową i dokumentację. Gry, modeli głosów, manifestów z dialogami ani wygenerowanych nagrań nie dodajemy do Git.
 
 ## Układ projektu
@@ -39,7 +39,7 @@ Uruchom w PowerShell:
 .\scripts\run_voice_studio.ps1
 ```
 
-Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. Generowanie uruchamia lokalny VoxCPM2 na CUDA. Domyślny tryb używa audio referencyjnego bez angielskiej transkrypcji i dodaje instrukcję naturalnej polskiej wymowy; pozwala też opisać ton, barwę i styl głosu. W panelu można najpierw wygenerować i odsłuchać kandydacką polską próbkę, a dopiero potem ustawić ją jako referencję postaci. Instrukcje głosowe są wskazówkami modelu i nie gwarantują całkowitego usunięcia akcentu. Własne pliki referencyjne, ustawienia, próbki, wybór i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
+Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. W panelu stanu silnika można wybrać VoxCPM2 albo Reverb-TTS; aplikacja ładuje jeden model naraz na CUDA. Reverb używa wariantu wag FP16 safetensors i jawnie ustawia inferencję modelu na FP16. Wagi pobierają się przy pierwszym załadowaniu i trafiają do cache Hugging Face w `.tools/huggingface`. Dla Reverb trzeba podać dokładną transkrypcję oraz język nagrania referencyjnego; najlepsze wyniki wymagają czystej próbki jednej osoby o długości około 3–10 sekund. Parametry samplera są osobne dla każdego profilu. VoxCPM2 zachowuje własne ustawienia CFG, kroków i ponowień. W panelu można wygenerować i odsłuchać kandydacką polską próbkę, a potem ustawić ją jako referencję postaci. Własne pliki referencyjne, ustawienia, próbki, wybór silnika i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
 
 W interfejsie można też poprawić brakujące polskie teksty oraz wykluczyć wpisy zastępcze, a po uzupełnieniu tekstów i wygenerowaniu wszystkich audio zbudować ZIP z instalatorem WeiDU. Szczegóły mapowania StrRefów i warunków budowania są w [audycie i analizie WeiDU](docs/research-weidu-audio-packaging.md).
 
@@ -60,6 +60,8 @@ Na Windowsie VoxCPM2 korzysta z Triton Windows 3.6, zgodnego z PyTorch 2.11, aby
 Przed syntezą aplikacja usuwa z wejścia TTS techniczne notatki gry (`^NNOTE`), tagi zasobów, edytorskie dopiski, znaczniki formatowania, wielokropki i powtórzoną interpunkcję. Oczyszczony jest wyłącznie tekst przekazywany do głosu; polski tekst widoczny w interfejsie i zapisywany w paczce pozostaje oryginalny.
 
 VoxCPM2 używa angielskiego audio jako referencji barwy, a docelowym tekstem jest kwestia z polskiego TLK. Nie podstawiamy gotowych polskich głosów Piper. Wagi VoxCPM2 są pobrane do ignorowanego `.tools/huggingface/`; nie dodajemy ich do Gita. Zobacz [badanie klonowania głosu](docs/research-voice-cloning.md) przed użyciem modelu.
+
+Reverb-TTS może być używany lokalnie jako alternatywa. Kod pakietu jest Apache-2.0, ale wagi modelu Reverb mają licencję **CC BY-NC 4.0** i wymagają przypisania autorstwa; sprawdź tę licencję przed jakimkolwiek komercyjnym użyciem lub dystrybucją wygenerowanych plików. Szczegóły i oficjalne parametry: [Reverb-TTS](https://github.com/software-mansion-labs/Reverb-TTS), [model card](https://huggingface.co/software-mansion/Reverb-TTS).
 
 ## Bezpieczeństwo danych
 

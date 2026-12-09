@@ -108,6 +108,7 @@ PyYAML==6.0.4
 pytest==9.2.0
 RapidFuzz==3.14.7
 regex==2026.12.6
+reverb-tts==1.0.1
 requests==2.34.2
 rich==15.0.0
 safehttpx==0.1.7
@@ -147,6 +148,7 @@ typing_extensions==4.16.0
 tzdata==2026.6
 umap-learn==0.6.0
 urllib3==2.8.0
+verbalis==0.1.1
 uvicorn==0.56.0
 voxcpm==2.0.3
 websockets==17.4

@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 
 from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config
 from app.voice_segments import split_voice_segments
+from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 
 
 CONFIG, CONFIG_DIR = load_config()
@@ -51,7 +52,9 @@ WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
-DEFAULT_VOICE_CONTROLS = {"mode": "controlled", "accent": "polish", "pitch": "natural", "timbre": "", "style": "", "inference_steps": 30, "cfg_value": 2.0, "normalize": False, "retry_badcase": True, "retry_badcase_max_times": 3, "retry_badcase_ratio_threshold": 6.0}
+DEFAULT_VOICE_CONTROLS = {"mode": "controlled", "accent": "polish", "pitch": "natural", "timbre": "", "style": "", "inference_steps": 30, "cfg_value": 2.0, "normalize": False, "retry_badcase": True, "retry_badcase_max_times": 3, "retry_badcase_ratio_threshold": 6.0, "reverb_steps": 8, "reverb_speed": 1.0, "reverb_remasking": True}
+TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS"}
+REVERB_REVISION = "v1.0.0"
 MAX_SAMPLE_TEXT = 1200
 MAX_PREVIEW_TEXT = 240
 PREVIEW_INFERENCE_STEPS = 6
@@ -63,6 +66,15 @@ GAME_NOTE_PATTERN = re.compile(r"\s*\^NNOTE:.*?(?:\^-|$)", re.IGNORECASE | re.DO
 ENGINE_TAG_PATTERN = re.compile(r"<[^>]*>")
 EDITORIAL_ANNOTATION_PATTERN = re.compile(r"\[(?:temporary text|tymczasowy tekst)[^\]]*\]", re.IGNORECASE)
 ELLIPSIS_PATTERN = re.compile(r"(?:\.{2,}|…+)(?P<space>\s*)(?P<next>[^\W\d_])?", re.UNICODE)
+STRETCHED_WORD_START_PATTERN = re.compile(
+    r"(?<!\w)(?P<run>(?P<letter>[^\W\d_])(?P=letter){2,})(?P<rest>[^\W\d_]+)",
+    re.IGNORECASE | re.UNICODE,
+)
+STRETCHED_LETTER_SEPARATOR_PATTERN = re.compile(
+    r"(?<!\w)(?P<letter>[^\W\d_])(?P=letter){1,}(?=[,;:])",
+    re.IGNORECASE | re.UNICODE,
+)
+STRETCHED_LETTER_PATTERN = re.compile(r"([^\W\d_])\1{2,}", re.IGNORECASE | re.UNICODE)
 
 
 def load_manifest() -> dict[str, Any]:
@@ -103,13 +115,13 @@ def valid_voice_controls_shape(controls: Any) -> bool:
         return False
     if any(key in controls and (not isinstance(controls[key], str) or len(controls[key]) > 240) for key in ("timbre", "style")):
         return False
-    integer_ranges = {"inference_steps": (4, 30), "retry_badcase_max_times": (0, 5)}
+    integer_ranges = {"inference_steps": (4, 30), "retry_badcase_max_times": (0, 5), "reverb_steps": (1, 32)}
     if any(key in controls and (isinstance(controls[key], bool) or not isinstance(controls[key], int) or not low <= controls[key] <= high) for key, (low, high) in integer_ranges.items()):
         return False
-    number_ranges = {"cfg_value": (1.0, 3.0), "retry_badcase_ratio_threshold": (1.0, 20.0)}
+    number_ranges = {"cfg_value": (1.0, 3.0), "retry_badcase_ratio_threshold": (1.0, 20.0), "reverb_speed": (0.7, 1.3)}
     if any(key in controls and (isinstance(controls[key], bool) or not isinstance(controls[key], (int, float)) or not math.isfinite(controls[key]) or not low <= controls[key] <= high) for key, (low, high) in number_ranges.items()):
         return False
-    return all(key not in controls or isinstance(controls[key], bool) for key in ("normalize", "retry_badcase"))
+    return all(key not in controls or isinstance(controls[key], bool) for key in ("normalize", "retry_badcase", "reverb_remasking"))
 
 
 def valid_persisted_state_shape(state: Any) -> bool:
@@ -123,8 +135,11 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "polish_text_overrides": dict,
         "excluded_strrefs": list,
         "included_strrefs": list,
+        "tts_engine": str,
     }
     if any(key in state and not isinstance(state[key], expected_type) for key, expected_type in expected_types.items()):
+        return False
+    if state.get("tts_engine", "voxcpm2") not in TTS_ENGINES:
         return False
     for key in ("selected_ids", "approved_ids"):
         if not all(isinstance(line_id, str) for line_id in state.get(key, [])):
@@ -140,6 +155,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         and isinstance(profile.get("kind"), str)
         and profile.get("kind") in ("mod", "upload", "missing")
         and ("trim_accepted_by_user" not in profile or isinstance(profile["trim_accepted_by_user"], bool))
+        and ("reference_language" not in profile or (isinstance(profile["reference_language"], str) and profile["reference_language"] in {"en", "pl", "de", "fr", "es", "it", "pt"}))
         and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id") if key in profile)
         and ("controls" not in profile or valid_voice_controls_shape(profile["controls"]))
         for speaker_id, profile in state.get("voice_profiles", {}).items()
@@ -222,7 +238,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": []}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "tts_engine": "voxcpm2"}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -239,6 +255,7 @@ def read_state() -> dict[str, Any]:
         "polish_text_overrides": state.get("polish_text_overrides", {}),
         "excluded_strrefs": state.get("excluded_strrefs", []),
         "included_strrefs": state.get("included_strrefs", []),
+        "tts_engine": state.get("tts_engine", "voxcpm2"),
     }
 
 
@@ -259,7 +276,7 @@ PACKAGE_JOBS: dict[str, dict[str, Any]] = {}
 LINE_JOB_STATUS: dict[str, str] = {}
 TTS_MODEL: Any = None
 TORCH_MODULE: Any = None
-MODEL_STATUS: dict[str, Any] = {"status": "unloaded", "loaded_at": None, "device": None, "last_error": None}
+MODEL_STATUS: dict[str, Any] = {"status": "unloaded", "loaded_at": None, "device": None, "last_error": None, "engine_id": "voxcpm2"}
 APP_STARTED_AT = time()
 RUNTIME_STAT_KEYS = (
     "dialogue_seconds", "dialogue_audio_seconds", "dialogue_task_seconds", "dialogue_calls", "dialogue_failures", "dialogue_files",
@@ -303,7 +320,7 @@ def default_reference(speaker_id: str) -> dict[str, Any] | None:
         line = next((item for item in LINES_BY_CHARACTER.get(speaker_id, []) if item["original_audio"]), None)
     if not line:
         return None
-    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "controls": DEFAULT_VOICE_CONTROLS}
+    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "reference_language": "en", "controls": DEFAULT_VOICE_CONTROLS}
 
 
 def normalized_voice_controls(payload: dict[str, Any], fallback: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -330,6 +347,8 @@ def normalized_voice_controls(payload: dict[str, Any], fallback: dict[str, Any] 
         cfg_value = float(payload.get("cfg_value", current.get("cfg_value", 2.0)))
         retry_badcase_max_times = int(payload.get("retry_badcase_max_times", current.get("retry_badcase_max_times", 3)))
         retry_badcase_ratio_threshold = float(payload.get("retry_badcase_ratio_threshold", current.get("retry_badcase_ratio_threshold", 6.0)))
+        reverb_steps = int(payload.get("reverb_steps", current.get("reverb_steps", 8)))
+        reverb_speed = float(payload.get("reverb_speed", current.get("reverb_speed", 1.0)))
     except (OverflowError, TypeError, ValueError) as error:
         raise HTTPException(status_code=400, detail="Nieprawidłowa wartość jakości lub CFG.") from error
     if isinstance(payload.get("inference_steps"), bool) or not 4 <= inference_steps <= 30:
@@ -338,10 +357,13 @@ def normalized_voice_controls(payload: dict[str, Any], fallback: dict[str, Any] 
         raise HTTPException(status_code=400, detail="Wartość CFG musi mieścić się w zakresie 1,0–3,0.")
     normalize = payload.get("normalize", current.get("normalize", False))
     retry_badcase = payload.get("retry_badcase", current.get("retry_badcase", True))
-    if not isinstance(normalize, bool) or not isinstance(retry_badcase, bool):
+    reverb_remasking = payload.get("reverb_remasking", current.get("reverb_remasking", True))
+    if not isinstance(normalize, bool) or not isinstance(retry_badcase, bool) or not isinstance(reverb_remasking, bool):
         raise HTTPException(status_code=400, detail="Normalizacja i ponawianie muszą być wartościami logicznymi.")
     if not 0 <= retry_badcase_max_times <= 5 or not math.isfinite(retry_badcase_ratio_threshold) or not 1.0 <= retry_badcase_ratio_threshold <= 20.0:
         raise HTTPException(status_code=400, detail="Limit prób musi mieścić się w 0–5, a próg długości w 1–20.")
+    if not 1 <= reverb_steps <= 32 or not math.isfinite(reverb_speed) or not 0.7 <= reverb_speed <= 1.3:
+        raise HTTPException(status_code=400, detail="Kroki Reverb muszą mieścić się w 1–32, a tempo w 0,7–1,3.")
     return {
         "mode": mode,
         "accent": accent,
@@ -354,7 +376,17 @@ def normalized_voice_controls(payload: dict[str, Any], fallback: dict[str, Any] 
         "retry_badcase": retry_badcase,
         "retry_badcase_max_times": retry_badcase_max_times,
         "retry_badcase_ratio_threshold": retry_badcase_ratio_threshold,
+        "reverb_steps": reverb_steps,
+        "reverb_speed": reverb_speed,
+        "reverb_remasking": reverb_remasking,
     }
+
+
+def reference_language(payload: dict[str, Any], fallback: str = "en") -> str:
+    language = payload.get("reference_language", fallback)
+    if not isinstance(language, str) or language not in {"en", "pl", "de", "fr", "es", "it", "pt"}:
+        raise HTTPException(status_code=400, detail="Język próbki musi być jednym z języków obsługiwanych przez Reverb-TTS.")
+    return language
 
 
 def migrate_voice_quality_defaults() -> None:
@@ -391,7 +423,10 @@ def voice_instruction(controls: dict[str, Any]) -> str:
 
 
 def controlled_text(text: str, controls: dict[str, Any]) -> str:
-    return f"({voice_instruction(controls)}){text}"
+    instruction = voice_instruction(controls)
+    if has_stretched_letter_marker(text):
+        instruction += " Pronounce repeated letters as an elongated sound, then keep a short expressive pause before the complete following word. Do not spell individual letters or stutter."
+    return f"({instruction}){text}"
 
 
 def clean_tts_text(text: str) -> str:
@@ -417,6 +452,18 @@ def clean_tts_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def clean_target_tts_text(text: str) -> str:
+    separated_repeated_letters = STRETCHED_WORD_START_PATTERN.sub(
+        lambda match: f"{match.group('run')}, {match.group('letter')}{match.group('rest')}",
+        text,
+    )
+    return clean_tts_text(separated_repeated_letters)
+
+
+def has_stretched_letter_marker(text: str) -> bool:
+    return bool(STRETCHED_LETTER_PATTERN.search(text) or STRETCHED_LETTER_SEPARATOR_PATTERN.search(text))
+
+
 def _replace_ellipsis(match: re.Match[str]) -> str:
     punctuation = "," if match.group("next") and match.group("next").islower() else "."
     return punctuation + match.group("space") + (match.group("next") or "")
@@ -424,7 +471,7 @@ def _replace_ellipsis(match: re.Match[str]) -> str:
 
 def generation_options(text: str, profile: dict[str, Any], reference_path: Path, preview: bool = False) -> dict[str, Any]:
     controls = normalized_voice_controls({}, profile.get("controls"))
-    speech_text = clean_tts_text(text)
+    speech_text = clean_target_tts_text(text)
     if not speech_text:
         raise RuntimeError("Tekst nie zawiera słów do wygenerowania po usunięciu znaczników.")
     rendered_text = controlled_text(speech_text, controls)
@@ -447,6 +494,33 @@ def generation_options(text: str, profile: dict[str, Any], reference_path: Path,
     return options
 
 
+def engine_generation_options(engine_id: str, model: Any, text: str, profile: dict[str, Any], reference_path: Path, preview: bool = False) -> dict[str, Any]:
+    if engine_id == "voxcpm2":
+        return generation_options(text, profile, reference_path, preview)
+    if engine_id != "reverb":
+        raise RuntimeError(f"Nieobsługiwany silnik TTS: {engine_id}")
+    speech_text = clean_target_tts_text(text)
+    # Keep the reference transcript verbatim: Reverb aligns it with the audio.
+    transcript = str(profile.get("transcript", "")).strip()
+    if not speech_text:
+        raise RuntimeError("Tekst nie zawiera słów do wygenerowania po usunięciu znaczników.")
+    if not transcript:
+        raise RuntimeError("Reverb wymaga dokładnej transkrypcji próbki głosu.")
+    controls = normalized_voice_controls({}, profile.get("controls"))
+    voice = model.prepare_voice(reference_path, transcript, profile.get("reference_language", "en"))
+    steps = controls["reverb_steps"]
+    if preview:
+        steps = min(4, steps)
+    return {
+        "text": speech_text,
+        "voice": voice,
+        "language": "pl",
+        "steps": steps,
+        "speed": controls["reverb_speed"],
+        "remasking": controls["reverb_remasking"],
+    }
+
+
 def samples_for_character(speaker_id: str) -> list[dict[str, Any]]:
     samples = state_snapshot()["voice_samples"].get(speaker_id, [])
     return [
@@ -464,6 +538,7 @@ def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> t
     profile = profiles.get(speaker_id) or default_reference(speaker_id)
     if not profile:
         return None, None, None
+    profile = {**profile, "reference_language": profile.get("reference_language", "en")}
     if profile.get("kind") == "upload":
         filename = Path(profile.get("filename", "")).name
         path = (VOICE_DIR / filename).resolve()
@@ -787,6 +862,8 @@ def generation_signature(line: dict[str, Any], text: str, state: dict[str, Any])
         "segments": segments,
         "profiles": {speaker_id: voice_profile_signature(speaker_id, state) for speaker_id in speaker_ids},
     }
+    if any(has_stretched_letter_marker(clean_target_tts_text(segment["text"])) for segment in segments):
+        payload["stretched_letter_pronunciation"] = "separator-v1"
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -1357,12 +1434,13 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
     line_id = payload.get("line_id")
+    current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
+    source_language = reference_language(payload, current_profile.get("reference_language", "en"))
     if speaker_id == NARRATOR_PROFILE_ID and not line_id and not payload.get("filename"):
         transcript = str(payload.get("transcript", "")).strip()
         if len(transcript) > 4000:
             raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
-        current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or {"kind": "missing", "controls": DEFAULT_VOICE_CONTROLS}
-        profile = {"kind": "missing", "transcript": transcript, "controls": normalized_voice_controls(payload, current_profile.get("controls"))}
+        profile = {"kind": "missing", "transcript": transcript, "reference_language": source_language, "controls": normalized_voice_controls(payload, current_profile.get("controls"))}
     elif line_id:
         line = LINE_BY_ID.get(line_id)
         if not line or (speaker_id != NARRATOR_PROFILE_ID and line["speaker_id"] != speaker_id) or not line["original_audio"]:
@@ -1371,7 +1449,7 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         transcript = str(payload.get("transcript", line["english_text"])).strip()
         if len(transcript) > 4000:
             raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
-        profile = {"kind": "mod", "line_id": line_id, "transcript": transcript}
+        profile = {"kind": "mod", "line_id": line_id, "transcript": transcript, "reference_language": "en"}
     else:
         filename = Path(str(payload.get("filename", ""))).name
         uploaded_path = (VOICE_DIR / filename).resolve()
@@ -1380,7 +1458,7 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         transcript = str(payload.get("transcript", "")).strip()
         if len(transcript) > 4000:
             raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
-        profile = {"kind": "upload", "filename": filename, "transcript": transcript}
+        profile = {"kind": "upload", "filename": filename, "transcript": transcript, "reference_language": source_language}
     if not (speaker_id == NARRATOR_PROFILE_ID and profile.get("kind") == "missing"):
         current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
         profile["controls"] = normalized_voice_controls(payload, current_profile.get("controls"))
@@ -1427,6 +1505,7 @@ async def upload_voice_reference(
     mode: str = Form("controlled"),
     accent: str = Form("polish"),
     pitch: str = Form("natural"),
+    reference_language_value: str = Form("en", alias="reference_language"),
     timbre: str = Form(""),
     style: str = Form(""),
     inference_steps: int = Form(30),
@@ -1435,10 +1514,14 @@ async def upload_voice_reference(
     retry_badcase: bool = Form(True),
     retry_badcase_max_times: int = Form(3),
     retry_badcase_ratio_threshold: float = Form(6.0),
+    reverb_steps: int = Form(8),
+    reverb_speed: float = Form(1.0),
+    reverb_remasking: bool = Form(True),
 ) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    controls = normalized_voice_controls({"mode": mode, "accent": accent, "pitch": pitch, "timbre": timbre, "style": style, "inference_steps": inference_steps, "cfg_value": cfg_value, "normalize": normalize, "retry_badcase": retry_badcase, "retry_badcase_max_times": retry_badcase_max_times, "retry_badcase_ratio_threshold": retry_badcase_ratio_threshold})
+    source_language = reference_language({"reference_language": reference_language_value})
+    controls = normalized_voice_controls({"mode": mode, "accent": accent, "pitch": pitch, "timbre": timbre, "style": style, "inference_steps": inference_steps, "cfg_value": cfg_value, "normalize": normalize, "retry_badcase": retry_badcase, "retry_badcase_max_times": retry_badcase_max_times, "retry_badcase_ratio_threshold": retry_badcase_ratio_threshold, "reverb_steps": reverb_steps, "reverb_speed": reverb_speed, "reverb_remasking": reverb_remasking})
     if len(transcript) > 4000:
         raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
     suffix = Path(file.filename or "").suffix.lower()
@@ -1467,7 +1550,7 @@ async def upload_voice_reference(
     temporary.replace(destination)
 
     def transform(state: dict[str, Any]) -> dict[str, Any]:
-        profile = {"kind": "upload", "filename": filename, "transcript": transcript.strip(), "controls": controls}
+        profile = {"kind": "upload", "filename": filename, "transcript": transcript.strip(), "reference_language": source_language, "controls": controls}
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
 
     update_state(transform)
@@ -1558,10 +1641,12 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
         temporary.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="Nie udało się zapisać wyciętego nagrania.") from error
 
+    active_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
     trimmed_profile = {
         "kind": "upload",
         "filename": filename,
         "transcript": transcript,
+        "reference_language": "en" if source_line else (active_profile.get("reference_language", "en") if active_profile else "en"),
         "controls": controls,
         "trim_accepted_by_user": True,
         "source_start_seconds": start_seconds,
@@ -1569,7 +1654,6 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
     }
     if source_line:
         trimmed_profile["source_line_id"] = source_line["id"]
-    active_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
     source_identity = (
         (
             active_profile.get("kind"),
@@ -1628,6 +1712,7 @@ def voice_profile_view(speaker_id: str) -> dict[str, Any]:
         "voice_reference": profile_view,
         "reference_audit": reference_audit(speaker_id, profile, path),
         "transcript": transcript or "",
+        "reference_language": profile.get("reference_language", "en") if profile else "en",
         "suggested_sample_text": suggested_voice_sample_text(speaker_id, LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER[speaker_id]),
         "audio_url": f"/api/media/voice/{speaker_id}" if path else None,
         "voice_samples": samples_for_character(speaker_id),
@@ -1668,6 +1753,8 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
     profile, reference_path, _ = profile_reference(speaker_id)
     if not profile or not reference_path:
         raise HTTPException(status_code=400, detail="Wgraj czystą próbkę głosu WAV, OGG lub FLAC przed wygenerowaniem podglądu.")
+    if state_snapshot().get("tts_engine", "voxcpm2") == "reverb" and not clean_tts_text(str(profile.get("transcript", ""))):
+        raise HTTPException(status_code=400, detail="Reverb wymaga dokładnej transkrypcji próbki referencyjnej.")
     controls = normalized_voice_controls(payload, profile.get("controls"))
     def persist_controls(state: dict[str, Any]) -> dict[str, Any]:
         latest_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or profile
@@ -1691,22 +1778,24 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
             if not generation_lock_acquired:
                 raise HTTPException(status_code=409, detail="Silnik audio jest zajęty. Spróbuj ponownie po zakończeniu bieżącej operacji.")
         try:
-            model = load_voxcpm()
+            model = load_selected_engine()
             current_profile = {**profile, "controls": controls}
-            audio = tracked_generate(model, "sample", generation_options(text, current_profile, reference_path, preview=preview))
+            options = engine_generation_options(model.engine_id, model, text, current_profile, reference_path, preview=preview)
+            audio = finish_generated_audio(tracked_generate(model, "sample", options), model.sample_rate)
         except HTTPException:
             raise
         except Exception as error:
-            raise HTTPException(status_code=500, detail=f"Nie udało się wygenerować próbki VoxCPM2: {error}") from error
+            engine_id = getattr(locals().get("model"), "engine_id", state_snapshot().get("tts_engine", "voxcpm2"))
+            raise HTTPException(status_code=500, detail=f"Nie udało się wygenerować próbki {TTS_ENGINES.get(engine_id, 'TTS')}: {error}") from error
 
         sample_id = uuid.uuid4().hex
         destination = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(destination.stem + ".tmp.wav")
-        sf.write(temporary, audio, model.tts_model.sample_rate, subtype="PCM_16", format="WAV")
+        sf.write(temporary, audio, model.sample_rate, subtype="PCM_16", format="WAV")
         temporary.replace(destination)
         record_runtime_stats("sample", {"files": 1})
-        sample = {"id": sample_id, "text": text, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls, "preview": preview, "generation_seconds": round(perf_counter() - started_at, 1)}
+        sample = {"id": sample_id, "text": text, "language": "pl", "engine_id": model.engine_id, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls, "preview": preview, "generation_seconds": round(perf_counter() - started_at, 1)}
         removed_sample_ids: list[str] = []
 
         def append_sample(state: dict[str, Any]) -> dict[str, Any]:
@@ -1747,7 +1836,7 @@ def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
     current = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
-    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "controls": sample.get("controls", current.get("controls", DEFAULT_VOICE_CONTROLS))}
+    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "reference_language": sample.get("language", "pl"), "controls": sample.get("controls", current.get("controls", DEFAULT_VOICE_CONTROLS))}
     update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
     return voice_profile_view(speaker_id)
 
@@ -1892,6 +1981,14 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
         if unavailable:
             names = ["narratora" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"] for speaker_id in unavailable]
             raise HTTPException(status_code=400, detail="Brakuje próbek głosu dla: " + ", ".join(names) + ". Ustaw profil w zakładce Ustawienia głosów.")
+        if state.get("tts_engine", "voxcpm2") == "reverb":
+            missing_transcripts = [
+                speaker_id for speaker_id in sorted(required_speakers)
+                if not clean_tts_text(str((profile_reference(speaker_id, state)[0] or {}).get("transcript", "")))
+            ]
+            if missing_transcripts:
+                names = ["narratora" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"] for speaker_id in missing_transcripts]
+                raise HTTPException(status_code=400, detail="Reverb wymaga dokładnej transkrypcji próbek dla: " + ", ".join(names) + ". Uzupełnij transkrypcję w ustawieniach głosu.")
 
         eligible_ids = {line["id"] for line in eligible}
         update_state(lambda current: {
@@ -1953,9 +2050,22 @@ def tracked_generate(model: Any, category: str, options: dict[str, Any]) -> Any:
     except Exception:
         record_runtime_stats(category, {"seconds": perf_counter() - started_at, "calls": 1, "failures": 1})
         raise
-    audio_seconds = len(audio) / float(model.tts_model.sample_rate)
+    audio_seconds = len(audio) / float(model.sample_rate)
     record_runtime_stats(category, {"seconds": perf_counter() - started_at, "audio_seconds": audio_seconds, "calls": 1})
     return audio
+
+
+def finish_generated_audio(audio: Any, sample_rate: int) -> Any:
+    import numpy
+
+    samples = numpy.asarray(audio, dtype=numpy.float32).reshape(-1)
+    minimum_samples = max(1, round(sample_rate * 0.1))
+    if samples.size < minimum_samples:
+        raise RuntimeError("Silnik zwrócił pusty lub zbyt krótki plik audio (poniżej 0,1 s).")
+    fade_samples = min(max(1, round(sample_rate * 0.02)), samples.size)
+    fade = numpy.linspace(1.0, 0.0, fade_samples, endpoint=True, dtype=numpy.float32)
+    tail_silence = numpy.zeros(round(sample_rate * 0.22), dtype=numpy.float32)
+    return numpy.concatenate((samples[:-fade_samples], samples[-fade_samples:] * fade, tail_silence))
 
 
 def runtime_snapshot() -> dict[str, Any]:
@@ -1978,8 +2088,10 @@ def runtime_snapshot() -> dict[str, Any]:
     except OSError as error:
         LOGGER.error("Nie można odczytać wersji aplikacji %s: %s", VERSION_PATH, error)
         version = "nieznana"
+    selected_engine = state_snapshot().get("tts_engine", "voxcpm2")
     return {
         "version": version,
+        "selected_engine": selected_engine,
         "server_uptime_seconds": max(0, now - APP_STARTED_AT),
         "model": {**model, "uptime_seconds": max(0, now - model["loaded_at"]) if model.get("status") == "loaded" and model.get("loaded_at") else 0},
         "gpu": gpu,
@@ -2003,7 +2115,7 @@ def runtime_snapshot() -> dict[str, Any]:
 
 def runtime_gpu_snapshot(model_loaded: bool) -> dict[str, Any]:
     global GPU_STATS_CACHE, GPU_STATS_CACHE_AT
-    unavailable = {"available": None, "name": None, "total_bytes": None, "free_bytes": None, "allocated_bytes": None, "reserved_bytes": None, "error": "Dane CUDA są odczytywane, gdy VoxCPM2 jest załadowany."}
+    unavailable = {"available": None, "name": None, "total_bytes": None, "free_bytes": None, "allocated_bytes": None, "reserved_bytes": None, "error": "Dane CUDA są odczytywane, gdy silnik TTS jest załadowany."}
     if not model_loaded:
         return unavailable
     now = perf_counter()
@@ -2040,6 +2152,53 @@ def get_runtime_status() -> dict[str, Any]:
     return runtime_snapshot()
 
 
+def release_tts_model() -> None:
+    global TTS_MODEL
+    with MODEL_LOCK:
+        old_model = TTS_MODEL
+        TTS_MODEL = None
+        del old_model
+        gc.collect()
+        if TORCH_MODULE is not None and TORCH_MODULE.cuda.is_available():
+            TORCH_MODULE.cuda.empty_cache()
+
+
+@app.put("/api/model/engine")
+def select_model_engine(payload: dict[str, Any] = Body(...)) -> dict[str, str]:
+    engine_id = payload.get("engine_id")
+    if engine_id not in TTS_ENGINES:
+        raise HTTPException(status_code=400, detail="Wybierz VoxCPM2 albo Reverb-TTS.")
+    with JOB_LOCK:
+        if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można zmienić silnika podczas generowania dialogów.")
+        with MODEL_TRANSITION_LOCK:
+            if not GENERATION_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Silnik audio jest zajęty. Spróbuj ponownie po zakończeniu bieżącej operacji.")
+            try:
+                with MODEL_STATE_LOCK:
+                    status = MODEL_STATUS["status"]
+                    if status in {"loading", "unloading"}:
+                        raise HTTPException(status_code=409, detail="Poczekaj, aż bieżąca zmiana stanu modelu się zakończy.")
+                current_engine = state_snapshot().get("tts_engine", "voxcpm2")
+                if current_engine == engine_id:
+                    return {"engine_id": engine_id, "engine_name": TTS_ENGINES[engine_id]}
+                was_loaded = status == "loaded"
+                if was_loaded:
+                    set_model_status("unloading")
+                if was_loaded:
+                    try:
+                        release_tts_model()
+                    except Exception as error:
+                        LOGGER.exception("Nie udało się zwolnić modelu przed zmianą silnika TTS.")
+                        set_model_status("error", engine_id=current_engine, loaded_at=None, device=None, last_error=str(error))
+                        raise HTTPException(status_code=500, detail="Nie udało się zwolnić bieżącego modelu. Sprawdź log serwera.") from error
+                update_state(lambda state: {**state, "tts_engine": engine_id})
+                set_model_status("unloaded", engine_id=engine_id, loaded_at=None, device=None, last_error=None)
+                return {"engine_id": engine_id, "engine_name": TTS_ENGINES[engine_id]}
+            finally:
+                GENERATION_LOCK.release()
+
+
 @app.post("/api/model/load")
 def start_model_load() -> dict[str, Any]:
     with MODEL_STATE_LOCK:
@@ -2050,16 +2209,16 @@ def start_model_load() -> dict[str, Any]:
         if MODEL_STATUS["status"] == "unloading":
             raise HTTPException(status_code=409, detail="Model jest właśnie zwalniany z pamięci.")
         set_model_status("loading", last_error=None)
-    threading.Thread(target=load_model_worker, daemon=True, name="voxcpm-model-loader").start()
+    threading.Thread(target=load_model_worker, daemon=True, name="tts-model-loader").start()
     return {"status": "loading"}
 
 
 def load_model_worker() -> None:
     try:
         with GENERATION_LOCK:
-            load_voxcpm()
+            load_selected_engine()
     except Exception as error:
-        LOGGER.exception("Nie udało się załadować VoxCPM2.")
+        LOGGER.exception("Nie udało się załadować wybranego silnika TTS.")
         set_model_status("error", last_error=str(error), loaded_at=None, device=None)
 
 
@@ -2082,17 +2241,11 @@ def unload_model() -> dict[str, Any]:
                     return {"status": "unloaded"}
                 set_model_status("unloading")
     try:
-        with MODEL_LOCK:
-            old_model = TTS_MODEL
-            TTS_MODEL = None
-            del old_model
-            gc.collect()
-            if TORCH_MODULE is not None and TORCH_MODULE.cuda.is_available():
-                TORCH_MODULE.cuda.empty_cache()
-        set_model_status("unloaded", loaded_at=None, device=None, last_error=None)
+        release_tts_model()
+        set_model_status("unloaded", engine_id=state_snapshot().get("tts_engine", "voxcpm2"), loaded_at=None, device=None, last_error=None)
         return {"status": "unloaded"}
     except Exception as error:
-        LOGGER.exception("Błąd podczas zwalniania VoxCPM2.")
+        LOGGER.exception("Błąd podczas zwalniania silnika TTS.")
         set_model_status("error", last_error=str(error), loaded_at=None, device=None)
         raise HTTPException(status_code=500, detail="Model zwolniono z pamięci, ale nie udało się wyczyścić pamięci CUDA.") from error
     finally:
@@ -2123,9 +2276,45 @@ def load_voxcpm():
         except Exception as error:
             set_model_status("error", last_error=str(error), loaded_at=None, device=None)
             raise
-        TTS_MODEL = loaded_model
-        set_model_status("loaded", loaded_at=time(), device=f"cuda:{torch_module.cuda.current_device()}", last_error=None)
+        TTS_MODEL = VoxCPM2Adapter(loaded_model)
+        set_model_status("loaded", engine_id="voxcpm2", loaded_at=time(), device=f"cuda:{torch_module.cuda.current_device()}", last_error=None)
         return TTS_MODEL
+
+
+def load_reverb():
+    global TTS_MODEL, TORCH_MODULE
+    with MODEL_LOCK:
+        if TTS_MODEL is not None:
+            return TTS_MODEL
+        os.environ.setdefault("HF_HOME", str(ROOT / ".tools" / "huggingface"))
+        set_model_status("loading", engine_id="reverb", last_error=None)
+        try:
+            import torch as torch_module
+            from reverb_tts import TTS
+
+            TORCH_MODULE = torch_module
+            if not torch_module.cuda.is_available():
+                raise RuntimeError("Reverb-TTS wymaga dostępnego CUDA; nie uruchamiam generowania na CPU.")
+            loaded_model = TTS.from_pretrained(
+                "software-mansion/Reverb-TTS",
+                variant="fp16",
+                revision=REVERB_REVISION,
+                device="cuda",
+                dtype=torch_module.float16,
+            )
+        except Exception as error:
+            set_model_status("error", engine_id="reverb", last_error=str(error), loaded_at=None, device=None)
+            raise
+        TTS_MODEL = ReverbTTSAdapter(loaded_model)
+        set_model_status("loaded", engine_id="reverb", loaded_at=time(), device=f"cuda:{torch_module.cuda.current_device()}", last_error=None)
+        return TTS_MODEL
+
+
+def load_selected_engine():
+    engine_id = state_snapshot().get("tts_engine", "voxcpm2")
+    if engine_id == "reverb":
+        return load_reverb()
+    return load_voxcpm()
 
 
 def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: dict[str, Any]) -> None:
@@ -2133,17 +2322,21 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
         JOBS[job_id] = {**JOBS[job_id], "state": "running"}
     try:
         with GENERATION_LOCK:
-            model = load_voxcpm()
+            engine_id = generation_state.get("tts_engine", "voxcpm2")
+            model = load_selected_engine()
+            if model.engine_id != engine_id:
+                raise RuntimeError("Silnik został zmieniony po dodaniu zadania do kolejki.")
             import soundfile as soundfile
 
-            tokenizer = model.tts_model.text_tokenizer
             tokens_by_line = {
                 line["id"]: sum(
-                    len(tokenizer(generation_options(
+                    model.count_tokens(engine_generation_options(
+                        engine_id,
+                        model,
                         segment["text"],
                         profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), generation_state)[0] or {},
                         profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), generation_state)[1],
-                    )["text"]))
+                    )["text"])
                     for segment in line_voice_segments(line, line["polish_text"])
                 )
                 for line in lines
@@ -2158,7 +2351,7 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                 try:
                     import numpy
 
-                    sample_rate = model.tts_model.sample_rate
+                    sample_rate = model.sample_rate
                     audio_parts = []
                     segments = line_voice_segments(line, line["polish_text"])
                     for segment in segments:
@@ -2166,8 +2359,12 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                         profile, reference_path, _ = profile_reference(segment_speaker, generation_state)
                         if not reference_path:
                             raise RuntimeError("Brak próbki głosu dla " + ("narratora." if segment_speaker == NARRATOR_PROFILE_ID else "postaci."))
-                        rendered = tracked_generate(model, "dialogue", generation_options(segment["text"], profile or {}, reference_path))
-                        audio_parts.append(numpy.asarray(rendered, dtype=numpy.float32).reshape(-1))
+                        options = engine_generation_options(engine_id, model, segment["text"], profile or {}, reference_path)
+                        rendered = tracked_generate(model, "dialogue", options)
+                        rendered_audio = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)
+                        if rendered_audio.size < round(sample_rate * 0.1):
+                            raise RuntimeError("Silnik zwrócił pusty lub zbyt krótki segment audio (poniżej 0,1 s).")
+                        audio_parts.append(rendered_audio)
                     if not audio_parts:
                         raise RuntimeError("Kwestia nie zawiera segmentu do wygenerowania.")
                     pause = numpy.zeros(round(sample_rate * 0.18), dtype=numpy.float32)
@@ -2176,7 +2373,7 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                         if part_index:
                             joined_parts.append(pause)
                         joined_parts.append(part)
-                    combined = numpy.concatenate(joined_parts)
+                    combined = finish_generated_audio(numpy.concatenate(joined_parts), sample_rate)
                     destination = generated_path(line)
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     temporary = destination.with_name(destination.stem + ".tmp.wav")
