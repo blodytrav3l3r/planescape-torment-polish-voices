@@ -37,6 +37,8 @@ const ui = {
   runtimeTimer: 0,
   runtimeRequestId: 0,
   engineId: "voxcpm2",
+  globalInferenceSteps: 30,
+  voiceStepsChanged: false,
   modelStatus: "unloaded",
   engineChangeInProgress: false,
   missingOnly: false,
@@ -143,6 +145,7 @@ function renderRuntime(data) {
       : engineId === "reverb"
         ? "Wagi FP16 pobiorą się z Hugging Face przy pierwszym załadowaniu."
         : "Model VoxCPM2 działa z lokalnego cache i wymaga CUDA.";
+  byId("projectQualityControl").hidden = engineId !== "voxcpm2";
   document.querySelectorAll(".engine-specific-control[data-engine]").forEach((control) => {
     control.hidden = control.dataset.engine !== engineId;
   });
@@ -190,6 +193,33 @@ async function refreshRuntime() {
       window.clearTimeout(ui.runtimeTimer);
       ui.runtimeTimer = window.setTimeout(refreshRuntime, 4000);
     }
+  }
+}
+
+async function refreshProjectVoiceQuality() {
+  const data = await api("/api/voice-settings/quality");
+  ui.globalInferenceSteps = data.inference_steps;
+  byId("projectVoiceSteps").value = String(data.inference_steps);
+  byId("projectVoiceStepsValue").textContent = String(data.inference_steps);
+}
+
+async function applyProjectVoiceQuality() {
+  const button = byId("applyProjectVoiceSteps");
+  const inferenceSteps = Number.parseInt(byId("projectVoiceSteps").value, 10);
+  button.disabled = true;
+  try {
+    const result = await api("/api/voice-settings/quality", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ inference_steps: inferenceSteps }),
+    });
+    ui.globalInferenceSteps = result.inference_steps;
+    await refreshCharacters();
+    showToast("Ustawiono " + result.inference_steps + " kroków jakości dla całego projektu.");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -402,13 +432,13 @@ function renderVoiceProfile() {
   byId("referenceLanguage").value = profile.reference_language || "en";
   byId("referenceLanguage").disabled = profile.kind === "mod";
   byId("referenceLanguage").title = profile.kind === "mod" ? "Nagrania z angielskiej wersji moda mają język referencji en." : "Wybierz język, w którym nagrano próbkę referencyjną.";
-  const controls = profile.controls || { mode: "controlled", accent: "polish", pitch: "natural", timbre: "", style: "", inference_steps: 30, cfg_value: 2, normalize: false, retry_badcase: true, retry_badcase_max_times: 3, retry_badcase_ratio_threshold: 6 };
+  const controls = profile.controls || { mode: "controlled", accent: "polish", pitch: "natural", timbre: "", style: "", inference_steps: ui.globalInferenceSteps, cfg_value: 2, normalize: false, retry_badcase: true, retry_badcase_max_times: 3, retry_badcase_ratio_threshold: 6 };
   byId("voiceMode").value = controls.mode || "controlled";
   byId("voiceAccent").value = controls.accent || "polish";
   byId("voicePitch").value = controls.pitch || "natural";
   byId("voiceTimbre").value = controls.timbre || "";
   byId("voiceStyle").value = controls.style || "";
-  byId("voiceSteps").value = controls.inference_steps ?? 30;
+  byId("voiceSteps").value = controls.inference_steps ?? ui.globalInferenceSteps;
   byId("voiceCfg").value = controls.cfg_value ?? 2;
   byId("voiceNormalize").checked = controls.normalize ?? false;
   byId("voiceRetry").checked = controls.retry_badcase ?? true;
@@ -424,7 +454,7 @@ function renderVoiceProfile() {
   byId("previewVoiceSample").disabled = !character.audio_url;
   byId("generateVoiceSample").disabled = !character.audio_url;
   const previewSteps = Math.min(4, Number(byId("reverbSteps").value));
-  byId("previewVoiceSample").textContent = ui.engineId === "reverb" ? "Szybki podgląd · " + previewSteps + (previewSteps === 1 ? " krok" : " kroki") : "Szybki podgląd · 6 kroków";
+  byId("previewVoiceSample").textContent = ui.engineId === "reverb" ? "Szybki podgląd · " + previewSteps + (previewSteps === 1 ? " krok" : " kroki") : "Szybki podgląd · 10 kroków";
   byId("voiceReferenceHint").textContent = ui.engineId === "reverb"
     ? "Reverb wymaga dokładnej transkrypcji i języka oryginalnego nagrania. Dla najlepszych wyników użyj czystej próbki 3–10 sekund."
     : isNarrator
@@ -822,7 +852,7 @@ function renderVoiceSamples(samples) {
   panel.hidden = !samples.length;
   panel.innerHTML = samples.map((sample) => {
     const sampleEngine = sample.engine_id === "reverb" ? "Reverb-TTS" : "VoxCPM2";
-    const steps = sample.engine_id === "reverb" ? Math.min(4, Number(sample.controls?.reverb_steps || 8)) : 6;
+    const steps = sample.engine_id === "reverb" ? Math.min(4, Number(sample.controls?.reverb_steps || 8)) : 10;
     const sampleLabel = sample.preview ? "SZYBKI PODGLĄD · " + steps + (steps === 1 ? " KROK" : " KROKI") + " · " + sampleEngine : "PRÓBKA KANDYDUJĄCA · " + sampleEngine;
     return '<article class="voice-sample-card"><div><span class="label">' + sampleLabel + ' · ' + escapeHtml(sample.created_at || "") + (Number.isFinite(sample.generation_seconds) ? ' · ' + escapeHtml(String(sample.generation_seconds)) + ' s' : "") + '</span><p>' + escapeHtml(sample.text) + '</p>' + audioControl(sample.audio_url, "Polska próbka głosu") + '</div><div class="voice-sample-actions"><button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '">' + activateLabel + '</button><button class="button button-quiet button-danger" data-delete-sample="' + escapeHtml(sample.id) + '">Usuń próbkę</button></div></article>';
   }).join("");
@@ -830,7 +860,7 @@ function renderVoiceSamples(samples) {
   panel.querySelectorAll("[data-delete-sample]").forEach((button) => button.addEventListener("click", () => deleteVoiceSample(button.dataset.deleteSample)));
 }
 
-function voiceControlsPayload() {
+function voiceControlsPayload(inferenceStepsChanged = ui.voiceStepsChanged) {
   return {
     mode: byId("voiceMode").value,
     accent: byId("voiceAccent").value,
@@ -838,6 +868,7 @@ function voiceControlsPayload() {
     timbre: byId("voiceTimbre").value.trim(),
     style: byId("voiceStyle").value.trim(),
     inference_steps: Number.parseInt(byId("voiceSteps").value, 10),
+    inference_steps_changed: inferenceStepsChanged,
     cfg_value: Number.parseFloat(byId("voiceCfg").value),
     normalize: byId("voiceNormalize").checked,
     retry_badcase: byId("voiceRetry").checked,
@@ -861,8 +892,11 @@ function fastPreviewText(text) {
 async function saveVoiceSettings() {
   const character = activeVoiceProfile();
   if (!character) return;
+  const inferenceStepsChanged = ui.voiceStepsChanged;
+  ui.voiceStepsChanged = false;
   try {
-    const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(voiceControlsPayload()) });
+    const payload = voiceControlsPayload(inferenceStepsChanged);
+    const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     if (character.speaker_id === "narrator") ui.narratorProfile = result;
     else ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: result.voice_reference, voice_reference_audit: result.reference_audit } : item);
     showToast("Zapisano ustawienia wymowy i głosu.");
@@ -939,8 +973,9 @@ function renderDialogues() {
     return;
   }
   list.innerHTML = ui.items.map((line) => {
-    const statusLabels = { waiting: "OCZEKUJE", queued: "W KOLEJCE", generating: "GENEROWANIE", generated: "GOTOWE", approved: "ZATWIERDZONE", error: "BŁĄD", silent: "CISZA" };
+    const statusLabels = { waiting: "OCZEKUJE", queued: "W KOLEJCE", generating: "GENEROWANIE", generated: "GOTOWE", stale: "NIEAKTUALNE", approved: "ZATWIERDZONE", error: "BŁĄD", silent: "CISZA" };
     const status = line.status || "waiting";
+    const statusTitle = status === "stale" ? ' title="Zachowane audio różni się od aktualnego podpisu tekstu lub ustawień. Po odsłuchu możesz je zatwierdzić i użyć w paczce."' : "";
     const conflict = line.mapping_conflict ? '<span class="conflict-tag" title="Do paczki trafi ResRef ' + escapeHtml(line.canonical_resref || "brak") + ', ostatnio przypisany w TP2 moda EN.">STRREF WSPÓŁDZIELONY · ' + escapeHtml(line.canonical_speaker_id || "brak wyboru") + ' / ' + escapeHtml(line.canonical_resref || "brak") + '</span>' : "";
     const longResref = line.resref_exceeds_limit ? '<span class="long-resref-tag" title="Oryginalny ResRef moda EN: ' + escapeHtml(line.resref) + '. Do paczki zostanie użyty bezkolizyjny ResRef: ' + escapeHtml(line.package_resref) + '.">RESREF ŹRÓDŁOWY ' + escapeHtml(line.resref) + ' → PACZKA ' + escapeHtml(line.package_resref) + '</span>' : "";
     const translationStatus = line.excluded ? '<span class="conflict-tag">WYKLUCZONA Z PACZKI</span>' : line.silent_audio ? '<span class="group-tag">PUSTY WĘZEŁ · KROPKA · CISZA</span>' : line.polish_text_missing ? '<span class="conflict-tag">BRAK POLSKIEGO TEKSTU</span>' : line.translation_overridden ? '<span class="group-tag">TEKST POPRAWIONY</span>' : "";
@@ -954,11 +989,13 @@ function renderDialogues() {
       ? '<span class="voice-route-tag" title="Głosy używane w kolejności podczas generowania">GŁOSY · ' + escapeHtml(line.voice_segments.map((segment) => segment.speaker_name).join(" → ")) + '</span>'
       : "";
     const useVoice = '<button class="voice-use" data-voice-line="' + escapeHtml(line.id) + '" title="Ustaw oryginalne nagranie jako próbkę tej postaci">Ustaw jako próbkę postaci</button>';
-    const approve = line.reviewable_audio || status === "approved" ? '<button class="approve-button' + (status === "approved" ? " is-approved" : "") + '" data-review="' + escapeHtml(line.id) + '" data-approved="' + (status === "approved") + '">' + (status === "approved" ? "Cofnij zatwierdzenie" : "Zatwierdź próbkę") + '</button>' : "";
+    const approveLabel = status === "approved" ? "Cofnij zatwierdzenie" : status === "stale" ? "Zatwierdź zapisane audio" : "Zatwierdź próbkę";
+    const canApprove = status === "approved" || (line.reviewable_audio && status !== "queued" && status !== "generating");
+    const approve = canApprove ? '<button class="approve-button' + (status === "approved" ? " is-approved" : "") + '" data-review="' + escapeHtml(line.id) + '" data-approved="' + (status === "approved") + '" title="' + (status === "stale" ? "Odsłuchaj zachowane nagranie i zatwierdź je do paczki mimo różnicy ustawień." : "") + '">' + approveLabel + '</button>' : "";
     const original = line.original_audio_url ? audioControl(line.original_audio_url, "Oryginalne audio: " + line.speaker_name) : '<span class="audio-empty">brak oryginalnego audio</span>';
-    const generated = line.generated_audio_url ? audioControl(line.generated_audio_url, "Polskie audio: " + line.speaker_name) : line.silent_audio ? '<span class="audio-empty">cisza · plik powstanie w paczce</span>' : '<span class="audio-empty">nie wygenerowano</span>';
+    const generated = line.generated_audio_url ? audioControl(line.generated_audio_url, (status === "stale" ? "Zapisane polskie audio (nieaktualne): " : "Polskie audio: ") + line.speaker_name) : line.silent_audio ? '<span class="audio-empty">cisza · plik powstanie w paczce</span>' : '<span class="audio-empty">nie wygenerowano</span>';
     return '<article class="dialogue-card card-surface" data-line="' + escapeHtml(line.id) + '">' +
-      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + voiceRoute + conflict + longResref + translationStatus + '<span class="status-tag ' + status + '">' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
+      '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + voiceRoute + conflict + longResref + translationStatus + '<span class="status-tag ' + status + '"' + statusTitle + '>' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
       '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST ŹRÓDŁOWY · pl_PL/dialog.tlk</span></div><div class="line-text">' + escapeHtml(line.source_polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' + translationControls +
       '<div class="audio-row"><div class="audio-cell"><span class="label">ORYGINAŁ</span>' + original + '</div><div class="audio-cell"><span class="label">POLSKI PODGLĄD</span>' + generated + approve + '</div></div></article>';
   }).join("");
@@ -1342,7 +1379,16 @@ byId("voiceAccent").addEventListener("change", saveVoiceSettings);
 byId("voicePitch").addEventListener("change", saveVoiceSettings);
 byId("voiceTimbre").addEventListener("change", saveVoiceSettings);
 byId("voiceStyle").addEventListener("change", saveVoiceSettings);
-["voiceSteps", "voiceCfg", "voiceRetryCount", "voiceRetryRatio", "reverbSteps", "reverbSpeed"].forEach((id) => {
+byId("projectVoiceSteps").addEventListener("input", () => {
+  byId("projectVoiceStepsValue").textContent = byId("projectVoiceSteps").value;
+});
+byId("applyProjectVoiceSteps").addEventListener("click", applyProjectVoiceQuality);
+byId("voiceSteps").addEventListener("input", updateVoiceRangeLabels);
+byId("voiceSteps").addEventListener("change", () => {
+  ui.voiceStepsChanged = true;
+  saveVoiceSettings();
+});
+["voiceCfg", "voiceRetryCount", "voiceRetryRatio", "reverbSteps", "reverbSpeed"].forEach((id) => {
   byId(id).addEventListener("input", updateVoiceRangeLabels);
   byId(id).addEventListener("change", saveVoiceSettings);
 });
@@ -1355,7 +1401,7 @@ byId("generateVoiceSample").addEventListener("click", () => generateVoiceSample(
 async function init() {
   refreshRuntime();
   try {
-    await Promise.all([refreshSummary(), refreshCharacters(), refreshPackageReadiness()]);
+    await Promise.all([refreshSummary(), refreshCharacters(), refreshPackageReadiness(), refreshProjectVoiceQuality()]);
     renderCharacters();
     await refreshDialogues();
   } catch (error) {

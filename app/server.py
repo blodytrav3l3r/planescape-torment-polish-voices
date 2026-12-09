@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 
 from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config
-from app.voice_segments import split_voice_segments
+from app.voice_segments import split_text_for_synthesis, split_voice_segments
 from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 
 
@@ -53,13 +53,15 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
 DEFAULT_VOICE_CONTROLS = {"mode": "controlled", "accent": "polish", "pitch": "natural", "timbre": "", "style": "", "inference_steps": 30, "cfg_value": 2.0, "normalize": False, "retry_badcase": True, "retry_badcase_max_times": 3, "retry_badcase_ratio_threshold": 6.0, "reverb_steps": 8, "reverb_speed": 1.0, "reverb_remasking": True}
+DEFAULT_GLOBAL_INFERENCE_STEPS = 30
+VOICE_QUALITY_VERSION = 5
 TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS"}
 REVERB_REVISION = "v1.0.0"
 MAX_SAMPLE_TEXT = 1200
 MAX_PREVIEW_TEXT = 240
-PREVIEW_INFERENCE_STEPS = 6
+PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
-VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v1"
+VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v3-chunked"
 LOGGER = logging.getLogger(__name__)
 
 GAME_NOTE_PATTERN = re.compile(r"\s*\^NNOTE:.*?(?:\^-|$)", re.IGNORECASE | re.DOTALL)
@@ -71,7 +73,7 @@ STRETCHED_WORD_START_PATTERN = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 STRETCHED_LETTER_SEPARATOR_PATTERN = re.compile(
-    r"(?<!\w)(?P<letter>[^\W\d_])(?P=letter){1,}(?=[,;:])",
+    r"(?<!\w)(?P<letter>[^\W\d_])(?P=letter){1,}[,;:]\s*",
     re.IGNORECASE | re.UNICODE,
 )
 STRETCHED_LETTER_PATTERN = re.compile(r"([^\W\d_])\1{2,}", re.IGNORECASE | re.UNICODE)
@@ -115,7 +117,7 @@ def valid_voice_controls_shape(controls: Any) -> bool:
         return False
     if any(key in controls and (not isinstance(controls[key], str) or len(controls[key]) > 240) for key in ("timbre", "style")):
         return False
-    integer_ranges = {"inference_steps": (4, 30), "retry_badcase_max_times": (0, 5), "reverb_steps": (1, 32)}
+    integer_ranges = {"inference_steps": (4, 50), "retry_badcase_max_times": (0, 5), "reverb_steps": (1, 32)}
     if any(key in controls and (isinstance(controls[key], bool) or not isinstance(controls[key], int) or not low <= controls[key] <= high) for key, (low, high) in integer_ranges.items()):
         return False
     number_ranges = {"cfg_value": (1.0, 3.0), "retry_badcase_ratio_threshold": (1.0, 20.0), "reverb_speed": (0.7, 1.3)}
@@ -136,10 +138,18 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "excluded_strrefs": list,
         "included_strrefs": list,
         "tts_engine": str,
+        "global_inference_steps": int,
+        "voice_quality_version": int,
     }
     if any(key in state and not isinstance(state[key], expected_type) for key, expected_type in expected_types.items()):
         return False
     if state.get("tts_engine", "voxcpm2") not in TTS_ENGINES:
+        return False
+    global_steps = state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)
+    if isinstance(global_steps, bool) or not isinstance(global_steps, int) or not 4 <= global_steps <= 50:
+        return False
+    quality_version = state.get("voice_quality_version", 1)
+    if isinstance(quality_version, bool) or not isinstance(quality_version, int) or quality_version not in {1, 2, 3, 4, 5}:
         return False
     for key in ("selected_ids", "approved_ids"):
         if not all(isinstance(line_id, str) for line_id in state.get(key, [])):
@@ -238,7 +248,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "tts_engine": "voxcpm2"}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -256,6 +266,8 @@ def read_state() -> dict[str, Any]:
         "excluded_strrefs": state.get("excluded_strrefs", []),
         "included_strrefs": state.get("included_strrefs", []),
         "tts_engine": state.get("tts_engine", "voxcpm2"),
+        "global_inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS),
+        "voice_quality_version": state.get("voice_quality_version", 1),
     }
 
 
@@ -320,11 +332,16 @@ def default_reference(speaker_id: str) -> dict[str, Any] | None:
         line = next((item for item in LINES_BY_CHARACTER.get(speaker_id, []) if item["original_audio"]), None)
     if not line:
         return None
-    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "reference_language": "en", "controls": DEFAULT_VOICE_CONTROLS}
+    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "reference_language": "en", "controls": project_default_voice_controls()}
+
+
+def project_default_voice_controls() -> dict[str, Any]:
+    state = state_snapshot()
+    return {**DEFAULT_VOICE_CONTROLS, "inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)}
 
 
 def normalized_voice_controls(payload: dict[str, Any], fallback: dict[str, Any] | None = None) -> dict[str, Any]:
-    current = fallback or DEFAULT_VOICE_CONTROLS
+    current = fallback or project_default_voice_controls()
     mode = payload.get("mode", current.get("mode", "controlled"))
     accent = payload.get("accent", current.get("accent", "polish"))
     pitch = payload.get("pitch", current.get("pitch", "natural"))
@@ -342,17 +359,17 @@ def normalized_voice_controls(payload: dict[str, Any], fallback: dict[str, Any] 
     if len(timbre) > 240 or len(style) > 240:
         raise HTTPException(status_code=400, detail="Opis barwy lub stylu może mieć maksymalnie 240 znaków.")
     try:
-        current_steps = min(max(int(current.get("inference_steps", 30)), 4), 30)
+        current_steps = min(max(int(current.get("inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)), 4), 50)
         inference_steps = int(payload.get("inference_steps", current_steps))
         cfg_value = float(payload.get("cfg_value", current.get("cfg_value", 2.0)))
-        retry_badcase_max_times = int(payload.get("retry_badcase_max_times", current.get("retry_badcase_max_times", 3)))
+        retry_badcase_max_times = int(payload.get("retry_badcase_max_times", current.get("retry_badcase_max_times", DEFAULT_VOICE_CONTROLS["retry_badcase_max_times"])))
         retry_badcase_ratio_threshold = float(payload.get("retry_badcase_ratio_threshold", current.get("retry_badcase_ratio_threshold", 6.0)))
         reverb_steps = int(payload.get("reverb_steps", current.get("reverb_steps", 8)))
         reverb_speed = float(payload.get("reverb_speed", current.get("reverb_speed", 1.0)))
     except (OverflowError, TypeError, ValueError) as error:
         raise HTTPException(status_code=400, detail="Nieprawidłowa wartość jakości lub CFG.") from error
-    if isinstance(payload.get("inference_steps"), bool) or not 4 <= inference_steps <= 30:
-        raise HTTPException(status_code=400, detail="Liczba kroków musi mieścić się w zalecanym zakresie 4–30.")
+    if isinstance(payload.get("inference_steps"), bool) or not 4 <= inference_steps <= 50:
+        raise HTTPException(status_code=400, detail="Liczba kroków musi mieścić się w zakresie 4–50.")
     if not math.isfinite(cfg_value) or not 1.0 <= cfg_value <= 3.0:
         raise HTTPException(status_code=400, detail="Wartość CFG musi mieścić się w zakresie 1,0–3,0.")
     normalize = payload.get("normalize", current.get("normalize", False))
@@ -391,12 +408,30 @@ def reference_language(payload: dict[str, Any], fallback: str = "en") -> str:
 
 def migrate_voice_quality_defaults() -> None:
     state = state_snapshot()
-    migrated_profiles = {
-        speaker_id: {**profile, "controls": normalized_voice_controls({}, profile.get("controls"))}
-        for speaker_id, profile in state["voice_profiles"].items()
-    }
-    if migrated_profiles != state["voice_profiles"]:
-        update_state(lambda current: {**current, "voice_profiles": migrated_profiles})
+    quality_version = state.get("voice_quality_version", 1)
+    migration_needed = quality_version < VOICE_QUALITY_VERSION
+    migrated_profiles = {}
+    for speaker_id, profile in state["voice_profiles"].items():
+        controls = normalized_voice_controls({}, profile.get("controls"))
+        if migration_needed:
+            controls = {**controls, "inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS}
+        migrated_profiles[speaker_id] = {**profile, "controls": controls}
+    migrated_samples = {}
+    for speaker_id, samples in state["voice_samples"].items():
+        migrated_samples[speaker_id] = [
+            {
+                **sample,
+                "controls": {**normalized_voice_controls({}, sample.get("controls")), "inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS},
+            }
+            if migration_needed
+            else sample
+            for sample in samples
+        ]
+    global_steps = state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)
+    if migration_needed:
+        global_steps = DEFAULT_GLOBAL_INFERENCE_STEPS
+    if migrated_profiles != state["voice_profiles"] or migrated_samples != state["voice_samples"] or migration_needed or global_steps != state.get("global_inference_steps"):
+        update_state(lambda current: {**current, "voice_profiles": migrated_profiles, "voice_samples": migrated_samples, "global_inference_steps": global_steps, "voice_quality_version": VOICE_QUALITY_VERSION})
 
 
 migrate_voice_quality_defaults()
@@ -404,7 +439,7 @@ migrate_voice_quality_defaults()
 
 def voice_instruction(controls: dict[str, Any]) -> str:
     parts = [
-        "Read every word exactly as written. Do not omit, add, or repeat words. Use Polish phonetics for Polish spelling.",
+        "Read the Polish text clearly and exactly.",
         "Speak in Polish with natural standard Polish pronunciation and no English accent."
         if controls.get("accent", "polish") == "polish"
         else "Speak in Polish and preserve the accent of the voice reference.",
@@ -424,8 +459,6 @@ def voice_instruction(controls: dict[str, Any]) -> str:
 
 def controlled_text(text: str, controls: dict[str, Any]) -> str:
     instruction = voice_instruction(controls)
-    if has_stretched_letter_marker(text):
-        instruction += " Pronounce repeated letters as an elongated sound, then keep a short expressive pause before the complete following word. Do not spell individual letters or stutter."
     return f"({instruction}){text}"
 
 
@@ -453,15 +486,13 @@ def clean_tts_text(text: str) -> str:
 
 
 def clean_target_tts_text(text: str) -> str:
-    separated_repeated_letters = STRETCHED_WORD_START_PATTERN.sub(
-        lambda match: f"{match.group('run')}, {match.group('letter')}{match.group('rest')}",
-        text,
+    without_separator_markers = STRETCHED_LETTER_SEPARATOR_PATTERN.sub("", text)
+    normalized_word_starts = STRETCHED_WORD_START_PATTERN.sub(
+        lambda match: match.group("letter") + match.group("rest"),
+        without_separator_markers,
     )
-    return clean_tts_text(separated_repeated_letters)
-
-
-def has_stretched_letter_marker(text: str) -> bool:
-    return bool(STRETCHED_LETTER_PATTERN.search(text) or STRETCHED_LETTER_SEPARATOR_PATTERN.search(text))
+    normalized_repetitions = STRETCHED_LETTER_PATTERN.sub(r"\1", normalized_word_starts)
+    return clean_tts_text(normalized_repetitions)
 
 
 def _replace_ellipsis(match: re.Match[str]) -> str:
@@ -572,6 +603,17 @@ def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]
         segment
         for segment in split_voice_segments(text, speaker_id)
         if clean_tts_text(segment["text"])
+    ]
+
+
+def line_synthesis_segments(line: dict[str, Any], text: str, engine_id: str) -> list[dict[str, Any]]:
+    segments = line_voice_segments(line, text)
+    if engine_id != "voxcpm2":
+        return segments
+    return [
+        {**segment, "text": chunk}
+        for segment in segments
+        for chunk in split_text_for_synthesis(segment["text"])
     ]
 
 
@@ -862,8 +904,6 @@ def generation_signature(line: dict[str, Any], text: str, state: dict[str, Any])
         "segments": segments,
         "profiles": {speaker_id: voice_profile_signature(speaker_id, state) for speaker_id in speaker_ids},
     }
-    if any(has_stretched_letter_marker(clean_target_tts_text(segment["text"])) for segment in segments):
-        payload["stretched_letter_pronunciation"] = "separator-v1"
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -892,6 +932,16 @@ def effective_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
 
 def is_silent_strref(line: dict[str, Any], state: dict[str, Any]) -> bool:
     return line["strref"] in PROJECT_SILENT_STRREFS and effective_polish_text(line, state).strip() == "."
+
+
+def has_saved_generated_audio(line: dict[str, Any], state: dict[str, Any]) -> bool:
+    return not is_silent_strref(line, state) and generated_path(line).is_file()
+
+
+def audio_ready_for_package(line: dict[str, Any], state: dict[str, Any]) -> bool:
+    if current_generated_audio(line, state):
+        return True
+    return line["id"] in state["approved_ids"] and has_saved_generated_audio(line, state)
 
 
 def line_is_selectable_for_package(line: dict[str, Any], state: dict[str, Any]) -> bool:
@@ -927,7 +977,7 @@ def active_audio(line: dict[str, Any], state: dict[str, Any] | None = None) -> P
     if is_silent_strref(line, selected_state):
         return None
     generated = generated_path(line)
-    if current_generated_audio(line, selected_state):
+    if generated.is_file():
         return generated
     pilot = pilot_path(line)
     return pilot if pilot and pilot.is_file() else None
@@ -939,9 +989,11 @@ def line_status(line: dict[str, Any], state: dict[str, Any]) -> str:
         return job_status
     if is_silent_strref(line, state):
         return "silent"
-    if line["id"] in state["approved_ids"]:
+    if line["id"] in state["approved_ids"] and has_saved_generated_audio(line, state):
         return "approved"
-    return "generated" if current_generated_audio(line, state) else "waiting"
+    if current_generated_audio(line, state):
+        return "generated"
+    return "stale" if has_saved_generated_audio(line, state) else "waiting"
 
 
 def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
@@ -967,7 +1019,7 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         "package_resref": package_resref(line),
         "selected": line["id"] in state["selected_ids"],
         "status": line_status(line, state),
-        "reviewable_audio": current_generated_audio(line, state),
+        "reviewable_audio": has_saved_generated_audio(line, state),
         "original_audio_url": f"/api/media/original/{line['id']}" if line["original_audio"] else None,
         "generated_audio_url": f"/api/media/generated/{line['id']}" if audio else None,
         "voice_segments": voice_segments,
@@ -977,10 +1029,11 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
 def counts_for_lines(lines: list[dict[str, Any]]) -> dict[str, int]:
     state = state_snapshot()
     approved_ids = set(state["approved_ids"])
-    current_audio = [current_generated_audio(line, state) for line in lines]
-    generated = sum(current_audio)
-    approved = sum(line["id"] in approved_ids for line in lines)
-    to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(lines, current_audio))
+    saved_audio = [has_saved_generated_audio(line, state) for line in lines]
+    ready_audio = [audio_ready_for_package(line, state) for line in lines]
+    generated = sum(ready_audio)
+    approved = sum(has_audio and line["id"] in approved_ids for line, has_audio in zip(lines, saved_audio))
+    to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(lines, saved_audio))
     return {"total": len(lines), "generated": generated, "approved": approved, "to_review": to_review}
 
 
@@ -1003,7 +1056,7 @@ def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
     excluded = excluded_strrefs(state)
     included = [line for line in rows if line["strref"] not in excluded]
     missing_text = [line for line in included if not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state)]
-    missing_audio = [line for line in included if not is_silent_strref(line, state) and not generated_audio_is_current(line, effective_polish_text(line, state), state)]
+    missing_audio = [line for line in included if not is_silent_strref(line, state) and not audio_ready_for_package(line, state)]
     resref_texts: dict[str, set[tuple[str, bool]]] = {}
     for line in included:
         key = package_resref(line)
@@ -1022,7 +1075,7 @@ def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
     if missing_text:
         blockers.append({"code": "missing_text", "count": len(missing_text), "message": "Uzupełnij lub wyklucz wszystkie brakujące teksty polskie."})
     if missing_audio:
-        blockers.append({"code": "missing_audio", "count": len(missing_audio), "message": "Wygeneruj wszystkie polskie nagrania dla kwestii uwzględnianych w paczce."})
+        blockers.append({"code": "missing_audio", "count": len(missing_audio), "message": "Wygeneruj brakujące nagrania albo odsłuchaj i zatwierdź zachowane pliki audio."})
     if conflicting_resrefs:
         blockers.append({"code": "conflicting_resref", "count": conflicting_resrefs, "message": "Ten sam ResRef ma różne polskie teksty; gra nie może odtworzyć dwóch plików pod tą samą nazwą."})
     if colliding_resrefs:
@@ -1058,8 +1111,8 @@ def write_package_component(group_id: str, component: int, rows: list[dict[str, 
         resref = package_resref(line)
         text = effective_polish_text(line, state).replace("~", "~~")
         silent_audio = is_silent_strref(line, state)
-        if not silent_audio and not generated_audio_is_current(line, effective_polish_text(line, state), state):
-            raise RuntimeError(f"Nagranie dla StrRef {strref} zmieniło się podczas kompilacji.")
+        if not silent_audio and not audio_ready_for_package(line, state):
+            raise RuntimeError(f"Nagranie dla StrRef {strref} nie jest aktualne ani ręcznie zatwierdzone.")
         tra_lines.append(f"@{strref} = ~{text}~ [{resref}]")
         tp2.append(f"STRING_SET {strref} @{strref}")
         if resref not in copied_resrefs:
@@ -1165,6 +1218,39 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
+@app.get("/api/voice-settings/quality")
+def get_project_voice_quality() -> dict[str, int]:
+    state = state_snapshot()
+    return {"inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)}
+
+
+@app.put("/api/voice-settings/quality")
+def set_project_voice_quality(payload: dict[str, Any] = Body(...)) -> dict[str, int]:
+    inference_steps = payload.get("inference_steps")
+    if isinstance(inference_steps, bool) or not isinstance(inference_steps, int) or not 4 <= inference_steps <= 50:
+        raise HTTPException(status_code=400, detail="Globalna liczba kroków musi mieścić się w zakresie 4–50.")
+    def apply_quality(state: dict[str, Any]) -> dict[str, Any]:
+        profiles = {
+            speaker_id: {
+                **profile,
+                "controls": {**normalized_voice_controls({}, profile.get("controls")), "inference_steps": inference_steps},
+            }
+            for speaker_id, profile in state["voice_profiles"].items()
+        }
+        return {
+            **state,
+            "voice_profiles": profiles,
+            "global_inference_steps": inference_steps,
+            "voice_quality_version": VOICE_QUALITY_VERSION,
+        }
+
+    with JOB_LOCK:
+        if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można zmienić jakości projektu podczas generowania.")
+        updated = update_state(apply_quality)
+    return {"inference_steps": updated["global_inference_steps"]}
+
+
 @app.middleware("http")
 async def protect_local_mutations(request: Request, call_next):
     origin = request.headers.get("origin")
@@ -1185,10 +1271,13 @@ def home() -> FileResponse:
 @app.get("/api/summary")
 def summary() -> dict[str, Any]:
     state = state_snapshot()
-    generated = sum(current_generated_audio(line, state) for line in LINES)
-    approved = sum(line["id"] in state["approved_ids"] for line in LINES)
-    to_review = sum(current_generated_audio(line, state) and line["id"] not in state["approved_ids"] for line in LINES)
-    completed = sum(current_generated_audio(line, state) or is_silent_strref(line, state) for line in LINES)
+    saved_audio = [has_saved_generated_audio(line, state) for line in LINES]
+    ready_audio = [audio_ready_for_package(line, state) for line in LINES]
+    generated = sum(ready_audio)
+    approved_ids = set(state["approved_ids"])
+    approved = sum(has_audio and line["id"] in approved_ids for line, has_audio in zip(LINES, saved_audio))
+    to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(LINES, saved_audio))
+    completed = sum(has_audio or is_silent_strref(line, state) for line, has_audio in zip(LINES, ready_audio))
     queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
     group_stats = []
     for group_id, group_name in (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi")):
@@ -1311,9 +1400,9 @@ def dialogues(
         raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
     filtered = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
     if audio_status == "review":
-        filtered = [line for line in filtered if line["id"] not in state["approved_ids"] and current_generated_audio(line, state)]
+        filtered = [line for line in filtered if line["id"] not in state["approved_ids"] and has_saved_generated_audio(line, state)]
     elif audio_status == "approved":
-        filtered = [line for line in filtered if line["id"] in state["approved_ids"]]
+        filtered = [line for line in filtered if line["id"] in state["approved_ids"] and has_saved_generated_audio(line, state)]
     if long_resref_only:
         filtered = [line for line in filtered if len(str(line.get("resref") or "")) > 8]
     if missing_only:
@@ -1508,11 +1597,11 @@ async def upload_voice_reference(
     reference_language_value: str = Form("en", alias="reference_language"),
     timbre: str = Form(""),
     style: str = Form(""),
-    inference_steps: int = Form(30),
+    inference_steps: int = Form(DEFAULT_GLOBAL_INFERENCE_STEPS),
     cfg_value: float = Form(2.0),
     normalize: bool = Form(False),
     retry_badcase: bool = Form(True),
-    retry_badcase_max_times: int = Form(3),
+    retry_badcase_max_times: int = Form(DEFAULT_VOICE_CONTROLS["retry_badcase_max_times"]),
     retry_badcase_ratio_threshold: float = Form(6.0),
     reverb_steps: int = Form(8),
     reverb_speed: float = Form(1.0),
@@ -1585,7 +1674,7 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
     profile, active_path, _ = profile_reference(speaker_id, state)
     source_line_id = payload.get("source_line_id")
     if not current and speaker_id == NARRATOR_PROFILE_ID and source_line_id:
-        current = {"kind": "missing", "controls": DEFAULT_VOICE_CONTROLS}
+        current = {"kind": "missing", "controls": project_default_voice_controls()}
     if not current or (not source_line_id and (not profile or not active_path)):
         raise HTTPException(status_code=400, detail="Ta postać nie ma dostępnego audio, z którego można wyciąć fragment.")
     source_line = None
@@ -1704,7 +1793,7 @@ def get_voice_profile(speaker_id: str) -> dict[str, Any]:
 def voice_profile_view(speaker_id: str) -> dict[str, Any]:
     profile, path, transcript = profile_reference(speaker_id)
     if speaker_id == NARRATOR_PROFILE_ID and not profile:
-        profile = {"kind": "missing", "transcript": "", "controls": DEFAULT_VOICE_CONTROLS}
+        profile = {"kind": "missing", "transcript": "", "controls": project_default_voice_controls()}
     profile_view = {**profile, "controls": normalized_voice_controls({}, profile.get("controls"))} if profile else None
     return {
         "speaker_id": speaker_id,
@@ -1723,20 +1812,25 @@ def voice_profile_view(speaker_id: str) -> dict[str, Any]:
 def set_voice_settings(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {"kind": "missing", "transcript": "", "controls": DEFAULT_VOICE_CONTROLS}
-    controls = normalized_voice_controls(payload, profile.get("controls"))
+    with JOB_LOCK:
+        state = state_snapshot()
+        profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {"kind": "missing", "transcript": "", "controls": project_default_voice_controls()}
+        controls = normalized_voice_controls(payload, profile.get("controls"))
+        if payload.get("inference_steps_changed") is False:
+            current_controls = normalized_voice_controls({}, profile.get("controls"))
+            controls = {**controls, "inference_steps": current_controls["inference_steps"]}
 
-    def update_controls(state: dict[str, Any]) -> dict[str, Any]:
-        latest_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {"kind": "missing", "transcript": "", "controls": DEFAULT_VOICE_CONTROLS}
-        return {
-            **state,
-            "voice_profiles": {
-                **state["voice_profiles"],
-                speaker_id: {**latest_profile, "controls": controls},
-            },
-        }
+        def update_controls(current: dict[str, Any]) -> dict[str, Any]:
+            latest_profile = current["voice_profiles"].get(speaker_id) or profile
+            return {
+                **current,
+                "voice_profiles": {
+                    **current["voice_profiles"],
+                    speaker_id: {**latest_profile, "controls": controls},
+                },
+            }
 
-    update_state(update_controls)
+        update_state(update_controls)
     return voice_profile_view(speaker_id)
 
 
@@ -1755,18 +1849,25 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
         raise HTTPException(status_code=400, detail="Wgraj czystą próbkę głosu WAV, OGG lub FLAC przed wygenerowaniem podglądu.")
     if state_snapshot().get("tts_engine", "voxcpm2") == "reverb" and not clean_tts_text(str(profile.get("transcript", ""))):
         raise HTTPException(status_code=400, detail="Reverb wymaga dokładnej transkrypcji próbki referencyjnej.")
-    controls = normalized_voice_controls(payload, profile.get("controls"))
-    def persist_controls(state: dict[str, Any]) -> dict[str, Any]:
+    with JOB_LOCK:
+        state = state_snapshot()
         latest_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or profile
-        return {
-            **state,
-            "voice_profiles": {
-                **state["voice_profiles"],
-                speaker_id: {**latest_profile, "controls": controls},
-            },
-        }
+        controls = normalized_voice_controls(payload, latest_profile.get("controls"))
+        if payload.get("inference_steps_changed") is False:
+            latest_controls = normalized_voice_controls({}, latest_profile.get("controls"))
+            controls = {**controls, "inference_steps": latest_controls["inference_steps"]}
 
-    update_state(persist_controls)
+        def persist_controls(current: dict[str, Any]) -> dict[str, Any]:
+            latest = current["voice_profiles"].get(speaker_id) or latest_profile
+            return {
+                **current,
+                "voice_profiles": {
+                    **current["voice_profiles"],
+                    speaker_id: {**latest, "controls": controls},
+                },
+            }
+
+        update_state(persist_controls)
     started_at = perf_counter()
     generation_lock_acquired = False
     try:
@@ -1836,7 +1937,7 @@ def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
     current = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
-    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "reference_language": sample.get("language", "pl"), "controls": sample.get("controls", current.get("controls", DEFAULT_VOICE_CONTROLS))}
+    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "reference_language": sample.get("language", "pl"), "controls": sample.get("controls", current.get("controls", project_default_voice_controls()))}
     update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
     return voice_profile_view(speaker_id)
 
@@ -1887,16 +1988,20 @@ def review_line(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, 
     if line_id not in LINE_BY_ID or not isinstance(payload.get("approved"), bool):
         raise HTTPException(status_code=400, detail="Nieprawidłowa kwestia albo brak pola approved.")
     line = LINE_BY_ID[line_id]
-    state = state_snapshot()
-    if payload["approved"] and not generated_audio_is_current(line, effective_polish_text(line, state), state):
-        raise HTTPException(status_code=409, detail="Najpierw wygeneruj audio dla aktualnego tekstu polskiego.")
+    with JOB_LOCK:
+        state = state_snapshot()
+        if payload["approved"]:
+            if LINE_JOB_STATUS.get(line_id) in {"queued", "generating"}:
+                raise HTTPException(status_code=409, detail="Kwestia jest właśnie generowana. Zatwierdź ją po zakończeniu i odsłuchu.")
+            if not has_saved_generated_audio(line, state):
+                raise HTTPException(status_code=409, detail="Nie ma zapisanego pliku WAV do zatwierdzenia.")
 
-    def transform(state: dict[str, Any]) -> dict[str, Any]:
-        approved_ids = set(state["approved_ids"])
-        approved_ids.add(line_id) if payload["approved"] else approved_ids.discard(line_id)
-        return {**state, "approved_ids": sorted(approved_ids)}
+        def transform(current: dict[str, Any]) -> dict[str, Any]:
+            approved_ids = set(current["approved_ids"])
+            approved_ids.add(line_id) if payload["approved"] else approved_ids.discard(line_id)
+            return {**current, "approved_ids": sorted(approved_ids)}
 
-    updated = update_state(transform)
+        updated = update_state(transform)
     return {"approved": line_id in updated["approved_ids"]}
 
 
@@ -1924,18 +2029,17 @@ def review_lines_bulk(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Nie ma zaznaczonych kwestii do sprawdzenia.")
     candidate_lines = [LINE_BY_ID[line_id] for line_id in candidate_ids if line_id in LINE_BY_ID]
 
-    def approve_current_audio(current: dict[str, Any]) -> dict[str, Any]:
+    with JOB_LOCK:
+        current = state_snapshot()
+        before = set(current["approved_ids"])
         eligible_ids = {
             line["id"]
             for line in candidate_lines
             if line["id"] not in current["approved_ids"]
-            and current_generated_audio(line, current)
+            and LINE_JOB_STATUS.get(line["id"]) not in {"queued", "generating"}
+            and has_saved_generated_audio(line, current)
         }
-        approved_ids = set(current["approved_ids"]) | eligible_ids
-        return {**current, "approved_ids": sorted(approved_ids)}
-
-    updated = update_state(approve_current_audio)
-    before = set(state["approved_ids"])
+        updated = update_state(lambda current: {**current, "approved_ids": sorted(set(current["approved_ids"]) | eligible_ids)})
     after = set(updated["approved_ids"])
     approved_count = len((after - before) & candidate_ids)
     return {
@@ -2337,7 +2441,7 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                         profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), generation_state)[0] or {},
                         profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), generation_state)[1],
                     )["text"])
-                    for segment in line_voice_segments(line, line["polish_text"])
+                    for segment in line_synthesis_segments(line, line["polish_text"], engine_id)
                 )
                 for line in lines
             }
@@ -2353,7 +2457,9 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
 
                     sample_rate = model.sample_rate
                     audio_parts = []
-                    segments = line_voice_segments(line, line["polish_text"])
+                    segments = line_synthesis_segments(line, line["polish_text"], engine_id)
+                    role_pause = numpy.zeros(round(sample_rate * 0.18), dtype=numpy.float32)
+                    previous_speaker = None
                     for segment in segments:
                         segment_speaker = segment.get("speaker_id", NARRATOR_PROFILE_ID)
                         profile, reference_path, _ = profile_reference(segment_speaker, generation_state)
@@ -2364,16 +2470,13 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                         rendered_audio = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)
                         if rendered_audio.size < round(sample_rate * 0.1):
                             raise RuntimeError("Silnik zwrócił pusty lub zbyt krótki segment audio (poniżej 0,1 s).")
+                        if previous_speaker is not None and previous_speaker != segment_speaker:
+                            audio_parts.append(role_pause)
                         audio_parts.append(rendered_audio)
+                        previous_speaker = segment_speaker
                     if not audio_parts:
                         raise RuntimeError("Kwestia nie zawiera segmentu do wygenerowania.")
-                    pause = numpy.zeros(round(sample_rate * 0.18), dtype=numpy.float32)
-                    joined_parts = []
-                    for part_index, part in enumerate(audio_parts):
-                        if part_index:
-                            joined_parts.append(pause)
-                        joined_parts.append(part)
-                    combined = finish_generated_audio(numpy.concatenate(joined_parts), sample_rate)
+                    combined = finish_generated_audio(numpy.concatenate(audio_parts), sample_rate)
                     destination = generated_path(line)
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     temporary = destination.with_name(destination.stem + ".tmp.wav")

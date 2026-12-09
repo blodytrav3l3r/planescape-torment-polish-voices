@@ -38,8 +38,8 @@ Stan dokumentacji i pomiarów: 9 grudnia 2026 r. To analiza lokalnej integracji 
 
 ## Zalecany plan poprawy
 
-1. **Zmierzono już optymalizację przy 30 krokach**: RTX 4090 osiągnął około 5,4 raza niższy RTF w pojedynczej próbie. Warto potwierdzić to medianą z kilku nagrań, bo wykonano po jednej próbie A/B.
-2. **Nie obniżać 30 kroków jako domyślnego ustawienia jakości**. Najpierw sprawdzić, czy 30 kroków faktycznie są stosowane dla wszystkich segmentów i czy logowany czas dotyczy syntezy czy inicjalizacji. Zostawić przełącznik szybszego podglądu (już działa na 6 krokach), a finalne nagrania robić przy 30.
+1. **Zmierzono optymalizację przy 30 krokach**: RTX 4090 osiągnął około 5,4 raza niższy RTF w pojedynczej próbie. To historyczny pomiar z jednego A/B; nie uzasadnia zmiany oficjalnej wartości domyślnej.
+2. **Domyślnie używaj 10 kroków** zgodnie z przykładem i wartością domyślną VoxCPM2. Zwiększaj je do 20–30 dla wybranych kwestii, jeśli odsłuch potwierdzi poprawę; powyżej 30 traktuj jako eksperyment.
 3. **Zwiększyć poprawność tekstu wejściowego**: testowo włączyć `normalize=True` dla liczb, dat i skrótów; zbudować listę wyjątków/respellingów dla nazw z gry. Nie stosować globalnie, dopóki próbka A/B nie pokaże, że polski tekst i nazwy czyta lepiej.
 4. **Dla kwestii mieszanych i bardzo krótkich**: generować osobno narratora i wypowiedź postaci (projekt już segmentuje role), zachować interpunkcję, nie dodawać angielskiego `prompt_text` w kontrolowanym klonowaniu, a krótkie jednowyrazowe linie testować z sąsiednim kontekstem/akustyczną pauzą zamiast bezkrytycznie akceptować wynik. Każdy segment nadal wymaga odsłuchu.
 5. **Dodać pomiar wymowy**: porównać ASR polskie audio ↔ polski tekst źródłowy i oznaczać rozbieżności jako podejrzane do odsłuchu. ASR ma być filtrem kontroli, nie automatycznym zatwierdzeniem, bo sam może pomylić nazwy fantastyczne.

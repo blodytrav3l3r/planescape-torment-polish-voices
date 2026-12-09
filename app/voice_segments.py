@@ -2,10 +2,87 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
 QUOTE_PAIRS = {'"': '"', "„": "”", "“": "”", "«": "»"}
+SYNTHESIS_CHUNK_CHAR_LIMIT = 360
+SENTENCE_ABBREVIATIONS = re.compile(r"(?:\b(?:np|dr|prof|ul|itd|itp|tzn|św|ks|nr|r|godz)|\b[A-ZĄĆĘŁŃÓŚŹŻ])\.$", re.IGNORECASE)
+
+
+def split_text_for_synthesis(text: str, max_chars: int = SYNTHESIS_CHUNK_CHAR_LIMIT) -> list[str]:
+    """Split long text at sentence/clause boundaries without fragmenting short lines."""
+    normalized = re.sub(r"\s+", " ", text).strip()
+    if not normalized:
+        return []
+    if len(normalized) <= max_chars:
+        return [normalized]
+
+    raw_sentences = re.split(r"(?<=[.!?])\s+", normalized)
+    sentences: list[str] = []
+    for sentence in raw_sentences:
+        if sentences and SENTENCE_ABBREVIATIONS.search(sentences[-1]):
+            sentences[-1] = f"{sentences[-1]} {sentence}"
+        else:
+            sentences.append(sentence)
+    chunks: list[str] = []
+    current = ""
+    for sentence in sentences:
+        for piece in _split_oversized_sentence(sentence, max_chars):
+            candidate = f"{current} {piece}".strip()
+            if current and len(candidate) > max_chars:
+                chunks.append(current)
+                current = piece
+            else:
+                current = candidate
+    if current:
+        chunks.append(current)
+    if len(chunks) > 1 and len(chunks[-1]) < 80 and len(chunks[-2]) + len(chunks[-1]) + 1 <= max_chars:
+        chunks[-2:] = [f"{chunks[-2]} {chunks[-1]}"]
+    return chunks
+
+
+def _split_oversized_sentence(sentence: str, max_chars: int) -> list[str]:
+    if len(sentence) <= max_chars:
+        return [sentence]
+    clauses = re.split(r"(?<=[,;:])\s+", sentence)
+    pieces: list[str] = []
+    current = ""
+    for clause in clauses:
+        words = _split_oversized_clause(clause, max_chars)
+        for word_chunk in words:
+            candidate = f"{current} {word_chunk}".strip()
+            if current and len(candidate) > max_chars:
+                pieces.append(current)
+                current = word_chunk
+            else:
+                current = candidate
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def _split_oversized_clause(clause: str, max_chars: int) -> list[str]:
+    if len(clause) <= max_chars:
+        return [clause]
+    words = clause.split()
+    chunks: list[str] = []
+    current = ""
+    for word in words:
+        if len(word) > max_chars and not current:
+            # Keep an indivisible token intact instead of creating artificial speech fragments.
+            chunks.append(word)
+            continue
+        candidate = f"{current} {word}".strip()
+        if current and len(candidate) > max_chars:
+            chunks.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def split_voice_segments(text: str, speaker_id: str) -> list[dict[str, Any]]:

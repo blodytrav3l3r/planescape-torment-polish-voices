@@ -102,6 +102,124 @@ def test_missing_text_count_matches_filter_after_exclusions(monkeypatch, tmp_pat
     assert count == filtered["total"] == 77
 
 
+def test_global_voice_quality_updates_existing_profiles_and_project_default(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        server,
+        "STATE",
+        {
+            "selected_ids": [],
+            "approved_ids": [],
+            "voice_profiles": {
+                "narrator": {"kind": "upload", "filename": "narrator.wav", "controls": {"inference_steps": 20, "cfg_value": 2.4}},
+                "dakkon": {"kind": "mod", "line_id": "x", "controls": {"inference_steps": 30, "cfg_value": 1.8}},
+            },
+            "voice_samples": {},
+            "polish_text_overrides": {},
+            "excluded_strrefs": [],
+            "included_strrefs": [],
+            "global_inference_steps": 50,
+        },
+    )
+
+    response = server.set_project_voice_quality({"inference_steps": 42})
+
+    assert response == {"inference_steps": 42}
+    updated = server.state_snapshot()
+    assert updated["global_inference_steps"] == 42
+    assert updated["voice_profiles"]["narrator"]["controls"]["inference_steps"] == 42
+    assert updated["voice_profiles"]["dakkon"]["controls"]["inference_steps"] == 42
+    assert updated["voice_profiles"]["narrator"]["controls"]["cfg_value"] == 2.4
+
+    server.set_voice_settings(
+        "dakkon",
+        {"inference_steps": 30, "inference_steps_changed": False, "cfg_value": 2.0},
+    )
+    assert server.state_snapshot()["voice_profiles"]["dakkon"]["controls"]["inference_steps"] == 42
+
+
+def test_quality_v3_migrates_previous_defaults_and_keeps_custom_values(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        server,
+        "STATE",
+        {
+            "selected_ids": [],
+            "approved_ids": [],
+            "voice_profiles": {
+                "dakkon": {"kind": "mod", "line_id": "x", "controls": {"inference_steps": 50, "retry_badcase_max_times": 3}},
+                "morte": {"kind": "mod", "line_id": "y", "controls": {"inference_steps": 24, "retry_badcase_max_times": 1}},
+            },
+            "voice_samples": {},
+            "polish_text_overrides": {},
+            "excluded_strrefs": [],
+            "included_strrefs": [],
+            "global_inference_steps": 50,
+            "voice_quality_version": 2,
+        },
+    )
+
+    server.migrate_voice_quality_defaults()
+    migrated = server.state_snapshot()
+
+    assert migrated["global_inference_steps"] == 10
+    assert migrated["voice_profiles"]["dakkon"]["controls"]["inference_steps"] == 10
+    assert migrated["voice_profiles"]["dakkon"]["controls"]["retry_badcase_max_times"] == 3
+    assert migrated["voice_profiles"]["morte"]["controls"]["inference_steps"] == 10
+    assert migrated["voice_profiles"]["morte"]["controls"]["retry_badcase_max_times"] == 3
+    assert migrated["voice_quality_version"] == 4
+
+
+def test_quality_v1_settings_migrate_to_model_defaults(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        server,
+        "STATE",
+        {
+            "selected_ids": [],
+            "approved_ids": [],
+            "voice_profiles": {"dakkon": {"kind": "mod", "line_id": "x", "controls": {"inference_steps": 30}}},
+            "voice_samples": {},
+            "polish_text_overrides": {},
+            "excluded_strrefs": [],
+            "included_strrefs": [],
+            "global_inference_steps": 30,
+            "voice_quality_version": 1,
+        },
+    )
+
+    server.migrate_voice_quality_defaults()
+    migrated = server.state_snapshot()
+
+    assert migrated["global_inference_steps"] == 10
+    assert migrated["voice_profiles"]["dakkon"]["controls"]["inference_steps"] == 10
+    assert migrated["voice_profiles"]["dakkon"]["controls"]["retry_badcase_max_times"] == 3
+    assert migrated["voice_quality_version"] == 4
+
+
+def test_project_voice_defaults_match_voxcpm_api_defaults(monkeypatch):
+    monkeypatch.setattr(server, "STATE", {"global_inference_steps": 10})
+
+    defaults = server.project_default_voice_controls()
+
+    assert defaults["inference_steps"] == 10
+    assert defaults["cfg_value"] == 2.0
+    assert defaults["retry_badcase"] is True
+    assert defaults["retry_badcase_max_times"] == 3
+    assert defaults["retry_badcase_ratio_threshold"] == 6.0
+    assert defaults["normalize"] is False
+
+
+def test_global_voice_quality_accepts_50_steps_but_rejects_values_above_the_range(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    accepted = server.set_project_voice_quality({"inference_steps": 50})
+
+    assert accepted == {"inference_steps": 50}
+    with pytest.raises(HTTPException) as error:
+        server.set_project_voice_quality({"inference_steps": 51})
+    assert error.value.status_code == 400
+
+
 def test_placeholder_translation_cannot_be_saved_or_selected(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     line = next(line for line in server.LINES if line["strref"] == 2844)

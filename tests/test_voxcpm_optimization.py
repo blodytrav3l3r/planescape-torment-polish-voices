@@ -14,7 +14,7 @@ def test_model_load_endpoint_enables_voxcpm_compile_optimization(monkeypatch):
         @staticmethod
         def from_pretrained(*args, **kwargs):
             calls.append((args, kwargs))
-            return object()
+            return types.SimpleNamespace(tts_model=types.SimpleNamespace(sample_rate=48000))
 
     class ImmediateThread:
         def __init__(self, target, **_kwargs):
@@ -40,11 +40,28 @@ def test_model_load_endpoint_enables_voxcpm_compile_optimization(monkeypatch):
 
 
 def test_polish_generation_instruction_prioritizes_verbatim_articulation(tmp_path):
-    options = server.generation_options("Nie odchodź, Dakkonie.", {}, tmp_path / "reference.wav")
+    options = server.generation_options(
+        "Nie odchodź, Dakkonie.",
+        {"controls": {"inference_steps": 10, "retry_badcase_max_times": 3}},
+        tmp_path / "reference.wav",
+    )
 
-    assert options["inference_timesteps"] == 30
+    assert options["inference_timesteps"] == 10
+    assert options["retry_badcase_max_times"] == 3
     assert "Read every word exactly as written" in options["text"]
     assert "Do not omit, add, or repeat words" in options["text"]
+
+
+def test_preview_generation_uses_ten_steps_without_retry(tmp_path):
+    options = server.generation_options(
+        "Nie odchodź, Dakkonie.",
+        {"controls": {"inference_steps": 10, "retry_badcase_max_times": 3}},
+        tmp_path / "reference.wav",
+        preview=True,
+    )
+
+    assert options["inference_timesteps"] == 10
+    assert options["retry_badcase"] is False
 
 
 def test_tts_text_removes_markup_and_simplifies_ellipsis_and_repeated_punctuation():
