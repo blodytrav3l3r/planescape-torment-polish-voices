@@ -1,9 +1,9 @@
 $ErrorActionPreference = "Stop"
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$hookPath = Join-Path $projectRoot ".githooks\commit-msg"
+$hookPath = Join-Path $projectRoot ".githooks\pre-commit"
 
 if (-not (Test-Path $hookPath -PathType Leaf)) {
-    throw "Brak hooka commit-msg: $hookPath"
+    throw "Brak hooka pre-commit: $hookPath"
 }
 
 git -C $projectRoot rev-parse --show-toplevel | Out-Null
@@ -16,4 +16,4 @@ if ($LASTEXITCODE -ne 0) {
     throw "Nie udało się skonfigurować lokalnych hooków Git."
 }
 
-Write-Host "Hooki projektu są aktywne. Przy każdym commicie wersja z VERSION zostanie zaktualizowana i dodana do commita."
+Write-Host "Hooki projektu są aktywne. Przy każdym commicie wersja patch w VERSION zostanie zwiększona i dodana do commita."

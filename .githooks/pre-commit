@@ -10,4 +10,4 @@ else
   python=python
 fi
 
-exec "$python" "$repo_root/scripts/bump_version.py" "$1"
+exec "$python" "$repo_root/scripts/bump_version.py"

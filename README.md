@@ -21,13 +21,13 @@ Projekt przygotowuje polskie nagrania TTS dla polskiej wersji Planescape: Tormen
 
 ## Wersjonowanie
 
-Wersja projektu znajduje się w `VERSION` i aktualizuje się automatycznie przy każdym commicie. Hook `commit-msg` tworzy nową wersję SemVer według wiadomości commita: `feat` podnosi wersję minor, pozostałe typy podnoszą patch, a `!` w nagłówku lub `BREAKING CHANGE:` podnosi major. Zainstaluj hooki raz w każdym klonie:
+Wersja projektu znajduje się w `VERSION`; hook `pre-commit` automatycznie zwiększa numer patch przy każdym commicie i dodaje plik wersji do tego samego commita. Zainstaluj hooki raz w każdym klonie:
 
 ```powershell
 .\scripts\install_git_hooks.ps1
 ```
 
-Hook jest przechowywany w `.githooks/`; konfiguracja Git wskazuje na ten katalog lokalnie i nie jest częścią repozytorium. Git uruchamia hook `commit-msg` przed zapisaniem commita, dzięki czemu nowa wersja trafia do tego samego commita.
+Hook jest przechowywany w `.githooks/`; konfiguracja Git wskazuje na ten katalog lokalnie i nie jest częścią repozytorium. Aktualizację wykonuje hook `pre-commit`, zanim Git zapisze zawartość commita.
 
 ## Pracownia tekstów i nagrań
 
