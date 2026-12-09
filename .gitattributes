@@ -2,4 +2,8 @@
 *.md text eol=lf
 *.toml text eol=lf
 *.txt text eol=lf
+*.py text eol=lf
 *.ps1 text eol=crlf
+.gitattributes text eol=lf
+.githooks/* text eol=lf
+VERSION text eol=lf

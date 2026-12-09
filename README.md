@@ -19,6 +19,16 @@ Projekt przygotowuje polskie nagrania TTS dla polskiej wersji Planescape: Tormen
 - `generated/` — wygenerowane audio (ignorowane przez Git).
 - `EN/` — lokalna paczka referencyjna (ignorowana przez Git).
 
+## Wersjonowanie
+
+Wersja projektu znajduje się w `VERSION` i aktualizuje się automatycznie przy każdym commicie. Hook `commit-msg` tworzy nową wersję SemVer według wiadomości commita: `feat` podnosi wersję minor, pozostałe typy podnoszą patch, a `!` w nagłówku lub `BREAKING CHANGE:` podnosi major. Zainstaluj hooki raz w każdym klonie:
+
+```powershell
+.\scripts\install_git_hooks.ps1
+```
+
+Hook jest przechowywany w `.githooks/`; konfiguracja Git wskazuje na ten katalog lokalnie i nie jest częścią repozytorium. Git uruchamia hook `commit-msg` przed zapisaniem commita, dzięki czemu nowa wersja trafia do tego samego commita.
+
 ## Pracownia tekstów i nagrań
 
 Lokalny panel przegląda wszystkie polskie kwestie sparowane z angielskim modem, pozwala filtrować je według postaci i grupy, odsłuchiwać źródłowe oraz polskie audio, zaznaczać linie do generowania, zmieniać próbkę głosu postaci i śledzić postęp/zatwierdzenia. Instrukcja: [docs/voice-studio.md](docs/voice-studio.md).

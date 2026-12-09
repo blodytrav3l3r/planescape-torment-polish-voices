@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+if [ -x "$repo_root/.venv-voices/Scripts/python.exe" ]; then
+  python="$repo_root/.venv-voices/Scripts/python.exe"
+elif [ -x "$repo_root/.venv-voices/bin/python" ]; then
+  python="$repo_root/.venv-voices/bin/python"
+else
+  python=python
+fi
+
+exec "$python" "$repo_root/scripts/bump_version.py" "$1"
