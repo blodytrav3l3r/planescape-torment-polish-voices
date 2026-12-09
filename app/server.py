@@ -493,7 +493,11 @@ def text_hash(text: str) -> str:
 
 def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]:
     speaker_id = line.get("canonical_speaker_id") or line["speaker_id"]
-    return split_voice_segments(text, speaker_id)
+    return [
+        segment
+        for segment in split_voice_segments(text, speaker_id)
+        if clean_tts_text(segment["text"])
+    ]
 
 
 def suggested_character_transcript(line: dict[str, Any]) -> str:

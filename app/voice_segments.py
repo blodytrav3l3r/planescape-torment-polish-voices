@@ -43,8 +43,9 @@ def _append_segment(segments: list[dict[str, Any]], role: str, text: str, speake
     cleaned = text.strip()
     if not cleaned:
         return
-    if not any(character.isalnum() for character in cleaned) and segments:
-        segments[-1] = {**segments[-1], "text": segments[-1]["text"] + cleaned}
+    if not any(character.isalnum() for character in cleaned):
+        if segments:
+            segments[-1] = {**segments[-1], "text": segments[-1]["text"] + cleaned}
         return
     last_segment = segments[-1] if segments else None
     if last_segment and last_segment["role"] == role and last_segment.get("speaker_id") == speaker_id:
