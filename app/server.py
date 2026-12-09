@@ -54,7 +54,7 @@ ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
 DEFAULT_VOICE_CONTROLS = {"mode": "controlled", "accent": "polish", "pitch": "natural", "timbre": "", "style": "", "inference_steps": 30, "cfg_value": 2.0, "normalize": False, "retry_badcase": True, "retry_badcase_max_times": 3, "retry_badcase_ratio_threshold": 6.0, "reverb_steps": 8, "reverb_speed": 1.0, "reverb_remasking": True}
 DEFAULT_GLOBAL_INFERENCE_STEPS = 30
-VOICE_QUALITY_VERSION = 5
+VOICE_QUALITY_VERSION = 7
 TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS"}
 REVERB_REVISION = "v1.0.0"
 MAX_SAMPLE_TEXT = 1200
@@ -149,7 +149,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
     if isinstance(global_steps, bool) or not isinstance(global_steps, int) or not 4 <= global_steps <= 50:
         return False
     quality_version = state.get("voice_quality_version", 1)
-    if isinstance(quality_version, bool) or not isinstance(quality_version, int) or quality_version not in {1, 2, 3, 4, 5}:
+    if isinstance(quality_version, bool) or not isinstance(quality_version, int) or quality_version not in {1, 2, 3, 4, 5, 6, 7}:
         return False
     for key in ("selected_ids", "approved_ids"):
         if not all(isinstance(line_id, str) for line_id in state.get(key, [])):
@@ -332,12 +332,18 @@ def default_reference(speaker_id: str) -> dict[str, Any] | None:
         line = next((item for item in LINES_BY_CHARACTER.get(speaker_id, []) if item["original_audio"]), None)
     if not line:
         return None
-    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "reference_language": "en", "controls": project_default_voice_controls()}
+    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "reference_language": "en", "controls": project_default_voice_controls(speaker_id)}
 
 
-def project_default_voice_controls() -> dict[str, Any]:
+def project_default_voice_controls(speaker_id: str | None = None) -> dict[str, Any]:
     state = state_snapshot()
-    return {**DEFAULT_VOICE_CONTROLS, "inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)}
+    controls = {**DEFAULT_VOICE_CONTROLS, "inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)}
+    return {**controls, "mode": "controlled", "accent": "polish"} if speaker_id == NARRATOR_PROFILE_ID else controls
+
+
+def voice_controls_for_speaker(speaker_id: str, controls: dict[str, Any] | None) -> dict[str, Any]:
+    normalized = normalized_voice_controls({}, controls)
+    return {**normalized, "mode": "controlled", "accent": "polish"} if speaker_id == NARRATOR_PROFILE_ID else normalized
 
 
 def normalized_voice_controls(payload: dict[str, Any], fallback: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -414,21 +420,27 @@ def migrate_voice_quality_defaults() -> None:
     for speaker_id, profile in state["voice_profiles"].items():
         controls = normalized_voice_controls({}, profile.get("controls"))
         if migration_needed:
-            controls = {**controls, "inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS}
+            if quality_version < 6:
+                controls = {**controls, "inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS}
+            if speaker_id == NARRATOR_PROFILE_ID:
+                controls = {**controls, "mode": "controlled", "accent": "polish"}
         migrated_profiles[speaker_id] = {**profile, "controls": controls}
     migrated_samples = {}
     for speaker_id, samples in state["voice_samples"].items():
         migrated_samples[speaker_id] = [
             {
                 **sample,
-                "controls": {**normalized_voice_controls({}, sample.get("controls")), "inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS},
+                "controls": {
+                    **normalized_voice_controls({}, sample.get("controls")),
+                    **({"inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS} if quality_version < 6 else {}),
+                },
             }
-            if migration_needed
+            if migration_needed and quality_version < 6
             else sample
             for sample in samples
         ]
     global_steps = state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)
-    if migration_needed:
+    if migration_needed and quality_version < 6:
         global_steps = DEFAULT_GLOBAL_INFERENCE_STEPS
     if migrated_profiles != state["voice_profiles"] or migrated_samples != state["voice_samples"] or migration_needed or global_steps != state.get("global_inference_steps"):
         update_state(lambda current: {**current, "voice_profiles": migrated_profiles, "voice_samples": migrated_samples, "global_inference_steps": global_steps, "voice_quality_version": VOICE_QUALITY_VERSION})
@@ -440,7 +452,7 @@ migrate_voice_quality_defaults()
 def voice_instruction(controls: dict[str, Any]) -> str:
     parts = [
         "Read the Polish text clearly and exactly.",
-        "Speak in Polish with natural standard Polish pronunciation and no English accent."
+        "Speak with native standard Polish pronunciation and Polish articulation, not English pronunciation patterns."
         if controls.get("accent", "polish") == "polish"
         else "Speak in Polish and preserve the accent of the voice reference.",
         "Preserve the reference speaker's vocal identity and timbre.",
@@ -569,7 +581,11 @@ def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> t
     profile = profiles.get(speaker_id) or default_reference(speaker_id)
     if not profile:
         return None, None, None
-    profile = {**profile, "reference_language": profile.get("reference_language", "en")}
+    profile = {
+        **profile,
+        "reference_language": profile.get("reference_language", "en"),
+        "controls": voice_controls_for_speaker(speaker_id, profile.get("controls")),
+    }
     if profile.get("kind") == "upload":
         filename = Path(profile.get("filename", "")).name
         path = (VOICE_DIR / filename).resolve()
@@ -1529,7 +1545,7 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         transcript = str(payload.get("transcript", "")).strip()
         if len(transcript) > 4000:
             raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
-        profile = {"kind": "missing", "transcript": transcript, "reference_language": source_language, "controls": normalized_voice_controls(payload, current_profile.get("controls"))}
+        profile = {"kind": "missing", "transcript": transcript, "reference_language": source_language, "controls": voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, current_profile.get("controls")))}
     elif line_id:
         line = LINE_BY_ID.get(line_id)
         if not line or (speaker_id != NARRATOR_PROFILE_ID and line["speaker_id"] != speaker_id) or not line["original_audio"]:
@@ -1550,7 +1566,7 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         profile = {"kind": "upload", "filename": filename, "transcript": transcript, "reference_language": source_language}
     if not (speaker_id == NARRATOR_PROFILE_ID and profile.get("kind") == "missing"):
         current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
-        profile["controls"] = normalized_voice_controls(payload, current_profile.get("controls"))
+        profile["controls"] = voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, current_profile.get("controls")))
 
     def transform(state: dict[str, Any]) -> dict[str, Any]:
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
@@ -1610,7 +1626,7 @@ async def upload_voice_reference(
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
     source_language = reference_language({"reference_language": reference_language_value})
-    controls = normalized_voice_controls({"mode": mode, "accent": accent, "pitch": pitch, "timbre": timbre, "style": style, "inference_steps": inference_steps, "cfg_value": cfg_value, "normalize": normalize, "retry_badcase": retry_badcase, "retry_badcase_max_times": retry_badcase_max_times, "retry_badcase_ratio_threshold": retry_badcase_ratio_threshold, "reverb_steps": reverb_steps, "reverb_speed": reverb_speed, "reverb_remasking": reverb_remasking})
+    controls = voice_controls_for_speaker(speaker_id, normalized_voice_controls({"mode": mode, "accent": accent, "pitch": pitch, "timbre": timbre, "style": style, "inference_steps": inference_steps, "cfg_value": cfg_value, "normalize": normalize, "retry_badcase": retry_badcase, "retry_badcase_max_times": retry_badcase_max_times, "retry_badcase_ratio_threshold": retry_badcase_ratio_threshold, "reverb_steps": reverb_steps, "reverb_speed": reverb_speed, "reverb_remasking": reverb_remasking}))
     if len(transcript) > 4000:
         raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
     suffix = Path(file.filename or "").suffix.lower()
@@ -1674,7 +1690,7 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
     profile, active_path, _ = profile_reference(speaker_id, state)
     source_line_id = payload.get("source_line_id")
     if not current and speaker_id == NARRATOR_PROFILE_ID and source_line_id:
-        current = {"kind": "missing", "controls": project_default_voice_controls()}
+        current = {"kind": "missing", "controls": project_default_voice_controls(speaker_id)}
     if not current or (not source_line_id and (not profile or not active_path)):
         raise HTTPException(status_code=400, detail="Ta postać nie ma dostępnego audio, z którego można wyciąć fragment.")
     source_line = None
@@ -1700,7 +1716,7 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
     transcript = str(payload.get("transcript", "")).strip()
     if len(transcript) > 4000:
         raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
-    controls = normalized_voice_controls(payload, current.get("controls"))
+    controls = voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, current.get("controls")))
     try:
         with sf.SoundFile(source_path) as source:
             sample_rate = source.samplerate
@@ -1793,8 +1809,8 @@ def get_voice_profile(speaker_id: str) -> dict[str, Any]:
 def voice_profile_view(speaker_id: str) -> dict[str, Any]:
     profile, path, transcript = profile_reference(speaker_id)
     if speaker_id == NARRATOR_PROFILE_ID and not profile:
-        profile = {"kind": "missing", "transcript": "", "controls": project_default_voice_controls()}
-    profile_view = {**profile, "controls": normalized_voice_controls({}, profile.get("controls"))} if profile else None
+        profile = {"kind": "missing", "transcript": "", "controls": project_default_voice_controls(speaker_id)}
+    profile_view = {**profile, "controls": voice_controls_for_speaker(speaker_id, profile.get("controls"))} if profile else None
     return {
         "speaker_id": speaker_id,
         "speaker_name": "Narrator" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"],
@@ -1814,8 +1830,8 @@ def set_voice_settings(speaker_id: str, payload: dict[str, Any] = Body(...)) -> 
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
     with JOB_LOCK:
         state = state_snapshot()
-        profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {"kind": "missing", "transcript": "", "controls": project_default_voice_controls()}
-        controls = normalized_voice_controls(payload, profile.get("controls"))
+        profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {"kind": "missing", "transcript": "", "controls": project_default_voice_controls(speaker_id)}
+        controls = voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, profile.get("controls")))
         if payload.get("inference_steps_changed") is False:
             current_controls = normalized_voice_controls({}, profile.get("controls"))
             controls = {**controls, "inference_steps": current_controls["inference_steps"]}
@@ -1852,7 +1868,7 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
     with JOB_LOCK:
         state = state_snapshot()
         latest_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or profile
-        controls = normalized_voice_controls(payload, latest_profile.get("controls"))
+        controls = voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, latest_profile.get("controls")))
         if payload.get("inference_steps_changed") is False:
             latest_controls = normalized_voice_controls({}, latest_profile.get("controls"))
             controls = {**controls, "inference_steps": latest_controls["inference_steps"]}
@@ -1937,7 +1953,7 @@ def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
     current = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
-    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "reference_language": sample.get("language", "pl"), "controls": sample.get("controls", current.get("controls", project_default_voice_controls()))}
+    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "reference_language": sample.get("language", "pl"), "controls": voice_controls_for_speaker(speaker_id, sample.get("controls", current.get("controls", project_default_voice_controls(speaker_id))))}
     update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
     return voice_profile_view(speaker_id)
 

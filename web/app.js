@@ -433,8 +433,9 @@ function renderVoiceProfile() {
   byId("referenceLanguage").disabled = profile.kind === "mod";
   byId("referenceLanguage").title = profile.kind === "mod" ? "Nagrania z angielskiej wersji moda mają język referencji en." : "Wybierz język, w którym nagrano próbkę referencyjną.";
   const controls = profile.controls || { mode: "controlled", accent: "polish", pitch: "natural", timbre: "", style: "", inference_steps: ui.globalInferenceSteps, cfg_value: 2, normalize: false, retry_badcase: true, retry_badcase_max_times: 3, retry_badcase_ratio_threshold: 6 };
-  byId("voiceMode").value = controls.mode || "controlled";
-  byId("voiceAccent").value = controls.accent || "polish";
+  byId("voiceMode").value = isNarrator ? "controlled" : (controls.mode || "controlled");
+  byId("voiceMode").disabled = isNarrator;
+  byId("voiceAccent").value = isNarrator ? "polish" : (controls.accent || "polish");
   byId("voicePitch").value = controls.pitch || "natural";
   byId("voiceTimbre").value = controls.timbre || "";
   byId("voiceStyle").value = controls.style || "";
@@ -450,7 +451,7 @@ function renderVoiceProfile() {
   document.querySelectorAll(".engine-specific-control[data-engine]").forEach((control) => {
     control.hidden = control.dataset.engine !== ui.engineId;
   });
-  byId("voiceMode").querySelector('[value="faithful"]').disabled = !character.audio_url;
+  byId("voiceMode").querySelector('[value="faithful"]').disabled = !isNarrator && !character.audio_url;
   byId("previewVoiceSample").disabled = !character.audio_url;
   byId("generateVoiceSample").disabled = !character.audio_url;
   const previewSteps = Math.min(4, Number(byId("reverbSteps").value));
@@ -835,11 +836,15 @@ function updateVoiceRangeLabels() {
 function updateVoiceModeForm(mode) {
   const faithful = mode === "faithful";
   const reverb = ui.engineId === "reverb";
+  const narratorProfile = activeVoiceProfile()?.speaker_id === "narrator";
   byId("voiceTranscript").disabled = !reverb && !faithful;
   byId("voiceTranscript").placeholder = reverb || faithful ? "Wymagana dokładna transkrypcja próbki" : "Używana tylko w trybie wiernej referencji";
   ["voiceAccent", "voicePitch", "voiceTimbre", "voiceStyle"].forEach((id) => { byId(id).disabled = faithful; });
+  byId("voiceAccent").disabled = faithful || narratorProfile;
   byId("voiceModeHint").textContent = reverb
     ? "Reverb używa transkrypcji próbki i języka oryginalnego nagrania; polski tekst przygotowuje przez Verbalis. Nie stosuje CFG, instrukcji stylu ani ponowień VoxCPM2."
+    : narratorProfile
+    ? "Dla Narratora wymuszony jest tryb sterowany z polską wymową. Ta sama próbka ustala barwę głosu, a instrukcja prosi model o naturalną polską artykulację bez angielskich wzorców wymowy. Transkrypcja próbki nie jest używana."
     : faithful
     ? "Tryb wierny używa audio i transkrypcji, aby odtworzyć wykonanie. Ustawienia wymowy, tonu, barwy i stylu są w nim pomijane."
     : "Tryb sterowany przekazuje samo audio referencyjne oraz instrukcję głosu; angielski tekst próbki nie kotwiczy wymowy polskiej. Akcent pozostaje zależny od wyniku modelu.";
