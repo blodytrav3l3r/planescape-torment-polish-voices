@@ -57,6 +57,8 @@ $env:HF_HOME = (Join-Path $PWD '.tools\huggingface')
 
 Na Windowsie VoxCPM2 korzysta z Triton Windows 3.6, zgodnego z PyTorch 2.11, aby włączyć `torch.compile` przy ładowaniu modelu. Pierwsze uruchomienie może dłużej kompilować model; kolejne uruchomienia używają pamięci podręcznej w `.tools\`.
 
+Przed syntezą aplikacja usuwa z wejścia TTS techniczne notatki gry (`^NNOTE`), tagi zasobów, edytorskie dopiski, znaczniki formatowania, wielokropki i powtórzoną interpunkcję. Oczyszczony jest wyłącznie tekst przekazywany do głosu; polski tekst widoczny w interfejsie i zapisywany w paczce pozostaje oryginalny.
+
 VoxCPM2 używa angielskiego audio jako referencji barwy, a docelowym tekstem jest kwestia z polskiego TLK. Nie podstawiamy gotowych polskich głosów Piper. Wagi VoxCPM2 są pobrane do ignorowanego `.tools/huggingface/`; nie dodajemy ich do Gita. Zobacz [badanie klonowania głosu](docs/research-voice-cloning.md) przed użyciem modelu.
 
 ## Bezpieczeństwo danych

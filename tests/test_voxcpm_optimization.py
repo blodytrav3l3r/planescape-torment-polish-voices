@@ -45,3 +45,25 @@ def test_polish_generation_instruction_prioritizes_verbatim_articulation(tmp_pat
     assert options["inference_timesteps"] == 30
     assert "Read every word exactly as written" in options["text"]
     assert "Do not omit, add, or repeat words" in options["text"]
+
+
+def test_tts_text_removes_markup_and_simplifies_ellipsis_and_repeated_punctuation():
+    source = r"Witaj, \*wędrowcze\*... Co?!"
+
+    assert server.clean_tts_text(source) == "Witaj, wędrowcze. Co?"
+    assert server.clean_tts_text("Wędrowcze... co teraz?") == "Wędrowcze, co teraz?"
+    assert server.clean_tts_text("Czekaj---- tam!!") == "Czekaj— tam!"
+
+
+def test_tts_text_drops_game_notes_and_editorial_annotations():
+    source = 'To działa…\n\n^NNOTE: <PICKLOCKS> Otwórz zamek.^- [Tymczasowy tekst tłumacza]'
+
+    assert server.clean_tts_text(source) == "To działa."
+
+
+def test_generation_options_clean_only_the_tts_input(tmp_path):
+    source = r'"Otwórz \*te drzwi\*... teraz!?!"'
+    options = server.generation_options(source, {}, tmp_path / "reference.wav")
+
+    assert source not in options["text"]
+    assert "Otwórz te drzwi, teraz?" in options["text"]

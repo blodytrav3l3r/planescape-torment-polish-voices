@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import threading
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime
@@ -55,8 +56,13 @@ MAX_SAMPLE_TEXT = 1200
 MAX_PREVIEW_TEXT = 240
 PREVIEW_INFERENCE_STEPS = 6
 NARRATOR_PROFILE_ID = "narrator"
-VOICE_PIPELINE_VERSION = "quoted-roles-v1"
+VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v1"
 LOGGER = logging.getLogger(__name__)
+
+GAME_NOTE_PATTERN = re.compile(r"\s*\^NNOTE:.*?(?:\^-|$)", re.IGNORECASE | re.DOTALL)
+ENGINE_TAG_PATTERN = re.compile(r"<[^>]*>")
+EDITORIAL_ANNOTATION_PATTERN = re.compile(r"\[(?:temporary text|tymczasowy tekst)[^\]]*\]", re.IGNORECASE)
+ELLIPSIS_PATTERN = re.compile(r"(?:\.{2,}|…+)(?P<space>\s*)(?P<next>[^\W\d_])?", re.UNICODE)
 
 
 def load_manifest() -> dict[str, Any]:
@@ -388,11 +394,42 @@ def controlled_text(text: str, controls: dict[str, Any]) -> str:
     return f"({voice_instruction(controls)}){text}"
 
 
+def clean_tts_text(text: str) -> str:
+    cleaned = unicodedata.normalize("NFC", text)
+    cleaned = GAME_NOTE_PATTERN.sub(" ", cleaned)
+    cleaned = EDITORIAL_ANNOTATION_PATTERN.sub(" ", cleaned)
+    cleaned = ENGINE_TAG_PATTERN.sub(" ", cleaned)
+    cleaned = re.sub(r"\\(?=[*_`])", "", cleaned)
+    cleaned = re.sub(r"[*_`~\"“”„«»]", "", cleaned)
+    cleaned = ELLIPSIS_PATTERN.sub(_replace_ellipsis, cleaned)
+    cleaned = re.sub(r"[!?]{2,}", lambda match: "?" if "?" in match.group() else "!", cleaned)
+    cleaned = re.sub(r"([,;:]){2,}", r"\1", cleaned)
+    cleaned = re.sub(r"[-–—]{2,}", "—", cleaned)
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+    allowed_punctuation = set(".,!?;:'()–—-")
+    cleaned = "".join(
+        character
+        if character.isalnum() or character.isspace() or unicodedata.category(character).startswith("M") or character in allowed_punctuation
+        else " "
+        for character in cleaned
+    )
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _replace_ellipsis(match: re.Match[str]) -> str:
+    punctuation = "," if match.group("next") and match.group("next").islower() else "."
+    return punctuation + match.group("space") + (match.group("next") or "")
+
+
 def generation_options(text: str, profile: dict[str, Any], reference_path: Path, preview: bool = False) -> dict[str, Any]:
     controls = normalized_voice_controls({}, profile.get("controls"))
-    rendered_text = controlled_text(text, controls)
+    speech_text = clean_tts_text(text)
+    if not speech_text:
+        raise RuntimeError("Tekst nie zawiera słów do wygenerowania po usunięciu znaczników.")
+    rendered_text = controlled_text(speech_text, controls)
     options: dict[str, Any] = {
-        "text": text if controls["mode"] == "faithful" else rendered_text,
+        "text": speech_text if controls["mode"] == "faithful" else rendered_text,
         "reference_wav_path": str(reference_path),
         "inference_timesteps": PREVIEW_INFERENCE_STEPS if preview else controls["inference_steps"],
         "cfg_value": controls["cfg_value"],
@@ -402,7 +439,7 @@ def generation_options(text: str, profile: dict[str, Any], reference_path: Path,
         "retry_badcase_ratio_threshold": controls["retry_badcase_ratio_threshold"],
     }
     if controls["mode"] == "faithful":
-        transcript = str(profile.get("transcript", "")).strip()
+        transcript = clean_tts_text(str(profile.get("transcript", "")))
         if not transcript:
             raise RuntimeError("Tryb wiernego klonowania wymaga transkrypcji próbki referencyjnej.")
         options["prompt_wav_path"] = str(reference_path)
