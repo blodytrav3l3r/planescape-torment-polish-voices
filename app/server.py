@@ -1048,11 +1048,15 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
         "kind": profile.get("kind"),
         "line_id": profile.get("line_id"),
         "filename": profile.get("filename"),
-        "source_sample_speaker_id": profile.get("source_sample_speaker_id"),
-        "source_sample_id": profile.get("source_sample_id"),
         "transcript": profile.get("transcript", ""),
         "controls": normalized_voice_controls({}, profile.get("controls")),
     }
+    source_sample_speaker_id = profile.get("source_sample_speaker_id")
+    source_sample_id = profile.get("source_sample_id")
+    if source_sample_speaker_id:
+        signature["source_sample_speaker_id"] = source_sample_speaker_id
+        if source_sample_id:
+            signature["source_sample_id"] = source_sample_id
     if path and path.is_file():
         metadata = path.stat()
         signature["reference_file"] = {"size": metadata.st_size, "modified": metadata.st_mtime_ns}
