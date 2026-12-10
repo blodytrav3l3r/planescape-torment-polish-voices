@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import struct
 import tomllib
@@ -40,7 +41,8 @@ PLACEHOLDER_POLISH = re.compile(r"^[\s\[(]*(?:[.·…\-]+|(?:null|empty|blank)(?
 
 
 def load_config() -> tuple[dict[str, Any], Path]:
-    config_path = next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
+    test_config_path = os.environ.get("PST_TEST_CONFIG_PATH")
+    config_path = Path(test_config_path).expanduser().resolve() if test_config_path else next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
     with config_path.open("rb") as handle:
         return tomllib.load(handle), config_path.parent
 

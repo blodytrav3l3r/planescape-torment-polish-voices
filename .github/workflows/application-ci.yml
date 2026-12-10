@@ -48,4 +48,6 @@ jobs:
           node-version: "22"
 
       - name: Check application JavaScript syntax
-        run: node --check web/app.js
+        run: |
+          node --check web/app.js
+          node --check web/i18n.js

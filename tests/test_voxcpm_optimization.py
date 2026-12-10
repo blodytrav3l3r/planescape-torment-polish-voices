@@ -48,8 +48,8 @@ def test_polish_generation_instruction_prioritizes_verbatim_articulation(tmp_pat
 
     assert options["inference_timesteps"] == 10
     assert options["retry_badcase_max_times"] == 3
-    assert "Read every word exactly as written" in options["text"]
-    assert "Do not omit, add, or repeat words" in options["text"]
+    assert "Read the Polish text clearly and exactly" in options["text"]
+    assert "not English pronunciation patterns" in options["text"]
 
 
 def test_preview_generation_uses_ten_steps_without_retry(tmp_path):

@@ -38,10 +38,11 @@ from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 
 
 CONFIG, CONFIG_DIR = load_config()
-CONFIG_PATH = next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
+TEST_CONFIG_PATH = os.environ.get("PST_TEST_CONFIG_PATH")
+CONFIG_PATH = Path(TEST_CONFIG_PATH).expanduser().resolve() if TEST_CONFIG_PATH else next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
 MANIFEST_PATH = configured_path(CONFIG, "paths", "manifest", CONFIG_DIR, "../manifests/generated/dialogues.json")
-STATE_PATH = ROOT / "manifests" / "generated" / "studio-state.json"
-PROJECT_TRANSLATIONS_PATH = ROOT / "translations" / "pl_PL" / "dialogue-overrides.json"
+STATE_PATH = Path(os.environ.get("PST_TEST_STATE_PATH", ROOT / "manifests" / "generated" / "studio-state.json")).expanduser().resolve()
+PROJECT_TRANSLATIONS_PATH = Path(os.environ.get("PST_TEST_TRANSLATIONS_PATH", ROOT / "translations" / "pl_PL" / "dialogue-overrides.json")).expanduser().resolve()
 VOICE_DIR = ROOT / "models" / "voices"
 VOICE_SAMPLE_DIR = ROOT / "generated" / "voice-samples"
 PILOT_DIR = ROOT / "audio" / "pilot"
@@ -50,7 +51,7 @@ WEB_DIR = ROOT / "web"
 MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "../EN") / "PST_AI_Voices"
 GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
 PACKAGE_DIR = ROOT / "generated" / "packages"
-RUNTIME_STATS_PATH = ROOT / "manifests" / "generated" / "runtime-stats.json"
+RUNTIME_STATS_PATH = Path(os.environ.get("PST_TEST_RUNTIME_STATS_PATH", ROOT / "manifests" / "generated" / "runtime-stats.json")).expanduser().resolve()
 VERSION_PATH = ROOT / "VERSION"
 WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -188,6 +189,12 @@ STRETCHED_LETTER_PATTERN = re.compile(r"([^\W\d_])\1{2,}", re.IGNORECASE | re.UN
 
 
 def load_manifest() -> dict[str, Any]:
+    test_manifest = os.environ.get("PST_TEST_MANIFEST")
+    if test_manifest:
+        path = Path(test_manifest).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"Nie znaleziono manifestu testowego: {path}")
+        return json.loads(path.read_text(encoding="utf-8"))
     if not MANIFEST_PATH.is_file():
         build_manifest(CONFIG_PATH, MANIFEST_PATH)
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))

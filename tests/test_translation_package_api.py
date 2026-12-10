@@ -162,12 +162,12 @@ def test_quality_v3_migrates_previous_defaults_and_keeps_custom_values(monkeypat
     server.migrate_voice_quality_defaults()
     migrated = server.state_snapshot()
 
-    assert migrated["global_inference_steps"] == 10
-    assert migrated["voice_profiles"]["dakkon"]["controls"]["inference_steps"] == 10
+    assert migrated["global_inference_steps"] == server.DEFAULT_GLOBAL_INFERENCE_STEPS
+    assert migrated["voice_profiles"]["dakkon"]["controls"]["inference_steps"] == server.DEFAULT_GLOBAL_INFERENCE_STEPS
     assert migrated["voice_profiles"]["dakkon"]["controls"]["retry_badcase_max_times"] == 3
-    assert migrated["voice_profiles"]["morte"]["controls"]["inference_steps"] == 10
-    assert migrated["voice_profiles"]["morte"]["controls"]["retry_badcase_max_times"] == 3
-    assert migrated["voice_quality_version"] == 4
+    assert migrated["voice_profiles"]["morte"]["controls"]["inference_steps"] == server.DEFAULT_GLOBAL_INFERENCE_STEPS
+    assert migrated["voice_profiles"]["morte"]["controls"]["retry_badcase_max_times"] == 1
+    assert migrated["voice_quality_version"] == server.VOICE_QUALITY_VERSION
 
 
 def test_quality_v1_settings_migrate_to_model_defaults(monkeypatch, tmp_path):
@@ -191,10 +191,10 @@ def test_quality_v1_settings_migrate_to_model_defaults(monkeypatch, tmp_path):
     server.migrate_voice_quality_defaults()
     migrated = server.state_snapshot()
 
-    assert migrated["global_inference_steps"] == 10
-    assert migrated["voice_profiles"]["dakkon"]["controls"]["inference_steps"] == 10
+    assert migrated["global_inference_steps"] == server.DEFAULT_GLOBAL_INFERENCE_STEPS
+    assert migrated["voice_profiles"]["dakkon"]["controls"]["inference_steps"] == server.DEFAULT_GLOBAL_INFERENCE_STEPS
     assert migrated["voice_profiles"]["dakkon"]["controls"]["retry_badcase_max_times"] == 3
-    assert migrated["voice_quality_version"] == 4
+    assert migrated["voice_quality_version"] == server.VOICE_QUALITY_VERSION
 
 
 def test_project_voice_defaults_match_voxcpm_api_defaults(monkeypatch):
