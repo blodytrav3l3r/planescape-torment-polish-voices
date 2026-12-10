@@ -741,6 +741,69 @@ def test_voice_upload_rejects_non_audio_and_oversized_data(monkeypatch, tmp_path
     assert len(list((tmp_path / "voices").glob("*.wav"))) == 1
 
 
+def test_external_voice_sample_can_be_listened_to_and_activated(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    sample_root = tmp_path / "voice-samples"
+    voice_root = tmp_path / "voices"
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", sample_root)
+    monkeypatch.setattr(server, "VOICE_DIR", voice_root)
+    import numpy
+    import soundfile
+
+    audio_data = io.BytesIO()
+    soundfile.write(audio_data, numpy.zeros(8000, dtype=numpy.float32), 8000, format="WAV")
+    voice_root.mkdir()
+    active_reference = voice_root / "dakkon-existing.wav"
+    active_reference.write_bytes(audio_data.getvalue())
+    server.update_state(lambda state: {
+        **state,
+        "voice_profiles": {"dakkon": {"kind": "upload", "filename": active_reference.name, "transcript": "Poprzedni głos.", "reference_language": "en"}},
+    })
+    response = api_client().post(
+        "/api/voices/dakkon/samples/import",
+        files={"file": ("my-polish-voice.wav", audio_data.getvalue(), "audio/wav")},
+        data={"transcript": "Jestem Dakkon.", "reference_language": "pl"},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 200
+    sample = response.json()["sample"]
+    assert sample["origin"] == "external"
+    assert sample["text"] == "Jestem Dakkon."
+    assert response.json()["voice_samples"][-1]["is_active"] is False
+    assert api_client().get(sample["audio_url"]).status_code == 200
+    assert api_client().get("/api/voices/dakkon").json()["voice_reference"]["filename"] == active_reference.name
+
+    activated = api_client().post(f"/api/voices/dakkon/samples/{sample['id']}/activate", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert activated.status_code == 200
+    assert activated.json()["voice_reference"]["source_sample_id"] == sample["id"]
+    assert activated.json()["transcript"] == "Jestem Dakkon."
+    assert next(item for item in activated.json()["voice_samples"] if item["id"] == sample["id"])["is_active"] is True
+
+
+def test_external_voice_sample_rejects_non_audio_files(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path / "voice-samples")
+    headers = {"Origin": "http://127.0.0.1:8765"}
+    client = api_client()
+
+    unsupported = client.post(
+        "/api/voices/dakkon/samples/import",
+        files={"file": ("notes.txt", b"not audio", "text/plain")},
+        headers=headers,
+    )
+    malformed = client.post(
+        "/api/voices/dakkon/samples/import",
+        files={"file": ("sample.wav", b"not audio", "audio/wav")},
+        headers=headers,
+    )
+
+    assert unsupported.status_code == 400
+    assert malformed.status_code == 400
+    assert server.state_snapshot()["voice_samples"] == {}
+
+
 def test_trimming_active_voice_reference_saves_only_selected_audio_segment(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     voice_dir = tmp_path / "voices"

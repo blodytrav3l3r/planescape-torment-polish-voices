@@ -33,15 +33,18 @@ const ui = {
   trimSourceTimer: 0,
   trimSourceRequestId: 0,
   trimStopHandler: null,
+  trimPreviewRequestId: 0,
   packageJobId: "",
   packageTimer: 0,
   runtimeTimer: 0,
   runtimeRequestId: 0,
+  serverLogTimer: 0,
   progressCount: 0,
   engineId: "voxcpm2",
   globalInferenceSteps: 30,
   voiceStepsChanged: false,
   modelStatus: "unloaded",
+  supportsGenerationRecovery: false,
   engineChangeInProgress: false,
   missingOnly: false,
   hidePolishAudio: false,
@@ -50,6 +53,7 @@ const ui = {
 };
 
 const byId = (id) => document.getElementById(id);
+const ACTIVE_GENERATION_STORAGE_KEY = "planescape-active-generation-id";
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
 const formatNumber = (value) => new Intl.NumberFormat("pl-PL").format(value || 0);
 const formatDuration = (seconds) => {
@@ -65,8 +69,29 @@ const formatGigabytes = (bytes) => Number.isFinite(bytes) ? (bytes / (1024 ** 3)
 async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
+  if (!response.ok) {
+    const error = new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
+    error.status = response.status;
+    throw error;
+  }
   return data;
+}
+
+function saveActiveGenerationId(jobId) {
+  try {
+    if (jobId) sessionStorage.setItem(ACTIVE_GENERATION_STORAGE_KEY, jobId);
+    else sessionStorage.removeItem(ACTIVE_GENERATION_STORAGE_KEY);
+  } catch (error) {
+    // Progress recovery remains available through the server endpoint when browser storage is unavailable.
+  }
+}
+
+function readActiveGenerationId() {
+  try {
+    return sessionStorage.getItem(ACTIVE_GENERATION_STORAGE_KEY) || "";
+  } catch (error) {
+    return "";
+  }
 }
 
 function showToast(message, isError) {
@@ -130,6 +155,7 @@ async function refreshSummary() {
 }
 
 function renderRuntime(data) {
+  ui.supportsGenerationRecovery = data.capabilities?.generation_recovery === true;
   const model = data.model || {};
   const gpu = data.gpu || {};
   const stats = data.synthesis || {};
@@ -524,11 +550,7 @@ function renderVoiceProfile() {
     byId("voiceSampleText").value = character.suggested_sample_text || (isNarrator ? "Witaj, wędrowcze. Sigil skrywa więcej tajemnic, niż zdołasz odkryć." : "");
   }
   const audio = byId("voiceAudio");
-  if (ui.trimStopHandler) {
-    audio.removeEventListener("timeupdate", ui.trimStopHandler);
-    ui.trimStopHandler = null;
-    audio.pause();
-  }
+  stopVoiceTrimPreview();
   audio.preload = character.audio_url ? "metadata" : "none";
   audio.src = character.audio_url || "";
   audio.hidden = !character.audio_url;
@@ -559,6 +581,7 @@ function renderVoiceProfile() {
 function updateVoiceTrimDuration(durationOverride) {
   const audio = byId("voiceTrimAudio");
   const duration = Number.isFinite(durationOverride) ? durationOverride : audio.duration;
+  updateVoiceTrimPlaybackProgress(duration);
   if (!Number.isFinite(duration) || duration <= 0) return;
   byId("voiceTrimDuration").textContent = "Czas nagrania: " + duration.toFixed(1) + " s";
   for (const id of ["voiceTrimStartRange", "voiceTrimEndRange"]) byId(id).max = String(duration);
@@ -571,6 +594,24 @@ function updateVoiceTrimDuration(durationOverride) {
   startField.max = String(Math.max(0, duration - 1));
   if (Number.parseFloat(startField.value) >= duration) startField.value = "0";
   syncTrimRanges("fields");
+}
+
+function updateVoiceTrimPlaybackProgress(durationOverride) {
+  const audio = byId("voiceTrimAudio");
+  const duration = Number.isFinite(durationOverride) ? durationOverride : audio.duration;
+  const hasDuration = Number.isFinite(duration) && duration > 0;
+  const currentTime = hasDuration && Number.isFinite(audio.currentTime)
+    ? Math.min(duration, Math.max(0, audio.currentTime))
+    : 0;
+  const percentage = hasDuration ? (currentTime / duration) * 100 : 0;
+  const progress = byId("voiceTrimPlaybackProgress");
+  const progressBar = progress.parentElement.parentElement;
+  progress.style.width = percentage + "%";
+  progressBar.setAttribute("aria-valuenow", String(Math.round(percentage)));
+  progressBar.classList.toggle("is-ready", hasDuration);
+  byId("voiceTrimPlaybackTime").textContent = hasDuration
+    ? currentTime.toFixed(1).replace(".", ",") + " s / " + duration.toFixed(1).replace(".", ",") + " s"
+    : "— / —";
 }
 
 function syncTrimRanges(source) {
@@ -637,7 +678,38 @@ function resizeVoiceTrimTranscript() {
   transcript.style.height = (transcript.scrollHeight + 2) + "px";
 }
 
+function stopVoiceTrimPreview() {
+  ui.trimPreviewRequestId += 1;
+  const audio = byId("voiceTrimAudio");
+  if (ui.trimStopHandler) {
+    audio.removeEventListener("timeupdate", ui.trimStopHandler);
+    ui.trimStopHandler = null;
+  }
+  audio.pause();
+}
+
+function seekVoiceTrimAudio(audio, targetTime) {
+  if (!audio.seeking && Math.abs(audio.currentTime - targetTime) < 0.03) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let timeoutId;
+    const finish = (success) => {
+      window.clearTimeout(timeoutId);
+      audio.removeEventListener("seeked", onSeeked);
+      audio.removeEventListener("error", onError);
+      resolve(success);
+    };
+    const onSeeked = () => finish(!audio.seeking && Math.abs(audio.currentTime - targetTime) < 0.08);
+    const onError = () => finish(false);
+    audio.addEventListener("seeked", onSeeked);
+    audio.addEventListener("error", onError);
+    timeoutId = window.setTimeout(() => finish(false), 5000);
+    try { audio.currentTime = targetTime; }
+    catch { finish(false); }
+  });
+}
+
 function selectVoiceTrimSource(lineId) {
+  stopVoiceTrimPreview();
   const audio = byId("voiceTrimAudio");
   const option = ui.trimSourceItems.find((item) => item.line_id === lineId);
   const nextLineId = option?.line_id || "";
@@ -675,6 +747,8 @@ function selectVoiceTrimSource(lineId) {
 
 async function previewVoiceTrim() {
   const audio = byId("voiceTrimAudio");
+  stopVoiceTrimPreview();
+  const requestId = ui.trimPreviewRequestId;
   const start = Number.parseFloat(byId("voiceTrimStart").value);
   const end = Number.parseFloat(byId("voiceTrimEnd").value);
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
@@ -682,27 +756,31 @@ async function previewVoiceTrim() {
     return;
   }
   if (!await waitForVoiceAudioMetadata(audio)) {
+    if (requestId !== ui.trimPreviewRequestId) return;
     byId("voiceTrimStatus").textContent = "Nie udało się odczytać długości wybranego audio.";
     return;
   }
+  if (requestId !== ui.trimPreviewRequestId) return;
   if (end > audio.duration) {
     byId("voiceTrimStatus").textContent = "Podaj zakres mieszczący się w długości nagrania.";
     return;
   }
-  if (ui.trimStopHandler) audio.removeEventListener("timeupdate", ui.trimStopHandler);
-  audio.pause();
-  audio.currentTime = start;
+  if (!await seekVoiceTrimAudio(audio, start)) {
+    if (requestId !== ui.trimPreviewRequestId) return;
+    byId("voiceTrimStatus").textContent = "Nie udało się ustawić początku zaznaczonego fragmentu.";
+    return;
+  }
+  if (requestId !== ui.trimPreviewRequestId) return;
   ui.trimStopHandler = () => {
-    if (audio.currentTime >= end) {
-      audio.pause();
-      audio.removeEventListener("timeupdate", ui.trimStopHandler);
-      ui.trimStopHandler = null;
-    }
+    if (audio.seeking || audio.currentTime < end) return;
+    stopVoiceTrimPreview();
   };
   audio.addEventListener("timeupdate", ui.trimStopHandler);
   byId("voiceTrimStatus").textContent = "Odsłuch fragmentu " + start.toFixed(1) + "–" + end.toFixed(1) + " s.";
   try { await audio.play(); }
-  catch { byId("voiceTrimStatus").textContent = "Nie udało się odtworzyć zaznaczonego fragmentu."; }
+  catch {
+    if (requestId === ui.trimPreviewRequestId) byId("voiceTrimStatus").textContent = "Nie udało się odtworzyć zaznaczonego fragmentu.";
+  }
 }
 
 function waitForVoiceAudioMetadata(audio) {
@@ -917,13 +995,17 @@ function updateVoiceModeForm(mode) {
 function renderVoiceSamples(samples) {
   const panel = byId("voiceSamples");
   const activeProfile = activeVoiceProfile();
-  const activateLabel = activeProfile?.speaker_id === "narrator" ? "Ustaw jako głos narratora" : "Ustaw jako próbkę postaci";
+  const activateLabel = activeProfile?.speaker_id === "narrator" ? "Ustaw jako głos narratora" : "Ustaw jako głos postaci";
   panel.hidden = !samples.length;
   panel.innerHTML = samples.map((sample) => {
-    const sampleEngine = sample.engine_id === "reverb" ? "Reverb-TTS" : "VoxCPM2";
+    const sampleEngine = sample.origin === "external" ? "PLIK UŻYTKOWNIKA" : sample.engine_id === "reverb" ? "Reverb-TTS" : "VoxCPM2";
     const steps = sample.engine_id === "reverb" ? Math.min(4, Number(sample.controls?.reverb_steps || 8)) : 10;
-    const sampleLabel = sample.preview ? "SZYBKI PODGLĄD · " + steps + (steps === 1 ? " KROK" : " KROKI") + " · " + sampleEngine : "PRÓBKA KANDYDUJĄCA · " + sampleEngine;
-    return '<article class="voice-sample-card"><div><span class="label">' + sampleLabel + ' · ' + escapeHtml(sample.created_at || "") + (Number.isFinite(sample.generation_seconds) ? ' · ' + escapeHtml(String(sample.generation_seconds)) + ' s' : "") + '</span><p>' + escapeHtml(sample.text) + '</p>' + audioControl(sample.audio_url, "Polska próbka głosu") + '</div><div class="voice-sample-actions"><button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '">' + activateLabel + '</button><button class="button button-quiet button-danger" data-delete-sample="' + escapeHtml(sample.id) + '">Usuń próbkę</button></div></article>';
+    const sampleLabel = sample.origin === "external" ? "IMPORT AUDIO" : sample.preview ? "SZYBKI PODGLĄD · " + steps + (steps === 1 ? " KROK" : " KROKI") + " · " + sampleEngine : "POLSKA PRÓBKA · " + sampleEngine;
+    const activeLabel = sample.is_active ? '<span class="voice-sample-active">AKTYWNY GŁOS GENERATORA</span>' : "";
+    const activateAction = sample.is_active
+      ? '<button class="button button-quiet" disabled>Używana przez generator</button>'
+      : '<button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '">' + activateLabel + '</button>';
+    return '<article class="voice-sample-card' + (sample.is_active ? ' is-active' : '') + '"><div><span class="label">' + sampleLabel + ' · ' + escapeHtml(sample.created_at || "") + '</span>' + activeLabel + (sample.filename ? '<small class="voice-sample-filename">' + escapeHtml(sample.filename) + '</small>' : "") + '<p>' + escapeHtml(sample.text || "Brak transkrypcji — Reverb-TTS wymaga jej do generowania.") + '</p>' + audioControl(sample.audio_url, "Odsłuch polskiej próbki głosu") + '</div><div class="voice-sample-actions">' + activateAction + '<button class="button button-quiet button-danger" data-delete-sample="' + escapeHtml(sample.id) + '">Usuń próbkę</button></div></article>';
   }).join("");
   panel.querySelectorAll("[data-activate-sample]").forEach((button) => button.addEventListener("click", () => activateVoiceSample(button.dataset.activateSample)));
   panel.querySelectorAll("[data-delete-sample]").forEach((button) => button.addEventListener("click", () => deleteVoiceSample(button.dataset.deleteSample)));
@@ -1008,6 +1090,31 @@ async function deleteVoiceSample(sampleId) {
     await refreshCharacters();
     showToast(result.cleanup_warning ? "Próbka usunięta z listy, ale nie udało się skasować pliku audio." : "Usunięto próbkę głosu.", Boolean(result.cleanup_warning));
   } catch (error) { showToast(error.message, true); }
+}
+
+async function importVoiceSample() {
+  const character = activeVoiceProfile();
+  const file = byId("voiceSampleImportFile").files[0];
+  if (!character || !file) return;
+  const button = byId("importVoiceSampleButton");
+  button.disabled = true;
+  button.textContent = "Dodaję próbkę…";
+  const body = new FormData();
+  body.append("file", file);
+  body.append("transcript", byId("voiceSampleImportTranscript").value);
+  body.append("reference_language", byId("voiceSampleImportLanguage").value);
+  try {
+    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/samples/import", { method: "POST", body });
+    await refreshCharacters();
+    byId("voiceSampleImportTranscript").value = "";
+    showToast("Dodano plik do biblioteki. Odsłuchaj go i wybierz, jeśli ma być używany przez generator.");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    byId("voiceSampleImportFile").value = "";
+    button.textContent = "Dodaj do biblioteki";
+    button.disabled = true;
+  }
 }
 
 async function refreshDialogues() {
@@ -1248,6 +1355,7 @@ async function startGeneration() {
   try {
     const result = await api("/api/generation", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
     ui.jobId = result.job_id;
+    saveActiveGenerationId(ui.jobId);
     byId("jobPanel").hidden = false;
     byId("jobPanel").classList.remove("done");
     byId("jobLabel").textContent = "Uruchamiam " + (ui.engineId === "reverb" ? "Reverb-TTS" : "VoxCPM2") + " na lokalnym GPU…";
@@ -1258,9 +1366,27 @@ async function startGeneration() {
 }
 
 async function restoreActiveGeneration() {
-  const { job } = await api("/api/generation/active");
-  if (!job) return false;
-  ui.jobId = job.id;
+  const savedJobId = readActiveGenerationId();
+  if (!ui.supportsGenerationRecovery) return restoreGenerationId(savedJobId);
+
+  let job;
+  try {
+    ({ job } = await api("/api/generation/active"));
+  } catch (error) {
+    if (error.status === 404) return restoreGenerationId(savedJobId);
+    throw error;
+  }
+  if (!job) {
+    saveActiveGenerationId("");
+    return false;
+  }
+  return restoreGenerationId(job.id);
+}
+
+function restoreGenerationId(jobId) {
+  if (!jobId) return false;
+  ui.jobId = jobId;
+  saveActiveGenerationId(jobId);
   byId("jobPanel").hidden = false;
   byId("jobPanel").classList.remove("done");
   renderSelectionCount();
@@ -1282,10 +1408,14 @@ async function pollJob() {
       : formatNumber(job.completed_text_tokens) + " / " + formatNumber(job.total_text_tokens);
     byId("jobElapsedMetric").textContent = formatDuration(job.elapsed_seconds);
     byId("jobEtaMetric").textContent = job.eta_seconds === null ? "Obliczam…" : formatDuration(job.eta_seconds);
+    byId("jobItemsRateMetric").textContent = Number.isFinite(job.average_items_per_second)
+      ? new Intl.NumberFormat("pl-PL", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(job.average_items_per_second) + " it/s"
+      : "—";
     byId("jobFoot").textContent = "Błędy: " + formatNumber(job.failed) + (job.current ? " · aktualna kwestia „" + (ui.items.find((line) => line.id === job.current)?.speaker_name || "") + "”" : "") + " · Licznik dotyczy tokenów tekstu wejściowego wybranego silnika.";
     if (["completed", "completed_with_errors", "failed"].includes(job.state)) {
       window.clearTimeout(ui.jobTimer);
       ui.jobId = "";
+      saveActiveGenerationId("");
       byId("jobPanel").classList.add("done");
       await Promise.all([refreshSummary(), refreshCharacters(), refreshDialogues(), refreshPackageReadiness()]);
       renderSelectionCount();
@@ -1296,9 +1426,38 @@ async function pollJob() {
     await refreshSummary();
     ui.jobTimer = window.setTimeout(pollJob, 1600);
   } catch (error) {
+    if (error.status === 404) {
+      window.clearTimeout(ui.jobTimer);
+      ui.jobId = "";
+      saveActiveGenerationId("");
+      byId("jobLabel").textContent = "Nie można wznowić śledzenia zadania. Serwer nie ma już jego stanu.";
+      byId("jobPanel").classList.add("done");
+      renderSelectionCount();
+      return;
+    }
     ui.jobTimer = window.setTimeout(pollJob, 3000);
-    showToast(error.message, true);
   }
+}
+
+async function refreshServerLogs() {
+  const panel = byId("serverLogPreview");
+  if (!panel.open) return;
+  window.clearTimeout(ui.serverLogTimer);
+  const output = byId("serverLogOutput");
+  const wasNearBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
+  try {
+    const result = await api("/api/server/logs?limit=80");
+    if (!panel.open) return;
+    const entries = Array.isArray(result.entries) ? result.entries : [];
+    byId("serverLogCount").textContent = formatNumber(entries.length) + " wpisów";
+    output.textContent = entries.length
+      ? entries.map((entry) => [entry.time, entry.level, entry.logger + ":", entry.message.replace(/[\r\n]+/g, " ⏎ ")].join(" ")).join("\n")
+      : "Brak wpisów w buforze serwera.";
+    if (wasNearBottom) output.scrollTop = output.scrollHeight;
+  } catch (error) {
+    if (panel.open) output.textContent = "Nie udało się pobrać logów: " + error.message;
+  }
+  if (panel.open) ui.serverLogTimer = window.setTimeout(refreshServerLogs, 3000);
 }
 
 async function buildPackage() {
@@ -1447,7 +1606,6 @@ byId("runtimeCollapseButton").addEventListener("click", (event) => {
   const button = event.currentTarget;
   const collapsed = button.getAttribute("aria-expanded") === "true";
   button.setAttribute("aria-expanded", String(!collapsed));
-  button.querySelector("span").textContent = collapsed ? "⌄" : "⌃";
   button.setAttribute("aria-label", collapsed ? "Rozwiń statystyki" : "Zwiń statystyki");
   button.title = collapsed ? "Rozwiń statystyki i ustawienia silnika" : "Zwiń statystyki do paska";
   byId("runtimeDetails").hidden = collapsed;
@@ -1467,9 +1625,20 @@ byId("buildPackageButton").addEventListener("click", buildPackage);
 byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.page - 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("nextPage").addEventListener("click", () => { ui.page = Math.min(ui.pages, ui.page + 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("voiceUpload").addEventListener("change", (event) => uploadVoice(event.target.files[0]));
+byId("voiceSampleImportFile").addEventListener("change", (event) => {
+  const selectedFile = event.target.files[0];
+  byId("importVoiceSampleButton").disabled = !selectedFile;
+  byId("importVoiceSampleButton").title = selectedFile?.name || "Wybierz plik WAV, OGG lub FLAC.";
+});
+byId("importVoiceSampleButton").addEventListener("click", importVoiceSample);
 byId("showReferenceOptions").addEventListener("click", showVoiceReferenceOptions);
 byId("voiceAudio").addEventListener("loadedmetadata", updateVoiceTrimDuration);
-byId("voiceTrimAudio").addEventListener("loadedmetadata", () => updateVoiceTrimDuration());
+const voiceTrimAudio = byId("voiceTrimAudio");
+voiceTrimAudio.addEventListener("loadedmetadata", () => updateVoiceTrimDuration());
+voiceTrimAudio.addEventListener("durationchange", () => updateVoiceTrimDuration());
+["timeupdate", "seeking", "seeked", "play", "pause", "ended", "emptied"].forEach((eventName) => {
+  voiceTrimAudio.addEventListener(eventName, () => updateVoiceTrimPlaybackProgress());
+});
 byId("voiceTrimSource").addEventListener("change", (event) => selectVoiceTrimSource(event.target.value));
 byId("voiceTrimTranscript").addEventListener("input", (event) => {
   const key = trimTranscriptKey(ui.trimSourceLineId);
@@ -1491,17 +1660,17 @@ if ("ResizeObserver" in window) {
 }
 byId("voiceTrimBrowse").addEventListener("click", async () => {
   await showVoiceReferenceOptions();
-  byId("voiceReferenceOptions").scrollIntoView({ behavior: "smooth", block: "center" });
+  byId("voiceReferenceOptions").querySelector(".voice-reference-catalog-note")?.scrollIntoView({ behavior: "smooth", block: "start" });
 });
 byId("voiceTrimSearch").addEventListener("input", () => {
   window.clearTimeout(ui.trimSourceTimer);
   ui.trimSourceTimer = window.setTimeout(() => loadVoiceTrimSources(ui.trimSpeakerId, false), 220);
 });
 byId("voiceTrimMore").addEventListener("click", () => loadVoiceTrimSources(ui.trimSpeakerId, true));
-byId("voiceTrimStartRange").addEventListener("input", () => syncTrimRanges("start-range"));
-byId("voiceTrimEndRange").addEventListener("input", () => syncTrimRanges("end-range"));
-byId("voiceTrimStart").addEventListener("input", () => syncTrimRanges("fields"));
-byId("voiceTrimEnd").addEventListener("input", () => syncTrimRanges("fields"));
+byId("voiceTrimStartRange").addEventListener("input", () => { stopVoiceTrimPreview(); syncTrimRanges("start-range"); });
+byId("voiceTrimEndRange").addEventListener("input", () => { stopVoiceTrimPreview(); syncTrimRanges("end-range"); });
+byId("voiceTrimStart").addEventListener("input", () => { stopVoiceTrimPreview(); syncTrimRanges("fields"); });
+byId("voiceTrimEnd").addEventListener("input", () => { stopVoiceTrimPreview(); syncTrimRanges("fields"); });
 byId("previewVoiceTrim").addEventListener("click", () => previewVoiceTrim());
 byId("saveVoiceTrim").addEventListener("click", () => saveVoiceTrim());
 document.querySelectorAll("[data-studio-tab]").forEach((button) => {
@@ -1547,30 +1716,67 @@ byId("voiceRetry").addEventListener("change", saveVoiceSettings);
 byId("reverbRemasking").addEventListener("change", saveVoiceSettings);
 byId("previewVoiceSample").addEventListener("click", () => generateVoiceSample(true));
 byId("generateVoiceSample").addEventListener("click", () => generateVoiceSample(false));
+byId("serverLogPreview").addEventListener("toggle", (event) => {
+  window.clearTimeout(ui.serverLogTimer);
+  if (event.currentTarget.open) {
+    byId("serverLogOutput").textContent = "Pobieram logi serwera…";
+    refreshServerLogs();
+  }
+});
+byId("refreshServerLogs").addEventListener("click", () => refreshServerLogs());
 
 async function init() {
+  const hideInterfaceLoading = () => {
+    byId("pageLoadingBar").hidden = true;
+    byId("interfaceLoading").hidden = true;
+    byId("interfaceLoading").setAttribute("aria-busy", "false");
+  };
+
   try {
-    const hasActiveGeneration = await restoreActiveGeneration();
-    const startupRequests = await Promise.allSettled([refreshRuntime(), refreshSummary(), refreshCharacters(), refreshPackageReadiness(), refreshProjectVoiceQuality()]);
+    const generationRestore = await Promise.allSettled([restoreActiveGeneration()]);
+    const hasActiveGeneration = generationRestore[0].status === "fulfilled" && generationRestore[0].value;
+    const startupRequests = await Promise.allSettled([
+      refreshRuntime(),
+      refreshDialogues(),
+      refreshProjectVoiceQuality(),
+      refreshCharacters(),
+      refreshSummary(),
+      refreshPackageReadiness(),
+    ]);
+    const dialoguesRequest = startupRequests[1];
+    const charactersRequest = startupRequests[3];
+    if (dialoguesRequest.status === "rejected") {
+      byId("dialogueList").innerHTML = '<div class="loading-card card-surface">' + escapeHtml(dialoguesRequest.reason.message) + '</div>';
+    }
+    if (charactersRequest.status === "rejected") {
+      byId("characterList").innerHTML = '<div class="loading-state">' + escapeHtml(charactersRequest.reason.message) + '</div>';
+    }
     const failedRequest = startupRequests.find((request) => request.status === "rejected");
-    if (failedRequest) throw failedRequest.reason;
-    renderCharacters();
-    await refreshDialogues();
-    const activeAfterStartup = await restoreActiveGeneration();
-    if (hasActiveGeneration || activeAfterStartup) pollJob();
+    if (failedRequest) showToast(failedRequest.reason.message, true);
+
+    let activeAfterStartup = false;
+    try { activeAfterStartup = await restoreActiveGeneration(); }
+    catch (error) { showToast(error.message, true); }
+    if (hasActiveGeneration || activeAfterStartup) await pollJob();
   } catch (error) {
-    byId("dialogueList").innerHTML = '<div class="loading-card card-surface">' + escapeHtml(error.message) + '</div>';
     showToast(error.message, true);
   } finally {
-    byId("pageLoadingBar").hidden = true;
+    hideInterfaceLoading();
   }
 }
 
 window.addEventListener("beforeunload", () => {
   byId("pageLoadingBar").hidden = false;
+  byId("interfaceLoadingTitle").textContent = "Odświeżam interfejs…";
+  byId("interfaceLoadingDescription").textContent = "Za chwilę ponownie wczytam dane projektu.";
+  byId("interfaceLoading").hidden = false;
+  byId("interfaceLoading").setAttribute("aria-busy", "true");
 });
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted) byId("pageLoadingBar").hidden = true;
+  if (!event.persisted) return;
+  byId("pageLoadingBar").hidden = true;
+  byId("interfaceLoading").hidden = true;
+  byId("interfaceLoading").setAttribute("aria-busy", "false");
 });
 
 init();

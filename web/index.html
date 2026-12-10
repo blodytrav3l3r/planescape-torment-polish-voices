@@ -5,11 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
-  <link rel="stylesheet" href="/static/styles.css?v=7">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=7">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=13">
 </head>
 <body>
   <div class="page-loading-bar" id="pageLoadingBar" role="progressbar" aria-label="Wczytywanie pracowni" aria-valuetext="Wczytuję aplikację"><span></span></div>
+  <div class="interface-loading" id="interfaceLoading" role="status" aria-live="polite" aria-busy="true">
+    <div class="interface-loading-card card-surface">
+      <span class="label">PLANESCAPE · VOICE STUDIO</span>
+      <span class="interface-loading-spinner" aria-hidden="true"></span>
+      <strong id="interfaceLoadingTitle">Wczytuję interfejs…</strong>
+      <p id="interfaceLoadingDescription">Wczytuję dialogi, postacie, ustawienia, statystyki i status zadania.</p>
+      <div class="interface-loading-track" aria-hidden="true"><span></span></div>
+    </div>
+  </div>
   <div class="app-shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="Pracownia głosów Planescape: Torment">
@@ -41,7 +51,7 @@
       </section>
 
       <section class="runtime-panel card-surface" aria-label="Stan modelu i statystyki pracy">
-        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span><small>DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><span aria-hidden="true">⌃</span></button></div>
+        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span><small>DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
         <div class="runtime-details" id="runtimeDetails">
         <div class="runtime-metrics">
           <div><small>URZĄDZENIE</small><strong id="runtimeGpu">—</strong></div>
@@ -59,6 +69,25 @@
         <p id="runtimeNote">Czas obliczeń obejmuje wyłącznie pracę modelu. Pełny czas zadania może być dłuższy; statystyki sumaryczne są liczone od uruchomienia ich zapisu.</p>
         </div>
       </section>
+      <div class="job-panel card-surface" id="jobPanel" hidden aria-live="polite">
+        <div class="job-panel-heading"><span class="label">ZADANIE W TLE</span><small>Postęp aktualizuje się automatycznie</small></div>
+        <div class="job-row"><span class="job-spinner" id="jobSpinner"></span><span id="jobLabel">Przygotowuję generowanie…</span><strong id="jobPercent">0%</strong></div>
+        <div class="progress-track"><span id="jobFill"></span></div>
+        <div class="job-metrics" aria-live="polite">
+          <div><small>KWESTIE</small><strong id="jobItemsMetric">—</strong></div>
+          <div><small>POZOSTAŁO</small><strong id="jobRemainingMetric">—</strong></div>
+          <div><small>TOKENY TEKSTU · OBSŁUŻONE / CAŁOŚĆ</small><strong id="jobTokensMetric">—</strong></div>
+          <div><small>MINĘŁO</small><strong id="jobElapsedMetric">—</strong></div>
+          <div><small>SZACOWANY CZAS DO KOŃCA</small><strong id="jobEtaMetric">—</strong></div>
+          <div><small title="Średnia liczba przetworzonych kwestii na sekundę od początku zadania.">ŚREDNIO IT/S</small><strong id="jobItemsRateMetric">—</strong></div>
+        </div>
+        <div class="job-foot" id="jobFoot"></div>
+        <details class="server-log-preview" id="serverLogPreview">
+          <summary>Logi serwera <span id="serverLogCount">ostatnie wpisy</span></summary>
+          <div class="server-log-toolbar"><small>Bufor lokalny · starsze wpisy są zastępowane nowymi</small><button type="button" class="button button-quiet" id="refreshServerLogs">Odśwież</button></div>
+          <pre id="serverLogOutput" role="log" aria-live="off">Otwórz, aby pobrać logi.</pre>
+        </details>
+      </div>
 
       <nav class="studio-tabs" aria-label="Widoki pracowni">
         <button type="button" class="studio-tab active" data-studio-tab="dialogues" aria-selected="true">Kwestie</button>
@@ -106,18 +135,6 @@
               </div>
               <button id="generateButton" class="button button-primary" disabled><span>♫</span> Generuj zaznaczone <b id="selectionCount">0</b></button>
             </div>
-            <div class="job-panel" id="jobPanel" hidden>
-              <div class="job-row"><span class="job-spinner" id="jobSpinner"></span><span id="jobLabel">Przygotowuję generowanie…</span><strong id="jobPercent">0%</strong></div>
-              <div class="progress-track"><span id="jobFill"></span></div>
-              <div class="job-metrics" aria-live="polite">
-                <div><small>KWESTIE</small><strong id="jobItemsMetric">—</strong></div>
-                <div><small>POZOSTAŁO</small><strong id="jobRemainingMetric">—</strong></div>
-                <div><small>TOKENY TEKSTU · OBSŁUŻONE / CAŁOŚĆ</small><strong id="jobTokensMetric">—</strong></div>
-                <div><small>MINĘŁO</small><strong id="jobElapsedMetric">—</strong></div>
-                <div><small>SZACOWANY CZAS DO KOŃCA</small><strong id="jobEtaMetric">—</strong></div>
-              </div>
-              <div class="job-foot" id="jobFoot"></div>
-            </div>
           </div>
           <div class="selection-bar" id="selectionBar"><span><b id="selectedLabel">0</b> zaznaczonych</span><button id="clearSelectionButton" class="text-button">Wyczyść zaznaczenie</button></div>
           <section class="package-panel card-surface" aria-live="polite">
@@ -134,12 +151,16 @@
         <section class="voice-settings-view card-surface" id="voiceSettingsView" hidden>
           <header class="voice-settings-header"><div><span class="label" id="voiceSettingsEngineLabel">PROFILE GŁOSOWE · VOXCPM2</span><h2>Ustawienia głosu</h2><p>Każda postać i narrator mają osobny głos, referencję oraz parametry generowania.</p></div><div class="project-quality-control engine-specific-control" data-engine="voxcpm2" id="projectQualityControl"><label title="Domyślna liczba kroków dla nowych profili. Przycisk obok zapisze tę wartość we wszystkich istniejących profilach."><span class="label">KROKI JAKOŚCI · CAŁY PROJEKT <output id="projectVoiceStepsValue" for="projectVoiceSteps">30</output></span><input id="projectVoiceSteps" type="range" min="4" max="50" step="1" value="30"><small>Domyślnie 30 kroków jakości (górna granica zalecana przez OpenBMB). Powyżej 30 ustawienie jest eksperymentalne. Więcej szczegółów wymaga więcej czasu, ale nie gwarantuje poprawnej wymowy. Długie kwestie są dzielone na zdania.</small></label><button id="applyProjectVoiceSteps" class="button button-quiet" type="button" title="Zapisuje wybraną liczbę kroków we wszystkich istniejących profilach głosowych i ustawia ją jako domyślną.">Zastosuj wszystkim</button></div></header>
           <div class="voice-profile" id="voiceProfile" hidden>
+            <div class="voice-profile-identity">
               <div class="voice-avatar" id="voiceAvatar">?</div>
               <div class="voice-meta"><span class="label">PRÓBKA GŁOSU DO GENEROWANIA</span><strong id="voiceName">—</strong><small id="voiceSourceLabel">Próbka z angielskiego moda</small></div>
-              <audio id="voiceAudio" controls preload="none" aria-label="Odsłuch próbki głosu"></audio>
+              <label class="button button-quiet upload-button">Zastąp aktywny głos<input id="voiceUpload" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
+            </div>
+            <div class="voice-profile-preview"><span class="label">ODSŁUCH AKTYWNEJ PRÓBKI</span><audio id="voiceAudio" controls preload="none" aria-label="Odsłuch próbki głosu"></audio></div>
+            <div class="voice-reference-fields">
               <label class="reference-language-field"><span class="label">JĘZYK PRÓBKI</span><select id="referenceLanguage"><option value="en">Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
               <label class="transcript-field"><span class="label">TRANSKRYPCJA REFERENCJI</span><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"></label>
-              <label class="button button-quiet upload-button">Wybierz próbkę<input id="voiceUpload" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
+            </div>
               <small class="voice-reference-hint" id="voiceReferenceHint"></small>
               <section class="voice-reference-audit" id="voiceReferenceAudit" aria-live="polite">
                 <div><strong id="voiceReferenceAuditTitle">Ocena próbki</strong><p id="voiceReferenceAuditMessage"></p><small id="voiceReferenceAuditSource"></small></div>
@@ -156,6 +177,10 @@
                 <audio id="voiceTrimAudio" controls preload="metadata" aria-label="Odsłuch wybranego źródła audio"></audio>
                 <div class="voice-trim-timeline" aria-label="Zakres wycinanego fragmentu">
                   <div class="voice-trim-times"><label>POCZĄTEK <output id="voiceTrimStartValue">0,0 s</output></label><label>KONIEC <output id="voiceTrimEndValue">—</output></label></div>
+                  <div class="voice-trim-playback" role="progressbar" aria-label="Pozycja odtwarzania nagrania" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div class="voice-trim-playback-header"><span class="voice-trim-playback-label">ODTWARZANIE</span><output id="voiceTrimPlaybackTime">— / —</output></div>
+                    <span class="voice-trim-playback-track"><span id="voiceTrimPlaybackProgress"></span></span>
+                  </div>
                   <input id="voiceTrimStartRange" type="range" min="0" max="30" step="0.1" value="0" aria-label="Początek wycinka w sekundach">
                   <input id="voiceTrimEndRange" type="range" min="1" max="30" step="0.1" value="10" aria-label="Koniec wycinka w sekundach">
                   <small id="voiceTrimSourceQuality">Nagrania z tekstem narratora oznaczamy do ręcznej kontroli.</small>
@@ -194,7 +219,17 @@
                   <div class="voice-sample-buttons"><button id="previewVoiceSample" class="button button-quiet">Szybki podgląd · 10 kroków</button><button id="generateVoiceSample" class="button button-primary">Generuj w jakości ustawionej suwakiem</button></div>
                 </div>
                 <small class="voice-mode-hint">Szybki podgląd przyjmuje maksymalnie 240 znaków i nie ponawia słabego wyniku. Pełna próbka korzysta z ustawionej liczby kroków i ponowień.</small>
-                <div id="voiceSamples" class="voice-samples" hidden></div>
+                <section class="voice-sample-library" aria-labelledby="voiceSampleLibraryTitle">
+                  <div class="voice-sample-library-heading"><div><span class="label">PRÓBKI GŁOSU POSTACI</span><strong id="voiceSampleLibraryTitle">Biblioteka głosów</strong><small>Odsłuchaj próbkę i ustaw wybraną jako aktywną dla generatora. Importowane pliki zostają w bibliotece.</small></div></div>
+                  <div class="voice-sample-import">
+                    <label class="voice-sample-transcript"><span class="label">TRANSKRYPCJA · OPCJONALNIE</span><input id="voiceSampleImportTranscript" type="text" maxlength="4000" placeholder="Wpisz dokładnie słowa z nagrania; wymagane dla Reverb-TTS"></label>
+                    <label class="voice-sample-language"><span class="label">JĘZYK PRÓBKI</span><select id="voiceSampleImportLanguage"><option value="en" selected>Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
+                    <label class="button button-quiet upload-button">Wybierz plik audio<input id="voiceSampleImportFile" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
+                    <button id="importVoiceSampleButton" type="button" class="button button-primary" disabled>Dodaj do biblioteki</button>
+                  </div>
+                  <small class="voice-mode-hint">Obsługiwane formaty: WAV, OGG i FLAC do 50 MB. Dodanie nie zmienia aktywnego głosu, dopóki go nie wybierzesz.</small>
+                  <div id="voiceSamples" class="voice-samples" hidden></div>
+                </section>
               </div>
             </div>
           <div class="voice-profile-empty" id="voiceProfileEmpty" hidden>Wybierz postać z listy albo ustaw próbkę dla narratora.</div>
@@ -204,6 +239,6 @@
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/app.js?v=10" defer></script>
+  <script src="/static/app.js?v=23" defer></script>
 </body>
 </html>

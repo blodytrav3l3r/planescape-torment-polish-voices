@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import gc
 import hashlib
+import ipaddress
 import io
 import json
 import logging
@@ -16,6 +17,7 @@ import threading
 import unicodedata
 import uuid
 import zipfile
+from collections import deque
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -63,6 +65,38 @@ PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
 VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v3-chunked"
 LOGGER = logging.getLogger(__name__)
+
+
+class ServerLogBuffer(logging.Handler):
+    def __init__(self, capacity: int = 200) -> None:
+        super().__init__()
+        self.entries: deque[dict[str, str]] = deque(maxlen=capacity)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage().replace("\r", "").strip()
+            if len(message) > 1200:
+                message = message[:1197] + "…"
+            self.entries.append({
+                "time": datetime.fromtimestamp(record.created).strftime("%H:%M:%S"),
+                "level": record.levelname,
+                "logger": record.name,
+                "message": message,
+            })
+        except Exception:
+            self.handleError(record)
+
+    def snapshot(self, limit: int) -> list[dict[str, str]]:
+        self.acquire()
+        try:
+            return [dict(entry) for entry in list(self.entries)[-limit:]]
+        finally:
+            self.release()
+
+
+SERVER_LOG_BUFFER = ServerLogBuffer()
+SERVER_LOG_BUFFER.setLevel(logging.INFO)
+logging.getLogger().addHandler(SERVER_LOG_BUFFER)
 
 GAME_NOTE_PATTERN = re.compile(r"\s*\^NNOTE:.*?(?:\^-|$)", re.IGNORECASE | re.DOTALL)
 ENGINE_TAG_PATTERN = re.compile(r"<[^>]*>")
@@ -166,7 +200,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         and profile.get("kind") in ("mod", "upload", "missing")
         and ("trim_accepted_by_user" not in profile or isinstance(profile["trim_accepted_by_user"], bool))
         and ("reference_language" not in profile or (isinstance(profile["reference_language"], str) and profile["reference_language"] in {"en", "pl", "de", "fr", "es", "it", "pt"}))
-        and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id") if key in profile)
+        and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id", "source_sample_id") if key in profile)
         and ("controls" not in profile or valid_voice_controls_shape(profile["controls"]))
         for speaker_id, profile in state.get("voice_profiles", {}).items()
     ):
@@ -178,6 +212,8 @@ def valid_persisted_state_shape(state: Any) -> bool:
             isinstance(sample, dict)
             and isinstance(sample.get("id"), str)
             and isinstance(sample.get("text"), str)
+            and ("origin" not in sample or sample["origin"] == "external")
+            and ("filename" not in sample or isinstance(sample["filename"], str))
             and ("created_at" not in sample or isinstance(sample["created_at"], str))
             and ("preview" not in sample or isinstance(sample["preview"], bool))
             and ("controls" not in sample or valid_voice_controls_shape(sample["controls"]))
@@ -324,7 +360,7 @@ def update_state(transform) -> dict[str, Any]:
         return copy.deepcopy(new_state)
 
 
-def default_reference(speaker_id: str) -> dict[str, Any] | None:
+def default_reference(speaker_id: str, state: dict[str, Any] | None = None) -> dict[str, Any] | None:
     if speaker_id == NARRATOR_PROFILE_ID:
         return None
     line = recommended_reference_line(speaker_id)
@@ -332,12 +368,12 @@ def default_reference(speaker_id: str) -> dict[str, Any] | None:
         line = next((item for item in LINES_BY_CHARACTER.get(speaker_id, []) if item["original_audio"]), None)
     if not line:
         return None
-    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "reference_language": "en", "controls": project_default_voice_controls(speaker_id)}
+    return {"kind": "mod", "line_id": line["id"], "transcript": line["english_text"], "reference_language": "en", "controls": project_default_voice_controls(speaker_id, state)}
 
 
-def project_default_voice_controls(speaker_id: str | None = None) -> dict[str, Any]:
-    state = state_snapshot()
-    controls = {**DEFAULT_VOICE_CONTROLS, "inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)}
+def project_default_voice_controls(speaker_id: str | None = None, state: dict[str, Any] | None = None) -> dict[str, Any]:
+    current_state = state if state is not None else state_snapshot()
+    controls = {**DEFAULT_VOICE_CONTROLS, "inference_steps": current_state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)}
     return {**controls, "mode": "controlled", "accent": "polish"} if speaker_id == NARRATOR_PROFILE_ID else controls
 
 
@@ -564,11 +600,13 @@ def engine_generation_options(engine_id: str, model: Any, text: str, profile: di
     }
 
 
-def samples_for_character(speaker_id: str) -> list[dict[str, Any]]:
-    samples = state_snapshot()["voice_samples"].get(speaker_id, [])
+def samples_for_character(speaker_id: str, state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    current_state = state if state is not None else state_snapshot()
+    samples = current_state["voice_samples"].get(speaker_id, [])
+    active_sample_id = (current_state["voice_profiles"].get(speaker_id) or {}).get("source_sample_id")
     return [
-        {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio"}
-        for sample in samples[-5:]
+        {**sample, "is_active": sample["id"] == active_sample_id, "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio"}
+        for sample in samples
     ]
 
 
@@ -578,7 +616,7 @@ def valid_voice_profile_id(speaker_id: str) -> bool:
 
 def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, Path | None, str | None]:
     profiles = (state or state_snapshot())["voice_profiles"]
-    profile = profiles.get(speaker_id) or default_reference(speaker_id)
+    profile = profiles.get(speaker_id) or default_reference(speaker_id, state)
     if not profile:
         return None, None, None
     profile = {
@@ -862,6 +900,7 @@ def reference_audio_catalog(speaker_id: str, query: str = "", offset: int = 0, l
 def generation_progress(job: dict[str, Any], now: float | None = None) -> dict[str, Any]:
     timestamp = time() if now is None else now
     elapsed = max(0.0, timestamp - float(job.get("started_at", timestamp)))
+    rate_elapsed = max(0.0, float(job.get("finished_at", timestamp)) - float(job.get("started_at", timestamp)))
     completed = int(job.get("completed", 0))
     total = int(job.get("total", 0))
     remaining = max(0, total - completed)
@@ -878,6 +917,7 @@ def generation_progress(job: dict[str, Any], now: float | None = None) -> dict[s
         "eta_seconds": round(eta, 1) if eta is not None else None,
         "total_text_tokens": job.get("total_tokens"),
         "completed_text_tokens": job.get("completed_tokens", 0),
+        "average_items_per_second": round(completed / rate_elapsed, 2) if rate_elapsed > 0 else None,
     }
 
 
@@ -963,9 +1003,10 @@ def audio_ready_for_package(line: dict[str, Any], state: dict[str, Any]) -> bool
     return line["id"] in state["approved_ids"] and has_saved_generated_audio(line, state)
 
 
-def line_is_selectable_for_package(line: dict[str, Any], state: dict[str, Any]) -> bool:
+def line_is_selectable_for_package(line: dict[str, Any], state: dict[str, Any], excluded: set[int] | None = None) -> bool:
+    excluded_strref_set = excluded if excluded is not None else excluded_strrefs(state)
     return (
-        line["strref"] not in excluded_strrefs(state)
+        line["strref"] not in excluded_strref_set
         and not is_silent_strref(line, state)
         and has_polish_text(effective_polish_text(line, state))
     )
@@ -1045,11 +1086,11 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def counts_for_lines(lines: list[dict[str, Any]]) -> dict[str, int]:
-    state = state_snapshot()
-    approved_ids = set(state["approved_ids"])
-    saved_audio = [has_saved_generated_audio(line, state) for line in lines]
-    ready_audio = [audio_ready_for_package(line, state) for line in lines]
+def counts_for_lines(lines: list[dict[str, Any]], state: dict[str, Any] | None = None) -> dict[str, int]:
+    current_state = state if state is not None else state_snapshot()
+    approved_ids = set(current_state["approved_ids"])
+    saved_audio = [has_saved_generated_audio(line, current_state) for line in lines]
+    ready_audio = [audio_ready_for_package(line, current_state) for line in lines]
     generated = sum(ready_audio)
     approved = sum(has_audio and line["id"] in approved_ids for line, has_audio in zip(lines, saved_audio))
     to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(lines, saved_audio))
@@ -1290,18 +1331,33 @@ def home() -> FileResponse:
 @app.get("/api/summary")
 def summary() -> dict[str, Any]:
     state = state_snapshot()
-    saved_audio = [has_saved_generated_audio(line, state) for line in LINES]
-    ready_audio = [audio_ready_for_package(line, state) for line in LINES]
-    generated = sum(ready_audio)
     approved_ids = set(state["approved_ids"])
-    approved = sum(has_audio and line["id"] in approved_ids for line, has_audio in zip(LINES, saved_audio))
-    to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(LINES, saved_audio))
-    completed = sum(has_audio or is_silent_strref(line, state) for line, has_audio in zip(LINES, ready_audio))
+    group_names = (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi"))
+    group_counts = {group_id: {"total": 0, "generated": 0, "approved": 0, "to_review": 0} for group_id, _ in group_names}
+    generated = 0
+    approved = 0
+    to_review = 0
+    completed = 0
+    saved_audio_count = 0
+    for line in LINES:
+        saved = has_saved_generated_audio(line, state)
+        ready = audio_ready_for_package(line, state)
+        is_approved = saved and line["id"] in approved_ids
+        is_pending = saved and line["id"] not in approved_ids
+        silent = is_silent_strref(line, state)
+        generated += ready
+        approved += is_approved
+        to_review += is_pending
+        completed += ready or silent
+        saved_audio_count += saved
+        counts = group_counts.get(line["group_id"])
+        if counts is not None:
+            counts["total"] += 1
+            counts["generated"] += ready
+            counts["approved"] += is_approved
+            counts["to_review"] += is_pending
     queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
-    group_stats = []
-    for group_id, group_name in (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi")):
-        group_lines = [line for line in LINES if line["group_id"] == group_id]
-        group_stats.append({"id": group_id, "name": group_name, **counts_for_lines(group_lines)})
+    group_stats = [{"id": group_id, "name": group_name, **group_counts[group_id]} for group_id, group_name in group_names]
     excluded = excluded_strrefs(state)
     missing_strrefs = {
         line["strref"]
@@ -1321,7 +1377,7 @@ def summary() -> dict[str, Any]:
         "group_stats": group_stats,
         "conflicting_strrefs": MANIFEST["summary"]["conflicting_strrefs"],
         "missing_polish_text": len(missing_strrefs),
-        "saved_polish_audio": sum(saved_audio),
+        "saved_polish_audio": saved_audio_count,
         "long_resref_count": long_resref_count,
     }
 
@@ -1376,26 +1432,28 @@ def download_package(filename: str) -> FileResponse:
 def characters() -> list[dict[str, Any]]:
     result = []
     state = state_snapshot()
+    excluded = excluded_strrefs(state)
+    selected_ids = set(state["selected_ids"])
     for character in MANIFEST["characters"]:
         speaker_id = character["speaker_id"]
         lines = LINES_BY_CHARACTER[speaker_id]
         package_lines = canonical_character_lines(speaker_id)
-        profile, profile_path, _ = profile_reference(speaker_id)
+        profile, profile_path, _ = profile_reference(speaker_id, state)
         reference_quality = reference_audit(speaker_id, profile, profile_path)
         roster_audit = {key: value for key, value in reference_quality.items() if key != "english_text"}
         result.append(
             {
                 **character,
-                **counts_for_lines(lines),
+                **counts_for_lines(lines, state),
                 "package_total": len(package_lines),
-                "package_selectable": sum(line_is_selectable_for_package(line, state) for line in package_lines),
-                "package_selected": sum(line["id"] in state["selected_ids"] for line in package_lines),
-                "character_selected": sum(line["id"] in state["selected_ids"] for line in lines),
+                "package_selectable": sum(line_is_selectable_for_package(line, state, excluded) for line in package_lines),
+                "package_selected": sum(line["id"] in selected_ids for line in package_lines),
+                "character_selected": sum(line["id"] in selected_ids for line in lines),
                 "voice_reference": {**profile, "controls": normalized_voice_controls({}, profile.get("controls"))} if profile else None,
                 "voice_reference_url": f"/api/media/voice/{speaker_id}" if profile_path else None,
                 "voice_reference_audit": roster_audit,
                 "profile_is_custom": speaker_id in state["voice_profiles"],
-                "voice_samples": samples_for_character(speaker_id),
+                "voice_samples": samples_for_character(speaker_id, state),
                 "suggested_sample_text": suggested_voice_sample_text(speaker_id, lines),
             }
         )
@@ -1724,6 +1782,83 @@ async def upload_voice_reference(
     return voice_profile_view(speaker_id)
 
 
+@app.post("/api/voices/{speaker_id}/samples/import")
+async def import_voice_sample(
+    speaker_id: str,
+    file: UploadFile = File(...),
+    transcript: str = Form(""),
+    reference_language_value: str = Form("pl", alias="reference_language"),
+) -> dict[str, Any]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    transcript = transcript.strip()
+    if len(transcript) > 4000:
+        raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
+    language = reference_language({"reference_language": reference_language_value})
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in ALLOWED_VOICE_SUFFIXES:
+        raise HTTPException(status_code=400, detail="Wgraj próbkę WAV, OGG lub FLAC.")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Próbka głosu przekracza limit 50 MB.")
+    try:
+        with sf.SoundFile(io.BytesIO(data)) as source:
+            if source.frames <= 0 or not 8000 <= source.samplerate <= 96000 or not 1 <= source.channels <= 2 or source.frames / source.samplerate > 600:
+                raise ValueError("Nieprawidłowa długość albo częstotliwość próbki.")
+            expected_frames = source.frames
+            sample_rate = source.samplerate
+            channel_count = source.channels
+    except Exception as error:
+        raise HTTPException(status_code=400, detail="Plik nie jest poprawnym audio WAV, OGG ani FLAC.") from error
+
+    sample_id = uuid.uuid4().hex
+    sample_directory = VOICE_SAMPLE_DIR / speaker_id
+    sample_directory.mkdir(parents=True, exist_ok=True)
+    destination = sample_directory / f"{sample_id}.wav"
+    temporary = destination.with_suffix(".tmp.wav")
+    try:
+        frames_written = 0
+        with sf.SoundFile(io.BytesIO(data)) as source, sf.SoundFile(temporary, mode="w", samplerate=sample_rate, channels=channel_count, format="WAV", subtype="PCM_16") as normalized:
+            while True:
+                chunk = source.read(65536, dtype="float32", always_2d=True)
+                if not len(chunk):
+                    break
+                normalized.write(chunk)
+                frames_written += len(chunk)
+        if frames_written != expected_frames:
+            raise ValueError("Nie udało się odczytać całego audio.")
+        temporary.replace(destination)
+    except Exception as error:
+        temporary.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail="Nie udało się zapisać próbki audio.") from error
+
+    state = state_snapshot()
+    current_profile = state["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
+    sample = {
+        "id": sample_id,
+        "text": transcript,
+        "language": language,
+        "origin": "external",
+        "filename": Path(file.filename or "próbka audio").name[:160],
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "controls": voice_controls_for_speaker(speaker_id, current_profile.get("controls", project_default_voice_controls(speaker_id))),
+    }
+
+    def append_imported_sample(current: dict[str, Any]) -> dict[str, Any]:
+        return {**current, "voice_samples": {**current["voice_samples"], speaker_id: [*current["voice_samples"].get(speaker_id, []), sample]}}
+
+    try:
+        update_state(append_imported_sample)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    return {
+        "speaker_id": speaker_id,
+        "sample": {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"},
+        "voice_samples": samples_for_character(speaker_id),
+    }
+
+
 @app.post("/api/voices/{speaker_id}/trim")
 def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
@@ -1975,23 +2110,13 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
         temporary.replace(destination)
         record_runtime_stats("sample", {"files": 1})
         sample = {"id": sample_id, "text": text, "language": "pl", "engine_id": model.engine_id, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls, "preview": preview, "generation_seconds": round(perf_counter() - started_at, 1)}
-        removed_sample_ids: list[str] = []
-
         def append_sample(state: dict[str, Any]) -> dict[str, Any]:
-            candidates = [*state["voice_samples"].get(speaker_id, []), sample]
-            removed_sample_ids.extend(item["id"] for item in candidates[:-5])
             return {
                 **state,
-                "voice_samples": {**state["voice_samples"], speaker_id: candidates[-5:]},
+                "voice_samples": {**state["voice_samples"], speaker_id: [*state["voice_samples"].get(speaker_id, []), sample]},
             }
 
         update_state(append_sample)
-        for removed_id in removed_sample_ids:
-            obsolete_audio = VOICE_SAMPLE_DIR / speaker_id / f"{removed_id}.wav"
-            try:
-                obsolete_audio.unlink(missing_ok=True)
-            except OSError as error:
-                LOGGER.warning("Nie udało się usunąć starej próbki %s: %s", obsolete_audio, error)
         return {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"}
     finally:
         if generation_lock_acquired:
@@ -2014,8 +2139,8 @@ def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
         destination.write_bytes(source.read_bytes())
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
-    current = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
-    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "reference_language": sample.get("language", "pl"), "controls": voice_controls_for_speaker(speaker_id, sample.get("controls", current.get("controls", project_default_voice_controls(speaker_id))))}
+    current = state_snapshot()["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
+    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "reference_language": sample.get("language", "pl"), "controls": voice_controls_for_speaker(speaker_id, sample.get("controls", current.get("controls", project_default_voice_controls(speaker_id)))), "source_sample_id": sample_id}
     update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
     return voice_profile_view(speaker_id)
 
@@ -2205,6 +2330,25 @@ def generation_status(job_id: str) -> dict[str, Any]:
         return generation_progress(copy.deepcopy(job))
 
 
+@app.get("/api/server/logs")
+def server_logs(request: Request, limit: int = Query(default=50, ge=1, le=100)) -> JSONResponse:
+    try:
+        host = urlsplit(f"http://{request.headers.get('host', '')}").hostname
+    except ValueError:
+        host = None
+    client_host = request.client.host if request.client else ""
+    try:
+        is_loopback_client = ipaddress.ip_address(client_host).is_loopback
+    except ValueError:
+        is_loopback_client = False
+    if host not in LOCAL_HOSTNAMES or not is_loopback_client:
+        raise HTTPException(status_code=403, detail="Podgląd logów jest dostępny tylko lokalnie.")
+    return JSONResponse(
+        content={"entries": SERVER_LOG_BUFFER.snapshot(limit)},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def set_model_status(status: str, **values: Any) -> None:
     global MODEL_STATUS
     with MODEL_STATE_LOCK:
@@ -2283,6 +2427,7 @@ def runtime_snapshot() -> dict[str, Any]:
     selected_engine = state_snapshot().get("tts_engine", "voxcpm2")
     return {
         "version": version,
+        "capabilities": {"generation_recovery": True},
         "selected_engine": selected_engine,
         "server_uptime_seconds": max(0, now - APP_STARTED_AT),
         "model": {**model, "uptime_seconds": max(0, now - model["loaded_at"]) if model.get("status") == "loaded" and model.get("loaded_at") else 0},
@@ -2585,15 +2730,17 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                         JOBS[job_id] = {**JOBS[job_id], "failed": JOBS[job_id]["failed"] + 1, "completed": index, "errors": errors[-50:]}
         with JOB_LOCK:
             state = "completed_with_errors" if JOBS[job_id]["failed"] else "completed"
-            JOBS[job_id] = {**JOBS[job_id], "state": state, "current": None}
-            task_seconds = max(0, time() - JOBS[job_id]["started_at"])
+            finished_at = time()
+            JOBS[job_id] = {**JOBS[job_id], "state": state, "current": None, "finished_at": finished_at}
+            task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
         record_runtime_stats("dialogue", {"task_seconds": task_seconds})
     except Exception as error:
         with JOB_LOCK:
             for line in lines:
                 LINE_JOB_STATUS[line["id"]] = "error"
-            JOBS[job_id] = {**JOBS[job_id], "state": "failed", "current": None, "errors": [{"message": str(error)}]}
-            task_seconds = max(0, time() - JOBS[job_id]["started_at"])
+            finished_at = time()
+            JOBS[job_id] = {**JOBS[job_id], "state": "failed", "current": None, "finished_at": finished_at, "errors": [{"message": str(error)}]}
+            task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
         record_runtime_stats("dialogue", {"task_seconds": task_seconds})
 
 
