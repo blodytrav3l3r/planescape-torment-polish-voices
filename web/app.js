@@ -1257,6 +1257,16 @@ async function startGeneration() {
   } catch (error) { showToast(error.message, true); }
 }
 
+async function restoreActiveGeneration() {
+  const { job } = await api("/api/generation/active");
+  if (!job) return false;
+  ui.jobId = job.id;
+  byId("jobPanel").hidden = false;
+  byId("jobPanel").classList.remove("done");
+  renderSelectionCount();
+  return true;
+}
+
 async function pollJob() {
   if (!ui.jobId) return;
   try {
@@ -1540,11 +1550,14 @@ byId("generateVoiceSample").addEventListener("click", () => generateVoiceSample(
 
 async function init() {
   try {
+    const hasActiveGeneration = await restoreActiveGeneration();
     const startupRequests = await Promise.allSettled([refreshRuntime(), refreshSummary(), refreshCharacters(), refreshPackageReadiness(), refreshProjectVoiceQuality()]);
     const failedRequest = startupRequests.find((request) => request.status === "rejected");
     if (failedRequest) throw failedRequest.reason;
     renderCharacters();
     await refreshDialogues();
+    const activeAfterStartup = await restoreActiveGeneration();
+    if (hasActiveGeneration || activeAfterStartup) pollJob();
   } catch (error) {
     byId("dialogueList").innerHTML = '<div class="loading-card card-surface">' + escapeHtml(error.message) + '</div>';
     showToast(error.message, true);

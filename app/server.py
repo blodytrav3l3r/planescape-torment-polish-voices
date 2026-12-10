@@ -2186,6 +2186,16 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
     return {"job_id": job_id, "total": len(eligible)}
 
 
+@app.get("/api/generation/active")
+def active_generation_status() -> dict[str, Any]:
+    with JOB_LOCK:
+        active_job = next(
+            (job for job in JOBS.values() if job["state"] in {"queued", "running"}),
+            None,
+        )
+        return {"job": generation_progress(copy.deepcopy(active_job)) if active_job else None}
+
+
 @app.get("/api/generation/{job_id}")
 def generation_status(job_id: str) -> dict[str, Any]:
     with JOB_LOCK:
