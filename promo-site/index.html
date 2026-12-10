@@ -4,73 +4,79 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#11100f">
-    <meta name="description" content="Polskie głosy do Planescape: Torment Enhanced Edition. Poznaj fanowski projekt, pracownię audio i informacje o publikacji moda.">
+    <meta name="description" content="Polskie głosy do Planescape: Torment Enhanced Edition. Poznaj fanowski projekt, pracownię audio i informacje o publikacji moda." data-i18n-content="description">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'none'">
-    <title>Planescape: Torment: Enhanced Edition — Pełne polskie audio</title>
+    <title data-i18n="documentTitle">Planescape: Torment: Enhanced Edition — Pełne polskie audio</title>
     <link rel="icon" href="./assets/planescape-mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="./styles.css">
     <script src="./site.js" defer></script>
   </head>
   <body>
-    <a class="skip-link" href="#main">Przejdź do treści</a>
+    <a class="skip-link" href="#main" data-i18n="skipLink">Przejdź do treści</a>
     <header class="topbar">
-      <a class="wordmark" href="#top" aria-label="Planescape: Torment: Enhanced Edition — pełne polskie audio">
+      <a class="wordmark" href="#top" aria-label="Planescape: Torment: Enhanced Edition — pełne polskie audio" data-i18n-aria-label="brandLabel">
         <img class="brand-mark" src="./assets/planescape-mark.svg" alt="">
-        <span class="brand-copy"><strong class="brand-title">PLANESCAPE: TORMENT</strong><small class="brand-edition">ENHANCED EDITION</small><span class="brand-tagline">PEŁNE POLSKIE AUDIO</span></span>
+        <span class="brand-copy"><strong class="brand-title">PLANESCAPE: TORMENT</strong><small class="brand-edition">ENHANCED EDITION</small><span class="brand-tagline" data-i18n="brandTagline">PEŁNE POLSKIE AUDIO</span></span>
       </a>
-      <nav class="main-nav" aria-label="Nawigacja główna">
-        <a href="#projekt">Projekt</a>
-        <a href="#pracownia">Pracownia audio</a>
-        <a href="#wsparcie">Wsparcie</a>
+      <nav class="main-nav" aria-label="Nawigacja główna" data-i18n-aria-label="mainNavLabel">
+        <div class="nav-links">
+          <a href="#projekt" data-i18n="navProject">Projekt</a>
+          <a href="#pracownia" data-i18n="navStudio">Pracownia audio</a>
+          <a href="#wsparcie" data-i18n="navSupport">Wsparcie</a>
+        </div>
+        <div class="language-switch" role="group" aria-label="Wybór języka" data-i18n-aria-label="languageLabel">
+          <button type="button" data-language="pl" aria-pressed="true">PL</button>
+          <button type="button" data-language="en" aria-pressed="false">EN</button>
+        </div>
       </nav>
-      <a class="nav-cta" href="#mod">Poznaj projekt</a>
+      <a class="nav-cta" href="#mod" data-i18n="navCta">Poznaj projekt</a>
     </header>
 
     <main id="main">
       <section class="hero" id="top" aria-labelledby="hero-title">
-        <img class="hero-art" src="./assets/sigil-at-dusk.png" alt="Malarska panorama mrocznego, fantastycznego miasta o zmierzchu" fetchpriority="high">
+        <img class="hero-art" src="./assets/sigil-at-dusk.png" alt="Malarska panorama mrocznego, fantastycznego miasta o zmierzchu" data-i18n-alt="heroImageAlt" fetchpriority="high">
         <div class="hero-shade" aria-hidden="true"></div>
         <div class="hero-content wrap">
-          <p class="eyebrow"><span class="eyebrow-rule"></span> NIEKOŃCZĄCA SIĘ OPOWIEŚĆ · POLSKI PROJEKT FANOWSKI</p>
-          <h1 id="hero-title">Każdy głos<br>ma <em>swoją historię.</em></h1>
-          <p class="hero-lede">Polskie nagrania do <i>Planescape: Torment Enhanced Edition</i> — tworzone z myślą o świecie, w którym każde słowo zostaje na dłużej.</p>
+          <p class="eyebrow"><span class="eyebrow-rule"></span> <span data-i18n="heroEyebrow">NIEKOŃCZĄCA SIĘ OPOWIEŚĆ · POLSKI PROJEKT FANOWSKI</span></p>
+          <h1 id="hero-title" data-i18n="heroTitle">Każdy głos<br>ma <em>swoją historię.</em></h1>
+          <p class="hero-lede" data-i18n="heroLede">Polskie nagrania do <i>Planescape: Torment Enhanced Edition</i> — tworzone z myślą o świecie, w którym każde słowo zostaje na dłużej.</p>
           <div class="hero-actions">
-            <a class="button button-gold" href="#mod">Odkryj projekt</a>
-            <a class="button button-quiet" href="#pracownia">Zobacz pracownię audio</a>
+            <a class="button button-gold" href="#mod" data-i18n="heroPrimary">Odkryj projekt</a>
+            <a class="button button-quiet" href="#pracownia" data-i18n="heroSecondary">Zobacz pracownię audio</a>
           </div>
-          <div class="hero-note"><span class="note-seal" aria-hidden="true">✦</span><span>Fanowska inicjatywa dla polskiej wersji gry.<br>Niepowiązana z właścicielami praw do <i>Planescape: Torment</i>.</span></div>
+          <div class="hero-note"><span class="note-seal" aria-hidden="true">✦</span><span data-i18n="fanDisclaimer">Fanowska inicjatywa dla polskiej wersji gry.<br>Niepowiązana z właścicielami praw do <i>Planescape: Torment</i>.</span></div>
         </div>
-        <a class="scroll-cue" href="#projekt"><span aria-hidden="true"></span> POZNAJ OPOWIEŚĆ</a>
+        <a class="scroll-cue" href="#projekt"><span aria-hidden="true"></span> <span data-i18n="scrollCue">POZNAJ OPOWIEŚĆ</span></a>
       </section>
 
       <section class="intro-section section wrap" id="projekt" aria-labelledby="project-title">
-        <div class="section-kicker">01 <span>·</span> O PROJEKCIE</div>
+        <div class="section-kicker" data-i18n="projectKicker">01 <span>·</span> O PROJEKCIE</div>
         <div class="intro-grid">
           <div>
-            <h2 id="project-title">Powrót do Sigil<br><em>z polskim głosem.</em></h2>
+            <h2 id="project-title" data-i18n="projectTitle">Powrót do Sigil<br><em>z polskim głosem.</em></h2>
             <div class="ornament" aria-hidden="true"><span></span> ✦ <span></span></div>
           </div>
           <div class="intro-copy">
-            <p class="lead">Projekt przygotowuje polskie nagrania dla polskiej wersji <i>Planescape: Torment Enhanced Edition</i>.</p>
-            <p>Każda kwestia powstaje z uważnością na tekst, nastrój i tożsamość mówiącej postaci. Celem jest doświadczenie, które pozwala na nowo zanurzyć się w jednej z najbardziej niezwykłych opowieści w grach.</p>
-            <a class="text-link" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer">Zobacz repozytorium projektu <span aria-hidden="true">↗</span></a>
+            <p class="lead" data-i18n="projectLead">Projekt przygotowuje polskie nagrania dla polskiej wersji <i>Planescape: Torment Enhanced Edition</i>.</p>
+            <p data-i18n="projectBody">Każda kwestia powstaje z uważnością na tekst, nastrój i tożsamość mówiącej postaci. Celem jest doświadczenie, które pozwala na nowo zanurzyć się w jednej z najbardziej niezwykłych opowieści w grach.</p>
+            <a class="text-link" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="repositoryLink">Zobacz repozytorium projektu</span> <span aria-hidden="true">↗</span></a>
           </div>
         </div>
-        <div class="feature-strip" aria-label="Założenia projektu">
+        <div class="feature-strip" aria-label="Założenia projektu" data-i18n-aria-label="featuresLabel">
           <article class="feature">
             <span class="feature-symbol" aria-hidden="true">✧</span>
-            <h3>Polski tekst</h3>
-            <p>Nagrania przygotowywane dla polskiej wersji gry.</p>
+            <h3 data-i18n="featureTextTitle">Polski tekst</h3>
+            <p data-i18n="featureTextBody">Nagrania przygotowywane dla polskiej wersji gry.</p>
           </article>
           <article class="feature">
             <span class="feature-symbol" aria-hidden="true">◌</span>
-            <h3>Głosy postaci</h3>
-            <p>Pracownia pomaga dobierać i oceniać próbki głosowe.</p>
+            <h3 data-i18n="featureVoiceTitle">Głosy postaci</h3>
+            <p data-i18n="featureVoiceBody">Pracownia pomaga dobierać i oceniać próbki głosowe.</p>
           </article>
           <article class="feature">
             <span class="feature-symbol" aria-hidden="true">⌘</span>
-            <h3>Mod WeiDU</h3>
-            <p>Docelowo łatwy w instalacji dodatek do wersji Enhanced Edition.</p>
+            <h3 data-i18n="featureModTitle">Mod WeiDU</h3>
+            <p data-i18n="featureModBody">Docelowo łatwy w instalacji dodatek do wersji Enhanced Edition.</p>
           </article>
         </div>
       </section>
@@ -82,39 +88,39 @@
               <div class="studio-topline"><span>VOICE STUDIO</span><span>PL · PST:EE</span></div>
               <div class="studio-sigil">S</div>
               <div class="waveform" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-              <div class="studio-caption"><span>PRACOWNIA GŁOSÓW</span><b>Tekst. Postać. Brzmienie.</b></div>
+              <div class="studio-caption"><span data-i18n="studioArtLabel">PRACOWNIA GŁOSÓW</span><b data-i18n="studioArtCaption">Tekst. Postać. Brzmienie.</b></div>
               <div class="studio-controls"><span>▶</span><div><i></i></div><small>00:08</small></div>
             </div>
-            <span class="studio-stamp">WARSZTAT<br>TWÓRCY</span>
+            <span class="studio-stamp" data-i18n="studioStamp">WARSZTAT<br>TWÓRCY</span>
           </div>
           <div class="studio-copy">
-            <div class="section-kicker">02 <span>·</span> ZA KULISAMI</div>
-            <h2 id="studio-title">Każda kwestia<br>zaczyna się <em>w pracowni.</em></h2>
-            <p>Dedykowane narzędzie pomaga przeglądać polskie kwestie, przypisywać próbki postaci, generować kandydackie nagrania i odsłuchiwać efekty. Pracuje lokalnie — to zaplecze twórcy, oddzielone od strony i gotowego moda.</p>
+            <div class="section-kicker" data-i18n="studioKicker">02 <span>·</span> ZA KULISAMI</div>
+            <h2 id="studio-title" data-i18n="studioTitle">Każda kwestia<br>zaczyna się <em>w pracowni.</em></h2>
+            <p data-i18n="studioBody">Dedykowane narzędzie pomaga przeglądać polskie kwestie, przypisywać próbki postaci, generować kandydackie nagrania i odsłuchiwać efekty. Pracuje lokalnie — to zaplecze twórcy, oddzielone od strony i gotowego moda.</p>
             <ul class="studio-list">
-              <li><span>01</span> Przeglądanie dialogów i postaci</li>
-              <li><span>02</span> Dobór próbek i ustawień głosu</li>
-              <li><span>03</span> Odsłuch oraz przygotowanie paczki moda</li>
+              <li><span>01</span> <span data-i18n="studioStepOne">Przeglądanie dialogów i postaci</span></li>
+              <li><span>02</span> <span data-i18n="studioStepTwo">Dobór próbek i ustawień głosu</span></li>
+              <li><span>03</span> <span data-i18n="studioStepThree">Odsłuch oraz przygotowanie paczki moda</span></li>
             </ul>
-            <a class="button button-outline" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices#pracownia-tekst%C3%B3w-i-nagra%C5%84" target="_blank" rel="noopener noreferrer">Pracownia audio i instrukcja <span aria-hidden="true">↗</span></a>
-            <p class="small-note">Narzędzie uruchamia się lokalnie na komputerze twórcy. Nie jest częścią strony internetowej.</p>
+            <a class="button button-outline" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices#pracownia-tekst%C3%B3w-i-nagra%C5%84" target="_blank" rel="noopener noreferrer"><span data-i18n="studioLink">Pracownia audio i instrukcja</span> <span aria-hidden="true">↗</span></a>
+            <p class="small-note" data-i18n="studioNote">Narzędzie uruchamia się lokalnie na komputerze twórcy. Nie jest częścią strony internetowej.</p>
           </div>
         </div>
       </section>
 
       <section class="release-section section wrap" id="mod" aria-labelledby="release-title">
-        <div class="section-kicker">03 <span>·</span> MOD I INSTALACJA</div>
+        <div class="section-kicker" data-i18n="releaseKicker">03 <span>·</span> MOD I INSTALACJA</div>
         <div class="release-card">
           <div class="release-copy">
-            <p class="release-label"><span class="status-dot" aria-hidden="true"></span> INFORMACJE O PUBLIKACJI</p>
-            <h2 id="release-title">Ścieżka do<br><em>nowego brzmienia.</em></h2>
-            <p>Gotowy mod będzie udostępniony na Nexus Mods. Kiedy strona publikacji będzie dostępna, ten przycisk poprowadzi prosto do pobrania i instrukcji instalacji.</p>
-            <a class="button button-gold release-link is-disabled" data-link="nexus" href="#mod" aria-disabled="true" tabindex="-1">Publikacja w przygotowaniu</a>
+            <p class="release-label"><span class="status-dot" aria-hidden="true"></span> <span data-i18n="releaseStatus">INFORMACJE O PUBLIKACJI</span></p>
+            <h2 id="release-title" data-i18n="releaseTitle">Ścieżka do<br><em>nowego brzmienia.</em></h2>
+            <p data-i18n="releaseBody">Gotowy mod będzie udostępniony na Nexus Mods. Kiedy strona publikacji będzie dostępna, ten przycisk poprowadzi prosto do pobrania i instrukcji instalacji.</p>
+            <a class="button button-gold release-link is-disabled" data-link="nexus" href="#mod" aria-disabled="true" tabindex="-1"><span data-i18n="nexusButton">Publikacja w przygotowaniu</span></a>
           </div>
-          <div class="release-steps" aria-label="Kolejne etapy projektu">
-            <div class="release-step"><span class="step-mark">I</span><div><small>ETAP 01</small><strong>Przygotowanie głosów</strong><p>Dobór, generowanie i odsłuch kwestii.</p></div><span class="step-state">PRACA TWÓRCZA</span></div>
-            <div class="release-step"><span class="step-mark">II</span><div><small>ETAP 02</small><strong>Pakowanie moda</strong><p>Instalator dla Planescape: Torment EE.</p></div><span class="step-state">W PRZYGOTOWANIU</span></div>
-            <div class="release-step"><span class="step-mark">III</span><div><small>ETAP 03</small><strong>Publikacja na Nexus Mods</strong><p>Opis, wymagania i pliki do pobrania.</p></div><span class="step-state">WKRÓTCE</span></div>
+          <div class="release-steps" aria-label="Kolejne etapy projektu" data-i18n-aria-label="releaseStepsLabel">
+            <div class="release-step"><span class="step-mark">I</span><div><small data-i18n="stageOneLabel">ETAP 01</small><strong data-i18n="stageOneTitle">Przygotowanie głosów</strong><p data-i18n="stageOneBody">Dobór, generowanie i odsłuch kwestii.</p></div><span class="step-state" data-i18n="stageOneStatus">PRACA TWÓRCZA</span></div>
+            <div class="release-step"><span class="step-mark">II</span><div><small data-i18n="stageTwoLabel">ETAP 02</small><strong data-i18n="stageTwoTitle">Pakowanie moda</strong><p data-i18n="stageTwoBody">Instalator dla Planescape: Torment EE.</p></div><span class="step-state" data-i18n="stageTwoStatus">W PRZYGOTOWANIU</span></div>
+            <div class="release-step"><span class="step-mark">III</span><div><small data-i18n="stageThreeLabel">ETAP 03</small><strong data-i18n="stageThreeTitle">Publikacja na Nexus Mods</strong><p data-i18n="stageThreeBody">Opis, wymagania i pliki do pobrania.</p></div><span class="step-state" data-i18n="stageThreeStatus">WKRÓTCE</span></div>
           </div>
         </div>
       </section>
@@ -122,17 +128,17 @@
       <section class="support-section section" id="wsparcie" aria-labelledby="support-title">
         <div class="wrap">
           <div class="support-heading">
-            <div class="section-kicker">04 <span>·</span> NIECH OPOWIEŚĆ TRWA</div>
-            <h2 id="support-title">Wspieraj <em>niezależną pracę.</em></h2>
-            <p>Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.</p>
+            <div class="section-kicker" data-i18n="supportKicker">04 <span>·</span> NIECH OPOWIEŚĆ TRWA</div>
+            <h2 id="support-title" data-i18n="supportTitle">Wspieraj <em>niezależną pracę.</em></h2>
+            <p data-i18n="supportBody">Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.</p>
           </div>
-          <div class="support-grid" aria-label="Serwisy wsparcia">
+          <div class="support-grid" aria-label="Serwisy wsparcia" data-i18n-aria-label="supportServicesLabel">
             <a class="support-card is-disabled" data-link="paypal" href="#wsparcie" aria-disabled="true" tabindex="-1"><span class="support-icon paypal-icon" aria-hidden="true">P</span><span class="support-name">PayPal</span><span class="support-action">Link wkrótce</span></a>
             <a class="support-card is-disabled" data-link="buymeacoffee" href="#wsparcie" aria-disabled="true" tabindex="-1"><span class="support-icon coffee-icon" aria-hidden="true">☕</span><span class="support-name">Buy Me a Coffee</span><span class="support-action">Link wkrótce</span></a>
             <a class="support-card is-disabled" data-link="kofi" href="#wsparcie" aria-disabled="true" tabindex="-1"><span class="support-icon kofi-icon" aria-hidden="true">♡</span><span class="support-name">Ko-fi</span><span class="support-action">Link wkrótce</span></a>
             <a class="support-card is-disabled" data-link="patreon" href="#wsparcie" aria-disabled="true" tabindex="-1"><span class="support-icon patreon-icon" aria-hidden="true">P</span><span class="support-name">Patreon</span><span class="support-action">Link wkrótce</span></a>
           </div>
-          <p class="support-footnote">Wsparcie jest dobrowolne. Projekt można śledzić i wspierać również przez <a href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer">repozytorium GitHub</a>.</p>
+          <p class="support-footnote" data-i18n="supportFootnote">Wsparcie jest dobrowolne. Projekt można śledzić i wspierać również przez <a href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer">repozytorium GitHub</a>.</p>
         </div>
       </section>
 
@@ -141,20 +147,20 @@
         <div class="closing-shade" aria-hidden="true"></div>
         <div class="closing-content wrap">
           <span class="closing-star" aria-hidden="true">✦</span>
-          <p class="eyebrow">PRZESZŁOŚĆ MOŻE SIĘ ZMIENIĆ</p>
-          <h2 id="closing-title">Ale niektóre głosy<br><em>zostają z nami.</em></h2>
-          <a class="button button-gold" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer">Śledź projekt na GitHubie <span aria-hidden="true">↗</span></a>
+          <p class="eyebrow" data-i18n="closingEyebrow">PRZESZŁOŚĆ MOŻE SIĘ ZMIENIĆ</p>
+          <h2 id="closing-title" data-i18n="closingTitle">Ale niektóre głosy<br><em>zostają z nami.</em></h2>
+          <a class="button button-gold" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="closingButton">Śledź projekt na GitHubie</span> <span aria-hidden="true">↗</span></a>
         </div>
       </section>
     </main>
 
     <footer class="footer">
       <div class="wrap footer-inner">
-        <a class="wordmark footer-brand" href="#top" aria-label="Planescape: Torment: Enhanced Edition — pełne polskie audio"><img class="brand-mark" src="./assets/planescape-mark.svg" alt=""><span class="brand-copy"><strong class="brand-title">PLANESCAPE: TORMENT</strong><small class="brand-edition">ENHANCED EDITION</small><span class="brand-tagline">PEŁNE POLSKIE AUDIO</span></span></a>
-        <p><i>Planescape: Torment</i> jest znakiem i własnością jego właścicieli. Ta niezależna inicjatywa fanowska nie jest z nimi powiązana ani przez nich wspierana.</p>
-        <a class="footer-github" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+        <a class="wordmark footer-brand" href="#top" aria-label="Planescape: Torment: Enhanced Edition — pełne polskie audio" data-i18n-aria-label="brandLabel"><img class="brand-mark" src="./assets/planescape-mark.svg" alt=""><span class="brand-copy"><strong class="brand-title">PLANESCAPE: TORMENT</strong><small class="brand-edition">ENHANCED EDITION</small><span class="brand-tagline" data-i18n="brandTagline">PEŁNE POLSKIE AUDIO</span></span></a>
+        <p data-i18n="footerDisclaimer"><i>Planescape: Torment</i> jest znakiem i własnością jego właścicieli. Ta niezależna inicjatywa fanowska nie jest z nimi powiązana ani przez nich wspierana.</p>
+        <a class="footer-github" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="footerGithub">GitHub</span> <span aria-hidden="true">↗</span></a>
       </div>
-      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> Głosy Sigil</span><span>Stworzone z szacunkiem do opowieści.</span></div>
+      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
     </footer>
   </body>
 </html>
