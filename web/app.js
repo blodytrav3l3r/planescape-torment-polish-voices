@@ -339,14 +339,16 @@ function renderCharacters() {
     : "";
   const characterEntries = visible.length ? visible.map((character) => {
     const active = character.speaker_id === (ui.activeTab === "voices" ? ui.profileSpeakerId : ui.speakerId) ? " active" : "";
+    const savedAudioCount = (character.to_review || 0) + (character.approved || 0);
     const generatedCount = formatNumber(character.generated || 0);
     const approvedCount = formatNumber(character.approved || 0);
-    const savedAudioCount = (character.to_review || 0) + (character.approved || 0);
-    const audioStateClass = savedAudioCount > 0
-      ? character.to_review === 0 ? " all-audio-approved" : " has-generated-audio"
+    const hasGeneratedAudio = (character.generated || 0) > 0 || savedAudioCount > 0;
+    const allGeneratedAudioApproved = hasGeneratedAudio && (character.to_review || 0) === 0 && (character.approved || 0) > 0;
+    const audioStateClass = hasGeneratedAudio
+      ? allGeneratedAudioApproved ? " all-audio-approved" : " has-generated-audio"
       : "";
-    const audioStateTitle = savedAudioCount > 0
-      ? character.to_review === 0 ? "Wszystkie zapisane nagrania tej postaci są zaakceptowane." : "Postać ma zapisane polskie audio do odsłuchu lub akceptacji."
+    const audioStateTitle = hasGeneratedAudio
+      ? allGeneratedAudioApproved ? "Wszystkie zapisane nagrania tej postaci są zaakceptowane." : "Postać ma wygenerowane polskie audio do odsłuchu lub akceptacji."
       : "";
     const audioCounts = '<small class="character-audio-counts" aria-label="Wygenerowane kwestie: ' + generatedCount + '. Zaakceptowane kwestie: ' + approvedCount + '"><span>Wygenerowane <b>' + generatedCount + '</b></span><span>Zaakceptowane <b>' + approvedCount + '</b></span></small>';
     const selectable = character.package_selectable || 0;
