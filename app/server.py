@@ -67,6 +67,12 @@ NARRATOR_PROFILE_ID = "narrator"
 VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v3-chunked"
 LOGGER = logging.getLogger(__name__)
 LOGGER.setLevel(logging.INFO)
+ACTIVE_GENERATION_STATES = {"queued", "running", "cancelling"}
+TERMINAL_GENERATION_STATES = {"completed", "completed_with_errors", "failed", "cancelled"}
+
+
+class GenerationCancelled(Exception):
+    """Stop a generation job without treating cancellation as a synthesis error."""
 
 
 class ServerLogBuffer(logging.Handler):
@@ -346,6 +352,7 @@ GPU_STATS_CACHE: dict[str, Any] = {"available": None, "name": None, "total_bytes
 GPU_STATS_CACHE_AT = 0.0
 GPU_STATS_CACHE_TTL = 5.0
 JOBS: dict[str, dict[str, Any]] = {}
+CANCEL_EVENTS: dict[str, threading.Event] = {}
 PACKAGE_JOBS: dict[str, dict[str, Any]] = {}
 LINE_JOB_STATUS: dict[str, str] = {}
 TTS_MODEL: Any = None
@@ -930,7 +937,7 @@ def generation_progress(job: dict[str, Any], now: float | None = None) -> dict[s
     completed = int(job.get("completed", 0))
     total = int(job.get("total", 0))
     remaining = max(0, total - completed)
-    if job.get("state") in {"completed", "completed_with_errors", "failed"}:
+    if job.get("state") in TERMINAL_GENERATION_STATES:
         eta = 0.0
     elif completed > 0 and elapsed > 0:
         eta = remaining * (elapsed / completed)
@@ -949,7 +956,7 @@ def generation_progress(job: dict[str, Any], now: float | None = None) -> dict[s
 
 def log_live_generation_rate(progress: dict[str, Any]) -> None:
     average_rate = progress.get("average_items_per_second")
-    if progress.get("state") not in {"queued", "running"} or average_rate is None:
+    if progress.get("state") not in ACTIVE_GENERATION_STATES or average_rate is None:
         return
     LOGGER.info(
         "Zadanie %s: tempo średnie %.3f it/s (%s/%s kwestii).",
@@ -1341,7 +1348,7 @@ def set_project_voice_quality(payload: dict[str, Any] = Body(...)) -> dict[str, 
         }
 
     with JOB_LOCK:
-        if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
             raise HTTPException(status_code=409, detail="Nie można zmienić jakości projektu podczas generowania.")
         updated = update_state(apply_quality)
     return {"inference_steps": updated["global_inference_steps"]}
@@ -2294,7 +2301,7 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
         with MODEL_STATE_LOCK:
             if MODEL_STATUS["status"] == "unloading":
                 raise HTTPException(status_code=409, detail="Model jest wyłączany. Spróbuj ponownie za chwilę.")
-        if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
             raise HTTPException(status_code=409, detail="Generowanie już trwa.")
         requested_ids = payload.get("ids")
         state = state_snapshot()
@@ -2341,9 +2348,11 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
 
         job_id = uuid.uuid4().hex
         JOBS[job_id] = {"id": job_id, "state": "queued", "total": len(eligible), "completed": 0, "failed": 0, "current": None, "errors": [], "started_at": time(), "total_tokens": None, "completed_tokens": 0}
+        cancel_event = threading.Event()
+        CANCEL_EVENTS[job_id] = cancel_event
         for line in eligible:
             LINE_JOB_STATUS[line["id"]] = "queued"
-        threading.Thread(target=run_generation, args=(job_id, eligible, state), daemon=True).start()
+        threading.Thread(target=run_generation, args=(job_id, eligible, state, cancel_event), daemon=True).start()
     return {"job_id": job_id, "total": len(eligible)}
 
 
@@ -2351,7 +2360,7 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
 def active_generation_status() -> dict[str, Any]:
     with JOB_LOCK:
         active_job = next(
-            (job for job in JOBS.values() if job["state"] in {"queued", "running"}),
+            (job for job in JOBS.values() if job["state"] in ACTIVE_GENERATION_STATES),
             None,
         )
         job_snapshot = copy.deepcopy(active_job) if active_job else None
@@ -2371,6 +2380,24 @@ def generation_status(job_id: str) -> dict[str, Any]:
         progress = generation_progress(copy.deepcopy(job))
     log_live_generation_rate(progress)
     return progress
+
+
+@app.post("/api/generation/{job_id}/cancel")
+def cancel_generation(job_id: str) -> dict[str, Any]:
+    with JOB_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nie znaleziono zadania generowania.")
+        current_state = job["state"]
+        if current_state in TERMINAL_GENERATION_STATES:
+            return {"accepted": False, "state": current_state}
+        cancel_event = CANCEL_EVENTS.get(job_id)
+        if cancel_event is None:
+            raise HTTPException(status_code=409, detail="Nie można teraz przerwać tego zadania.")
+        cancel_event.set()
+        JOBS[job_id] = {**job, "state": "cancelling", "cancel_requested_at": time()}
+    LOGGER.info("Generowanie %s: przyjęto żądanie przerwania.", job_id)
+    return {"accepted": True, "state": "cancelling"}
 
 
 @app.get("/api/server/logs")
@@ -2549,7 +2576,7 @@ def select_model_engine(payload: dict[str, Any] = Body(...)) -> dict[str, str]:
     if engine_id not in TTS_ENGINES:
         raise HTTPException(status_code=400, detail="Wybierz VoxCPM2 albo Reverb-TTS.")
     with JOB_LOCK:
-        if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
             raise HTTPException(status_code=409, detail="Nie można zmienić silnika podczas generowania dialogów.")
         with MODEL_TRANSITION_LOCK:
             if not GENERATION_LOCK.acquire(blocking=False):
@@ -2606,7 +2633,7 @@ def load_model_worker() -> None:
 def unload_model() -> dict[str, Any]:
     global TTS_MODEL
     with JOB_LOCK:
-        if any(job["state"] in {"queued", "running"} for job in JOBS.values()):
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
             raise HTTPException(status_code=409, detail="Nie można wyłączyć modelu podczas generowania dialogów.")
         with MODEL_TRANSITION_LOCK:
             if not GENERATION_LOCK.acquire(blocking=False):
@@ -2697,23 +2724,36 @@ def load_selected_engine():
     return load_voxcpm()
 
 
-def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: dict[str, Any]) -> None:
+def run_generation(
+    job_id: str,
+    lines: list[dict[str, Any]],
+    generation_state: dict[str, Any],
+    cancel_event: threading.Event,
+) -> None:
     job_started_at = perf_counter()
     engine_id = generation_state.get("tts_engine", "voxcpm2")
     LOGGER.info("Generowanie %s: rozpoczęto, silnik %s, kwestii %s.", job_id, engine_id, len(lines))
     with JOB_LOCK:
-        JOBS[job_id] = {**JOBS[job_id], "state": "running"}
+        if not cancel_event.is_set():
+            JOBS[job_id] = {**JOBS[job_id], "state": "running"}
     try:
+        if cancel_event.is_set():
+            raise GenerationCancelled()
         with GENERATION_LOCK:
             LOGGER.info("Generowanie %s: ładowanie silnika %s.", job_id, engine_id)
             model = load_selected_engine()
+            if cancel_event.is_set():
+                raise GenerationCancelled()
             if model.engine_id != engine_id:
                 raise RuntimeError("Silnik został zmieniony po dodaniu zadania do kolejki.")
             LOGGER.info("Generowanie %s: silnik %s jest gotowy.", job_id, engine_id)
             import soundfile as soundfile
 
-            tokens_by_line = {
-                line["id"]: sum(
+            tokens_by_line = {}
+            for line in lines:
+                if cancel_event.is_set():
+                    raise GenerationCancelled()
+                tokens_by_line[line["id"]] = sum(
                     model.count_tokens(engine_generation_options(
                         engine_id,
                         model,
@@ -2723,19 +2763,23 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                     )["text"])
                     for segment in line_synthesis_segments(line, line["polish_text"], engine_id)
                 )
-                for line in lines
-            }
             with JOB_LOCK:
                 JOBS[job_id] = {**JOBS[job_id], "total_tokens": sum(tokens_by_line.values())}
 
             for index, line in enumerate(lines, start=1):
+                if cancel_event.is_set():
+                    break
                 line_started_at = perf_counter()
                 strref = line.get("strref", line.get("id", "?"))
                 speaker_name = line.get("speaker_name", "Nieznana postać")
                 with JOB_LOCK:
+                    if cancel_event.is_set():
+                        break
                     JOBS[job_id] = {**JOBS[job_id], "current": line["id"]}
                     LINE_JOB_STATUS[line["id"]] = "generating"
                 LOGGER.info("Generowanie %s: [%s/%s] STRREF %s · %s — rozpoczęto.", job_id, index, len(lines), strref, speaker_name)
+                temporary = None
+                marker_temporary = None
                 try:
                     import numpy
 
@@ -2745,6 +2789,8 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                     role_pause = numpy.zeros(round(sample_rate * 0.18), dtype=numpy.float32)
                     previous_speaker = None
                     for segment in segments:
+                        if cancel_event.is_set():
+                            raise GenerationCancelled()
                         segment_speaker = segment.get("speaker_id", NARRATOR_PROFILE_ID)
                         profile, reference_path, _ = profile_reference(segment_speaker, generation_state)
                         if not reference_path:
@@ -2761,19 +2807,37 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                     if not audio_parts:
                         raise RuntimeError("Kwestia nie zawiera segmentu do wygenerowania.")
                     combined = finish_generated_audio(numpy.concatenate(audio_parts), sample_rate)
+                    if cancel_event.is_set():
+                        raise GenerationCancelled()
                     destination = generated_path(line)
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     temporary = destination.with_name(destination.stem + ".tmp.wav")
                     soundfile.write(temporary, combined, sample_rate, subtype="PCM_16", format="WAV")
-                    temporary.replace(destination)
                     marker = audio_text_marker_path(line)
                     marker_temporary = marker.with_suffix(".tmp.json")
                     marker_temporary.write_text(json.dumps({"generation_sha256": generation_signature(line, line["polish_text"], generation_state)}), encoding="utf-8")
-                    marker_temporary.replace(marker)
-                    record_runtime_stats("dialogue", {"files": 1})
-                    LINE_JOB_STATUS[line["id"]] = "generated"
                     with JOB_LOCK:
-                        JOBS[job_id] = {**JOBS[job_id], "completed": index, "completed_tokens": JOBS[job_id]["completed_tokens"] + tokens_by_line[line["id"]]}
+                        if cancel_event.is_set():
+                            was_cancelled = True
+                        else:
+                            temporary.replace(destination)
+                            marker_temporary.replace(marker)
+                            was_cancelled = False
+                            LINE_JOB_STATUS[line["id"]] = "generated"
+                            updated_job = {
+                                **JOBS[job_id],
+                                "completed": index,
+                                "completed_tokens": JOBS[job_id]["completed_tokens"] + tokens_by_line[line["id"]],
+                            }
+                            if index == len(lines):
+                                final_state = "completed_with_errors" if updated_job["failed"] else "completed"
+                                updated_job = {**updated_job, "state": final_state, "current": None, "finished_at": time()}
+                            JOBS[job_id] = updated_job
+                    if was_cancelled:
+                        temporary.unlink(missing_ok=True)
+                        marker_temporary.unlink(missing_ok=True)
+                        raise GenerationCancelled()
+                    record_runtime_stats("dialogue", {"files": 1})
                     job_elapsed = max(perf_counter() - job_started_at, 0.001)
                     average_items_per_second = index / job_elapsed
                     LOGGER.info(
@@ -2781,11 +2845,40 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                         job_id, index, len(lines), strref, speaker_name, len(combined) / sample_rate,
                         perf_counter() - line_started_at, average_items_per_second,
                     )
-                except Exception as error:
-                    LINE_JOB_STATUS[line["id"]] = "error"
+                except GenerationCancelled:
+                    for temporary_path in (temporary, marker_temporary):
+                        if temporary_path is not None:
+                            temporary_path.unlink(missing_ok=True)
                     with JOB_LOCK:
-                        errors = [*JOBS[job_id]["errors"], {"line_id": line["id"], "message": str(error)}]
-                        JOBS[job_id] = {**JOBS[job_id], "failed": JOBS[job_id]["failed"] + 1, "completed": index, "errors": errors[-50:]}
+                        LINE_JOB_STATUS[line["id"]] = "cancelled"
+                        JOBS[job_id] = {**JOBS[job_id], "current": None}
+                    LOGGER.info("Generowanie %s: przerwano STRREF %s; niedokończone audio odrzucono.", job_id, strref)
+                    break
+                except Exception as error:
+                    for temporary_path in (temporary, marker_temporary):
+                        if temporary_path is not None:
+                            temporary_path.unlink(missing_ok=True)
+                    with JOB_LOCK:
+                        if cancel_event.is_set():
+                            LINE_JOB_STATUS[line["id"]] = "cancelled"
+                            JOBS[job_id] = {**JOBS[job_id], "current": None}
+                            was_cancelled = True
+                        else:
+                            was_cancelled = False
+                            LINE_JOB_STATUS[line["id"]] = "error"
+                            errors = [*JOBS[job_id]["errors"], {"line_id": line["id"], "message": str(error)}]
+                            updated_job = {
+                                **JOBS[job_id],
+                                "failed": JOBS[job_id]["failed"] + 1,
+                                "completed": index,
+                                "errors": errors[-50:],
+                            }
+                            if index == len(lines):
+                                updated_job = {**updated_job, "state": "completed_with_errors", "current": None, "finished_at": time()}
+                            JOBS[job_id] = updated_job
+                    if was_cancelled:
+                        LOGGER.info("Generowanie %s: przerwano STRREF %s; wynik kwestii odrzucono.", job_id, strref)
+                        break
                     job_elapsed = max(perf_counter() - job_started_at, 0.001)
                     average_items_per_second = index / job_elapsed
                     LOGGER.exception(
@@ -2793,7 +2886,15 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                         job_id, index, len(lines), strref, speaker_name, error, average_items_per_second,
                     )
         with JOB_LOCK:
-            state = "completed_with_errors" if JOBS[job_id]["failed"] else "completed"
+            state = (
+                "cancelled" if cancel_event.is_set()
+                else "completed_with_errors" if JOBS[job_id]["failed"]
+                else "completed"
+            )
+            if state == "cancelled":
+                for line in lines:
+                    if LINE_JOB_STATUS.get(line["id"]) in {"queued", "generating"}:
+                        LINE_JOB_STATUS[line["id"]] = "cancelled"
             finished_at = time()
             JOBS[job_id] = {**JOBS[job_id], "state": state, "current": None, "finished_at": finished_at}
             task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
@@ -2801,15 +2902,39 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
             failed = JOBS[job_id]["failed"]
         LOGGER.info("Generowanie %s: %s, zakończono %s/%s kwestii, błędy %s, czas %.1f s.", job_id, state, completed, len(lines), failed, perf_counter() - job_started_at)
         record_runtime_stats("dialogue", {"task_seconds": task_seconds})
-    except Exception as error:
+    except GenerationCancelled:
         with JOB_LOCK:
             for line in lines:
-                LINE_JOB_STATUS[line["id"]] = "error"
+                if LINE_JOB_STATUS.get(line["id"]) in {"queued", "generating"}:
+                    LINE_JOB_STATUS[line["id"]] = "cancelled"
             finished_at = time()
-            JOBS[job_id] = {**JOBS[job_id], "state": "failed", "current": None, "finished_at": finished_at, "errors": [{"message": str(error)}]}
+            JOBS[job_id] = {**JOBS[job_id], "state": "cancelled", "current": None, "finished_at": finished_at}
             task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
-        LOGGER.exception("Generowanie %s: zadanie zakończyło się błędem: %s", job_id, error)
+        LOGGER.info("Generowanie %s: anulowano przed zapisem nieukończonego audio.", job_id)
         record_runtime_stats("dialogue", {"task_seconds": task_seconds})
+    except Exception as error:
+        with JOB_LOCK:
+            finished_at = time()
+            cancelled = cancel_event.is_set()
+            for line in lines:
+                if LINE_JOB_STATUS.get(line["id"]) in {"queued", "generating"}:
+                    LINE_JOB_STATUS[line["id"]] = "cancelled" if cancelled else "error"
+            JOBS[job_id] = {
+                **JOBS[job_id],
+                "state": "cancelled" if cancelled else "failed",
+                "current": None,
+                "finished_at": finished_at,
+                "errors": [] if cancelled else [{"message": str(error)}],
+            }
+            task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
+        if cancelled:
+            LOGGER.info("Generowanie %s: anulowano podczas przygotowania silnika.", job_id)
+        else:
+            LOGGER.exception("Generowanie %s: zadanie zakończyło się błędem: %s", job_id, error)
+        record_runtime_stats("dialogue", {"task_seconds": task_seconds})
+    finally:
+        with JOB_LOCK:
+            CANCEL_EVENTS.pop(job_id, None)
 
 
 def audio_response(path: Path, media_type: str, request: Request) -> StreamingResponse:

@@ -16,6 +16,7 @@ const ui = {
   selected: 0,
   jobId: "",
   jobTimer: 0,
+  jobPollToken: 0,
   searchTimer: 0,
   sampleSpeakerId: "",
   referenceOptionsSpeakerId: "",
@@ -1369,6 +1370,7 @@ async function startGeneration() {
     saveActiveGenerationId(ui.jobId);
     byId("jobPanel").hidden = false;
     byId("jobPanel").classList.remove("done");
+    updateCancelGenerationButton("queued");
     byId("jobLabel").textContent = "Uruchamiam " + (ui.engineId === "reverb" ? "Reverb-TTS" : "VoxCPM2") + " na lokalnym GPU…";
     byId("jobFoot").textContent = "W kolejce: " + formatNumber(result.total) + " kwestii";
     renderSelectionCount();
@@ -1400,18 +1402,63 @@ function restoreGenerationId(jobId) {
   saveActiveGenerationId(jobId);
   byId("jobPanel").hidden = false;
   byId("jobPanel").classList.remove("done");
+  updateCancelGenerationButton("queued");
   renderSelectionCount();
   return true;
 }
 
+function updateCancelGenerationButton(state) {
+  const button = byId("cancelGenerationButton");
+  const isActive = ["queued", "running", "cancelling"].includes(state);
+  button.hidden = !isActive;
+  button.disabled = state === "cancelling";
+  button.textContent = state === "cancelling" ? "Przerywanie…" : "Przerwij generowanie";
+}
+
+async function cancelGeneration() {
+  if (!ui.jobId) return;
+  const jobId = ui.jobId;
+  ui.jobPollToken += 1;
+  window.clearTimeout(ui.jobTimer);
+  const button = byId("cancelGenerationButton");
+  button.disabled = true;
+  button.textContent = "Wysyłam…";
+  try {
+    const result = await api("/api/generation/" + encodeURIComponent(jobId) + "/cancel", { method: "POST" });
+    if (ui.jobId !== jobId) return;
+    updateCancelGenerationButton(result.state);
+    if (result.state === "cancelling") byId("jobLabel").textContent = "Przerywanie… bieżąca nieukończona kwestia zostanie odrzucona.";
+    await pollJob();
+  } catch (error) {
+    if (ui.jobId !== jobId) return;
+    button.disabled = false;
+    button.textContent = "Przerwij generowanie";
+    scheduleJobPoll(1000);
+    showToast(error.message, true);
+  }
+}
+
+function scheduleJobPoll(delay) {
+  window.clearTimeout(ui.jobTimer);
+  ui.jobTimer = window.setTimeout(pollJob, delay);
+}
+
 async function pollJob() {
   if (!ui.jobId) return;
+  const jobId = ui.jobId;
+  const pollToken = ++ui.jobPollToken;
   try {
-    const job = await api("/api/generation/" + encodeURIComponent(ui.jobId));
+    const job = await api("/api/generation/" + encodeURIComponent(jobId));
+    if (ui.jobId !== jobId || ui.jobPollToken !== pollToken) return;
     const percent = job.total ? Math.round((job.completed / job.total) * 100) : 0;
     byId("jobFill").style.width = percent + "%";
     byId("jobPercent").textContent = percent + "%";
-    byId("jobLabel").textContent = job.current ? "Generuję polski głos…" : (job.state === "queued" ? "Zadanie oczekuje w kolejce…" : "Przetwarzanie zakończone");
+    byId("jobLabel").textContent = job.state === "cancelling"
+      ? "Przerywanie… bieżąca nieukończona kwestia zostanie odrzucona."
+      : job.state === "cancelled"
+        ? "Generowanie przerwane."
+        : job.current ? "Generuję polski głos…" : (job.state === "queued" ? "Zadanie oczekuje w kolejce…" : "Przetwarzanie zakończone");
+    updateCancelGenerationButton(job.state);
     byId("jobItemsMetric").textContent = formatNumber(job.completed) + " / " + formatNumber(job.total);
     byId("jobRemainingMetric").textContent = formatNumber(job.remaining_items ?? Math.max(0, job.total - job.completed));
     byId("jobTokensMetric").textContent = job.total_text_tokens === null || job.total_text_tokens === undefined
@@ -1423,30 +1470,37 @@ async function pollJob() {
       ? new Intl.NumberFormat("pl-PL", { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(job.average_items_per_second) + " it/s"
       : "—";
     byId("jobFoot").textContent = "Błędy: " + formatNumber(job.failed) + (job.current ? " · aktualna kwestia „" + (ui.items.find((line) => line.id === job.current)?.speaker_name || "") + "”" : "") + " · Licznik dotyczy tokenów tekstu wejściowego wybranego silnika.";
-    if (["completed", "completed_with_errors", "failed"].includes(job.state)) {
+    if (["completed", "completed_with_errors", "failed", "cancelled"].includes(job.state)) {
       window.clearTimeout(ui.jobTimer);
       ui.jobId = "";
       saveActiveGenerationId("");
       byId("jobPanel").classList.add("done");
       await Promise.all([refreshSummary(), refreshCharacters(), refreshDialogues(), refreshPackageReadiness()]);
+      if (ui.jobId) return;
       renderSelectionCount();
-      showToast(job.state === "completed" ? "Generowanie zakończone." : "Zadanie zakończone z błędami.", job.failed > 0 || job.state === "failed");
+      showToast(
+        job.state === "cancelled" ? "Generowanie przerwane. Nieukończona kwestia nie została zapisana."
+          : job.state === "completed" ? "Generowanie zakończone." : "Zadanie zakończone z błędami.",
+        job.state !== "cancelled" && (job.failed > 0 || job.state === "failed"),
+      );
       if (job.errors?.length) byId("jobFoot").textContent += " · " + job.errors.slice(0, 3).map((error) => error.message).join(" | ");
       return;
     }
     await refreshSummary();
-    ui.jobTimer = window.setTimeout(pollJob, 1000);
+    if (ui.jobId === jobId && ui.jobPollToken === pollToken) scheduleJobPoll(1000);
   } catch (error) {
+    if (ui.jobId !== jobId || ui.jobPollToken !== pollToken) return;
     if (error.status === 404) {
       window.clearTimeout(ui.jobTimer);
       ui.jobId = "";
       saveActiveGenerationId("");
       byId("jobLabel").textContent = "Nie można wznowić śledzenia zadania. Serwer nie ma już jego stanu.";
+      updateCancelGenerationButton("failed");
       byId("jobPanel").classList.add("done");
       renderSelectionCount();
       return;
     }
-    ui.jobTimer = window.setTimeout(pollJob, 3000);
+    scheduleJobPoll(3000);
   }
 }
 
@@ -1613,6 +1667,7 @@ byId("selectCharacterButton").addEventListener("click", () => {
 byId("clearAllSelectionButton").addEventListener("click", () => clearAllSelection().catch((error) => showToast(error.message, true)));
 byId("clearSelectionButton").addEventListener("click", () => clearAllSelection().catch((error) => showToast(error.message, true)));
 byId("generateButton").addEventListener("click", startGeneration);
+byId("cancelGenerationButton").addEventListener("click", cancelGeneration);
 byId("runtimeCollapseButton").addEventListener("click", (event) => {
   const button = event.currentTarget;
   const collapsed = button.getAttribute("aria-expanded") === "true";
