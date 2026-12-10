@@ -4,10 +4,10 @@ Projekt przygotowuje polskie nagrania TTS dla polskiej wersji Planescape: Tormen
 
 ## Stan
 
-- Lokalna instalacja gry: `L:\GRY\steamapps\common\Project P`
+- Wymagana jest lokalna instalacja gry Planescape: Torment Enhanced Edition.
 - Angielska paczka referencyjna jest lokalnie w `EN/` i celowo wykluczona z Gita. Nie publikujemy jej tekstów, instalatora ani nagrań.
-- Python 3.11, Git, Git LFS i FFmpeg są dostępne na tym komputerze.
-- VoxCPM2 2.0.3 oraz Reverb-TTS 1.0.1 są lokalnymi silnikami TTS do wyboru. Oba generują polski tekst z próbek referencyjnych postaci; Reverb obsługuje referencję angielską i polski tekst docelowy. Komputer ma RTX 4090 24 GB VRAM. WeiDU 250.01 i Near Infinity 2.4-20260616 są przygotowane w katalogu projektu.
+- Wymagane narzędzia to Python 3.11, Git, Git LFS i FFmpeg.
+- VoxCPM2 2.0.3 oraz Reverb-TTS 1.0.1 są lokalnymi silnikami TTS do wyboru. Oba generują polski tekst z próbek referencyjnych postaci; Reverb obsługuje referencję angielską i polski tekst docelowy. WeiDU i Near Infinity służą do przygotowania oraz kontroli paczki.
 - W repozytorium śledzimy kod, konfigurację przykładową i dokumentację. Gry, modeli głosów, manifestów z dialogami ani wygenerowanych nagrań nie dodajemy do Git.
 
 ## Układ projektu
@@ -65,7 +65,7 @@ Reverb-TTS może być używany lokalnie jako alternatywa. Kod pakietu jest Apach
 
 ## Bezpieczeństwo danych
 
-Nie commituj plików z `L:\GRY\steamapps\common\Project P`, pełnych eksportów TLK/TRA, archiwów gry, instalatora lub nagrań moda z Nexusa, modeli TTS ani wygenerowanego audio. Repozytorium ma być prywatne. Jeśli kiedyś będziemy dystrybuować paczkę audio, najpierw sprawdzimy prawa do tekstów gry, modelu i wygenerowanych plików.
+Nie commituj plików instalacji gry, pełnych eksportów TLK/TRA, archiwów gry, instalatora lub nagrań moda z Nexusa, modeli TTS ani wygenerowanego audio. Jeśli kiedyś będziemy dystrybuować paczkę audio, najpierw sprawdzimy prawa do tekstów gry, modelu i wygenerowanych plików.
 
 ## Dokumentacja
 

@@ -33,7 +33,7 @@ Dlatego dodanie wyboru wymaga adaptera silników obejmującego ładowanie/zwalni
 1. Zainstalować Reverb w osobnym środowisku projektu albo utworzyć przypięty zestaw zależności, bez zmieniania istniejącego środowiska VoxCPM2.
 2. Przygotować dla 2–3 postaci krótkie angielskie wycinki 3–10 s; odsłuchać ich czystość i poprawić transkrypcję słowo w słowo.
 3. Wygenerować tym samym modelem i tymi samymi polskimi tekstami zestaw referencyjny: osobno fragment narrator, dialog postaci, trudne polskie głoski, liczby i interpunkcja.
-4. Porównać odsłuchowo wymowę, akcent, barwę, emocje, czas generowania na RTX 4090 i pamięć GPU z aktualnym VoxCPM2.
+4. Porównać odsłuchowo wymowę, akcent, barwę, emocje, czas generowania i pamięć GPU z aktualnym VoxCPM2.
 5. Jeśli wynik głosu postaci jest dobry, zaimplementować wybór silnika i modelowe ustawienia jako pilot. Zachować możliwość cofnięcia się do VoxCPM2.
 
 **Rekomendacja:** warto zrobić powyższy pilot. Największy potencjalny zysk to mniejszy i znacznie szybszy silnik z polskim wsparciem oraz cross-language voice cloning. Ostateczny wybór do dubbingu powinien zależeć od odsłuchu angielska referencja → polska wypowiedź, bo benchmark WER mierzy błędy transkrypcji, nie sam brak angielskiego akcentu ani trafność aktorską postaci.

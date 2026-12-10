@@ -36,7 +36,7 @@ For a reproducible installer package, follow WeiDU's [TP2 and module distributio
 
 ## Local mapping audit
 
-The local build reads the installed `L:\GRY\steamapps\common\Project P\lang\pl_PL\dialog.tlk`, the source mod's TRA/TP2 files, and actor-response StrRefs from the installed KEY/BIFF/DLG resources. The current audit has 14,404 mod lines, 480 speakers, 14,303 unique StrRefs, all 14,404 original audio files present, and 15,582 distinct StrRefs indexed in game dialogue resources. There are 101 repeated line rows that alias existing StrRefs; the package emits one canonical record per StrRef.
+The local build reads the installed Polish dialogue table, the source mod's TRA/TP2 files, and actor-response StrRefs from the installed KEY/BIFF/DLG resources. The current audit has 14,404 mod lines, 480 speakers, 14,303 unique StrRefs, all 14,404 original audio files present, and 15,582 distinct StrRefs indexed in game dialogue resources. There are 101 repeated line rows that alias existing StrRefs; the package emits one canonical record per StrRef.
 
 All 21 different-ResRef assignments are in source component `BEGIN @4`, so the last assignment can be read deterministically. The resulting choices are:
 

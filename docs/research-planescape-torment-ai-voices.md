@@ -4,7 +4,7 @@ Analiza źródeł publicznych i lokalnych plików. Stan sprawdzenia: 2026-12-08.
 
 ## Zakres lokalnego sprawdzenia
 
-Gra: `L:\GRY\steamapps\common\Project P`. Mod EN: `I:\GitHub\Planescape Torment AI Voices\EN`.
+Analizę wykonano na lokalnej instalacji gry i lokalnej kopii angielskiego moda. Ścieżki tych zasobów pominięto.
 
 Gra zawiera `lang\pl_PL\dialog.tlk` (8,750,065 B) i `lang\pl_PL\data\voice.bif` (69,560,969 B). Angielski `lang\en_US\dialog.tlk` także jest obecny. Obie tabele TLK mają po 106,854 wpisy. W katalogu głównym gry nie znaleziono `PST_AI_Voices`, `weidu.log` ani `override`; istnieje natomiast `lang\pl_PL\override` z zasobami lokalizacji. Nie przesądza to o modach zainstalowanych do innych lokalizacji użytkownika.
 

@@ -1,6 +1,6 @@
 # VoxCPM2: szybkość generowania i polska wymowa
 
-Stan dokumentacji i pomiarów: 9 grudnia 2026 r. To analiza lokalnej integracji projektu z oficjalnym VoxCPM oraz publicznego repozytorium VoiceStudio, uzupełniona testami optymalizacji na RTX 4090.
+Stan dokumentacji i pomiarów: 9 grudnia 2026 r. To analiza lokalnej integracji projektu z oficjalnym VoxCPM oraz publicznego repozytorium VoiceStudio, uzupełniona testami optymalizacji na lokalnym GPU.
 
 ## Ustalenia w lokalnym projekcie
 
@@ -12,7 +12,7 @@ Stan dokumentacji i pomiarów: 9 grudnia 2026 r. To analiza lokalnej integracji 
 
 ## Pomiar po zmianie
 
-- Środowisko testowe: Windows, RTX 4090, PyTorch 2.11.0+cu128, VoxCPM 2.0.3, Triton Windows 3.6.0.post26, VoxCPM2, 30 kroków, CFG 2.0, ta sama referencja i polski tekst wejściowy.
+- Środowisko testowe: Windows, PyTorch 2.11.0+cu128, VoxCPM 2.0.3, Triton Windows 3.6.0.post26, VoxCPM2, 30 kroków, CFG 2.0, ta sama referencja i polski tekst wejściowy.
 - Bez optymalizacji: ładowanie 12,68 s; synteza 24,69 s; audio 4,48 s; RTF 5,512.
 - Z optymalizacją: pierwsze ładowanie wraz z kompilacją i warm-upem 132,82 s; synteza 4,88 s; audio 4,80 s; RTF 1,018. RTF poprawił się około 5,4 raza. Pierwsze uruchomienie kosztuje ok. 2 minuty kompilacji, a cache zapisuje się w `.tools\`.
 - Powtórzenie przy istniejącym cache: ładowanie 23,98 s; synteza 4,79 s; audio 4,80 s; RTF 0,998. To pokazuje, że koszt kompilacji nie powtarza się w całości przy kolejnym starcie.
@@ -38,7 +38,7 @@ Stan dokumentacji i pomiarów: 9 grudnia 2026 r. To analiza lokalnej integracji 
 
 ## Zalecany plan poprawy
 
-1. **Zmierzono optymalizację przy 30 krokach**: RTX 4090 osiągnął około 5,4 raza niższy RTF w pojedynczej próbie. To historyczny pomiar z jednego A/B; nie uzasadnia zmiany oficjalnej wartości domyślnej.
+1. **Zmierzono optymalizację przy 30 krokach**: lokalne GPU osiągnęło około 5,4 raza niższy RTF w pojedynczej próbie. To historyczny pomiar z jednego A/B; nie uzasadnia zmiany oficjalnej wartości domyślnej.
 2. **Domyślnie używaj 10 kroków** zgodnie z przykładem i wartością domyślną VoxCPM2. Zwiększaj je do 20–30 dla wybranych kwestii, jeśli odsłuch potwierdzi poprawę; powyżej 30 traktuj jako eksperyment.
 3. **Zwiększyć poprawność tekstu wejściowego**: testowo włączyć `normalize=True` dla liczb, dat i skrótów; zbudować listę wyjątków/respellingów dla nazw z gry. Nie stosować globalnie, dopóki próbka A/B nie pokaże, że polski tekst i nazwy czyta lepiej.
 4. **Dla kwestii mieszanych i bardzo krótkich**: generować osobno narratora i wypowiedź postaci (projekt już segmentuje role), zachować interpunkcję, nie dodawać angielskiego `prompt_text` w kontrolowanym klonowaniu, a krótkie jednowyrazowe linie testować z sąsiednim kontekstem/akustyczną pauzą zamiast bezkrytycznie akceptować wynik. Każdy segment nadal wymaga odsłuchu.
