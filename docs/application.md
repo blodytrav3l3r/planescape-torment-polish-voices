@@ -70,13 +70,15 @@ Wersje zależności TTS są przypięte w `requirements-lock.txt`. Testowe zależ
 
 ## Konfiguracja
 
-Konfiguracja lokalna znajduje się w ignorowanym przez Git `config/local.toml`. Zacznij od przykładu:
+Konfiguracja lokalna znajduje się w ignorowanym przez Git `config/local.toml`. Przy pierwszym uruchomieniu `scripts/run_voice_studio.ps1` kreator poprosi o katalog gry i sprawdzi obecność polskiego pliku `lang/pl_PL/dialog.tlk`, po czym zapisze ścieżkę lokalnie. Dane ścieżki gry nigdy nie trafiają do przykładowego pliku ani do Gita.
+
+Możesz też utworzyć konfigurację ręcznie z szablonu:
 
 ```powershell
 Copy-Item config/project.example.toml config/local.toml
 ```
 
-Edytuj `config/local.toml` i ustaw rzeczywistą ścieżkę do instalacji gry oraz katalog główny angielskiego moda. Przykład:
+Edytuj `config/local.toml` i ustaw rzeczywistą ścieżkę do instalacji gry oraz katalog główny angielskiego moda. Pole `game.root` musi wskazywać katalog zawierający `lang/pl_PL/dialog.tlk`. Przykład:
 
 ```toml
 [game]
@@ -111,7 +113,7 @@ manifest = "../manifests/generated/dialogues.json"
 
    Szczegóły cache Hugging Face i Triton znajdują się w głównym [README](../README.md#środowisko-tts).
 
-3. Utwórz i uzupełnij `config/local.toml` zgodnie z poprzednią sekcją.
+3. Przy pierwszym uruchomieniu launcher poprosi o katalog gry i utworzy `config/local.toml`; alternatywnie utwórz i uzupełnij ten plik ręcznie.
 
 4. Uruchom pracownię:
 

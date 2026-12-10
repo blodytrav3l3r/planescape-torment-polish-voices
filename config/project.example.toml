@@ -1,5 +1,6 @@
 [game]
-root = "L:/path/to/Planescape Torment Enhanced Edition"
+# Replace with the directory containing lang/pl_PL/dialog.tlk.
+root = ""
 language = "pl_PL"
 
 [source_mod]

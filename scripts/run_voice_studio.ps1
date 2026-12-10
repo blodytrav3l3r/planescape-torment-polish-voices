@@ -4,6 +4,14 @@ $ErrorActionPreference = "Stop"
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $projectRoot
 
+$localConfig = Join-Path $projectRoot "config\local.toml"
+if (-not (Test-Path -LiteralPath $localConfig -PathType Leaf)) {
+    & (Join-Path $PSScriptRoot "setup_local_config.ps1") -ProjectRoot $projectRoot
+    if (-not (Test-Path -LiteralPath $localConfig -PathType Leaf)) {
+        throw "Nie utworzono config\local.toml. Uruchom ponownie launcher i podaj katalog gry."
+    }
+}
+
 function Test-LoopbackPortAvailable([int]$CandidatePort) {
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $CandidatePort)
     try {

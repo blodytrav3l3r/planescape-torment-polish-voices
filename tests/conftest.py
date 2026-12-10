@@ -84,7 +84,7 @@ _write_reference_audio(_TEST_MOD_ROOT / "voices" / "dakkon.wav")
 _write_reference_audio(_TEST_MOD_ROOT / "voices" / "circlez.wav")
 _manifest_path = _TEST_ROOT / "dialogues.json"
 _manifest_path.write_text(json.dumps(_build_test_manifest(), ensure_ascii=False), encoding="utf-8")
-_TEST_CONFIG_PATH.write_text("", encoding="utf-8")
+_TEST_CONFIG_PATH.write_text('[game]\nroot = "test-fixture"\nlanguage = "pl_PL"\n', encoding="utf-8")
 os.environ["PST_TEST_CONFIG_PATH"] = str(_TEST_CONFIG_PATH)
 os.environ["PST_TEST_MANIFEST"] = str(_manifest_path)
 os.environ["PST_TEST_STATE_PATH"] = str(_TEST_STATE_PATH)

@@ -15,7 +15,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG_PATHS = (ROOT / "config" / "local.toml", ROOT / "config" / "project.example.toml")
+CONFIG_PATHS = (ROOT / "config" / "local.toml",)
 GROUP_NAMES = {
     "companions": "Towarzysze",
     "key_npcs": "Ważni NPC",
@@ -42,9 +42,20 @@ PLACEHOLDER_POLISH = re.compile(r"^[\s\[(]*(?:[.·…\-]+|(?:null|empty|blank)(?
 
 def load_config() -> tuple[dict[str, Any], Path]:
     test_config_path = os.environ.get("PST_TEST_CONFIG_PATH")
-    config_path = Path(test_config_path).expanduser().resolve() if test_config_path else next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
+    config_path = Path(test_config_path).expanduser().resolve() if test_config_path else CONFIG_PATHS[0]
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            "Brak lokalnej konfiguracji config/local.toml. Uruchom scripts/run_voice_studio.ps1, "
+            "aby podać ścieżkę do instalacji gry i utworzyć plik konfiguracji."
+        )
     with config_path.open("rb") as handle:
-        return tomllib.load(handle), config_path.parent
+        config = tomllib.load(handle)
+    game_root = config.get("game", {}).get("root")
+    if not isinstance(game_root, str) or not game_root.strip():
+        raise ValueError(
+            f"W {config_path} ustaw [game].root na katalog instalacji Planescape: Torment EE."
+        )
+    return config, config_path.parent
 
 
 def configured_path(config: dict[str, Any], section: str, key: str, base: Path, default: str) -> Path:
@@ -245,9 +256,12 @@ def display_name(speaker_id: str) -> str:
 
 
 def build_manifest(config_path: Path | None = None, output_path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-    selected_config = config_path or next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
-    with selected_config.open("rb") as handle:
-        config = tomllib.load(handle)
+    if config_path is None:
+        config, selected_config = load_config()
+    else:
+        selected_config = config_path.expanduser().resolve()
+        with selected_config.open("rb") as handle:
+            config = tomllib.load(handle)
     config_dir = selected_config.parent
     game_root = configured_path(config, "game", "root", config_dir, "../game")
     language = config.get("game", {}).get("language", "pl_PL")

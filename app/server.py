@@ -39,7 +39,7 @@ from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 
 CONFIG, CONFIG_DIR = load_config()
 TEST_CONFIG_PATH = os.environ.get("PST_TEST_CONFIG_PATH")
-CONFIG_PATH = Path(TEST_CONFIG_PATH).expanduser().resolve() if TEST_CONFIG_PATH else next((path for path in CONFIG_PATHS if path.exists()), CONFIG_PATHS[-1])
+CONFIG_PATH = Path(TEST_CONFIG_PATH).expanduser().resolve() if TEST_CONFIG_PATH else CONFIG_PATHS[0]
 MANIFEST_PATH = configured_path(CONFIG, "paths", "manifest", CONFIG_DIR, "../manifests/generated/dialogues.json")
 STATE_PATH = Path(os.environ.get("PST_TEST_STATE_PATH", ROOT / "manifests" / "generated" / "studio-state.json")).expanduser().resolve()
 PROJECT_TRANSLATIONS_PATH = Path(os.environ.get("PST_TEST_TRANSLATIONS_PATH", ROOT / "translations" / "pl_PL" / "dialogue-overrides.json")).expanduser().resolve()
