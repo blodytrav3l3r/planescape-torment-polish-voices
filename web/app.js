@@ -1539,15 +1539,25 @@ byId("previewVoiceSample").addEventListener("click", () => generateVoiceSample(t
 byId("generateVoiceSample").addEventListener("click", () => generateVoiceSample(false));
 
 async function init() {
-  refreshRuntime();
   try {
-    await Promise.all([refreshSummary(), refreshCharacters(), refreshPackageReadiness(), refreshProjectVoiceQuality()]);
+    const startupRequests = await Promise.allSettled([refreshRuntime(), refreshSummary(), refreshCharacters(), refreshPackageReadiness(), refreshProjectVoiceQuality()]);
+    const failedRequest = startupRequests.find((request) => request.status === "rejected");
+    if (failedRequest) throw failedRequest.reason;
     renderCharacters();
     await refreshDialogues();
   } catch (error) {
     byId("dialogueList").innerHTML = '<div class="loading-card card-surface">' + escapeHtml(error.message) + '</div>';
     showToast(error.message, true);
+  } finally {
+    byId("pageLoadingBar").hidden = true;
   }
 }
+
+window.addEventListener("beforeunload", () => {
+  byId("pageLoadingBar").hidden = false;
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) byId("pageLoadingBar").hidden = true;
+});
 
 init();
