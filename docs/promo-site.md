@@ -24,4 +24,36 @@ GitHub Pages udostępnia publicznie opublikowaną stronę. Workflow wysyła tylk
 
 ## Grafika
 
-`promo-site/assets/sigil-at-dusk.png` to oryginalna ilustracja koncepcyjna wygenerowana na potrzeby strony. Nie jest zrzutem ekranu z gry ani oficjalną grafiką marki.
+`promo-site/assets/planescape-torment-ee-logo.png` zawiera logo gry przekazane do projektu. Pod nim znajduje się hasło „Pełne polskie audio”. `promo-site/assets/sigil-at-dusk.png` to ilustracja koncepcyjna strony, a nie zrzut ekranu z gry. Galeria, film i odtwarzacze audio pokazują ozdobne miejsca do czasu dodania materiałów.
+
+## Dodawanie materiałów
+
+- Zrzuty ekranu umieść w `promo-site/assets/screenshots/`.
+- Próbki audio umieść w `promo-site/assets/audio/`.
+- W `promo-site/site-config.json` wpisz identyfikator filmu YouTube (11 znaków, bez pełnego adresu), nazwy plików galerii i nagrań. Zewnętrzny film jest osadzany przez domenę `youtube-nocookie.com`.
+
+Przykład konfiguracji mediów:
+
+```json
+{
+  "youtubeId": "ABCdef12345",
+  "screenshots": [
+    {
+      "file": "sigil.png",
+      "alt": {
+        "pl": "Bazar w Sigil",
+        "en": "A market in Sigil"
+      },
+      "caption": {
+        "pl": "Ulice Sigil",
+        "en": "Streets of Sigil"
+      }
+    }
+  ],
+  "audioSamples": [
+    { "file": "narrator.mp3" }
+  ]
+}
+```
+
+Można dodać do trzech zrzutów i trzech plików audio. Dozwolone formaty obrazów to PNG, JPG/JPEG i WebP; audio: MP3, WAV, OGG, M4A i FLAC. Nazwy plików są sprawdzane przed użyciem. Puste pola pozostawiają widoczne pola zastępcze.

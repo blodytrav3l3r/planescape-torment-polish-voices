@@ -6,6 +6,7 @@ const copy = {
     description: "Polskie głosy do Planescape: Torment Enhanced Edition. Poznaj fanowski projekt, pracownię audio i informacje o publikacji moda.",
     skipLink: "Przejdź do treści",
     brandLabel: "Planescape: Torment: Enhanced Edition — pełne polskie audio",
+    brandAlt: "Logo Planescape: Torment: Enhanced Edition",
     brandTagline: "PEŁNE POLSKIE AUDIO",
     mainNavLabel: "Nawigacja główna",
     navProject: "Projekt",
@@ -44,7 +45,37 @@ const copy = {
     studioStepThree: "Odsłuch oraz przygotowanie paczki moda",
     studioLink: "Pracownia audio i instrukcja",
     studioNote: "Narzędzie uruchamia się lokalnie na komputerze twórcy. Nie jest częścią strony internetowej.",
-    releaseKicker: "03 <span>·</span> MOD I INSTALACJA",
+    galleryKicker: "03 <span>·</span> MIGAWKI Z SIGIL",
+    galleryTitle: "Świat, który<br><em>warto zobaczyć.</em>",
+    galleryBody: "Zrzuty ekranu pokażą grę, polskie kwestie i gotowe brzmienie moda. Wybierz kadry, które najlepiej oddają atmosferę tej opowieści.",
+    galleryLabel: "Galeria zrzutów ekranu",
+    screenshotAlt: "Zrzut ekranu z polskiego moda do Planescape: Torment",
+    screenshotPending: "Miejsce na zrzut ekranu",
+    screenshotCaptionOne: "Sigil i jego mieszkańcy",
+    screenshotCaptionTwo: "Rozmowy między planami",
+    screenshotCaptionThree: "Głosy w świecie gry",
+    videoKicker: "04 <span>·</span> ZOBACZ I POSŁUCHAJ",
+    videoTitle: "Opowieść<br><em>w ruchu.</em>",
+    videoBody: "Tutaj znajdzie się film z YouTube: krótki zwiastun, prezentacja moda albo spojrzenie za kulisy powstawania polskiego audio.",
+    videoPendingTitle: "Film w przygotowaniu",
+    videoPendingBody: "Wkrótce pojawi się tu materiał wideo z projektu.",
+    youtubeTitle: "Film o polskim audio do Planescape: Torment",
+    audioKicker: "05 <span>·</span> PRÓBKI GŁOSÓW",
+    audioTitle: "Najpierw <em>posłuchaj.</em>",
+    audioBody: "Krótkie próbki pozwolą usłyszeć kierunek projektu, zanim wyruszysz dalej przez plany.",
+    audioSamplesLabel: "Próbki polskiego audio",
+    sampleNarratorLabel: "NARRATOR",
+    sampleNarratorTitle: "Głos narratora",
+    sampleNarratorBody: "Opowieść, która prowadzi przez Sigil.",
+    sampleCharacterLabel: "POSTAĆ",
+    sampleCharacterTitle: "Głos postaci",
+    sampleCharacterBody: "Jedno spotkanie. Wiele możliwych dróg.",
+    sampleDialogueLabel: "DIALOG",
+    sampleDialogueTitle: "Kwestia dialogowa",
+    sampleDialogueBody: "Polskie słowa w niezwykłym świecie.",
+    samplePending: "Próbka audio pojawi się tutaj",
+    audioPlayerLabel: "Próbka audio: {title}",
+    releaseKicker: "06 <span>·</span> MOD I INSTALACJA",
     releaseStatus: "INFORMACJE O PUBLIKACJI",
     releaseTitle: "Ścieżka do<br><em>nowego brzmienia.</em>",
     releaseBody: "Gotowy mod będzie udostępniony na Nexus Mods. Kiedy strona publikacji będzie dostępna, ten przycisk poprowadzi prosto do pobrania i instrukcji instalacji.",
@@ -62,7 +93,7 @@ const copy = {
     stageThreeTitle: "Publikacja na Nexus Mods",
     stageThreeBody: "Opis, wymagania i pliki do pobrania.",
     stageThreeStatus: "WKRÓTCE",
-    supportKicker: "04 <span>·</span> NIECH OPOWIEŚĆ TRWA",
+    supportKicker: "07 <span>·</span> NIECH OPOWIEŚĆ TRWA",
     supportTitle: "Wspieraj <em>niezależną pracę.</em>",
     supportBody: "Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.",
     supportServicesLabel: "Serwisy wsparcia",
@@ -84,6 +115,7 @@ const copy = {
     description: "Polish voice recordings for Planescape: Torment Enhanced Edition. Discover this fan project, its audio studio, and upcoming mod release.",
     skipLink: "Skip to content",
     brandLabel: "Planescape: Torment: Enhanced Edition — full Polish voice-over",
+    brandAlt: "Planescape: Torment: Enhanced Edition logo",
     brandTagline: "FULL POLISH VOICE-OVER",
     mainNavLabel: "Main navigation",
     navProject: "Project",
@@ -122,7 +154,37 @@ const copy = {
     studioStepThree: "Review audio and package the mod",
     studioLink: "Audio studio code and setup guide",
     studioNote: "The tool runs locally on the creator’s computer. It is not part of this website.",
-    releaseKicker: "03 <span>·</span> MOD AND INSTALLATION",
+    galleryKicker: "03 <span>·</span> GLIMPSES OF SIGIL",
+    galleryTitle: "A world<br><em>worth seeing.</em>",
+    galleryBody: "Screenshots will show the game, its Polish dialogue, and the mod in action. Choose scenes that capture the atmosphere of this story.",
+    galleryLabel: "Screenshots gallery",
+    screenshotAlt: "Screenshot from the Polish Planescape: Torment mod",
+    screenshotPending: "Screenshot slot",
+    screenshotCaptionOne: "Sigil and its inhabitants",
+    screenshotCaptionTwo: "Conversations across the planes",
+    screenshotCaptionThree: "Voices inside the game world",
+    videoKicker: "04 <span>·</span> WATCH AND LISTEN",
+    videoTitle: "The story<br><em>in motion.</em>",
+    videoBody: "A YouTube video will live here: a short trailer, a mod showcase, or a look behind the scenes of the Polish audio project.",
+    videoPendingTitle: "Video in preparation",
+    videoPendingBody: "A project video will appear here soon.",
+    youtubeTitle: "Polish audio for Planescape: Torment — video",
+    audioKicker: "05 <span>·</span> VOICE SAMPLES",
+    audioTitle: "Listen <em>first.</em>",
+    audioBody: "Short samples will give you a feel for the project before you journey further across the planes.",
+    audioSamplesLabel: "Polish audio samples",
+    sampleNarratorLabel: "NARRATOR",
+    sampleNarratorTitle: "The narrator",
+    sampleNarratorBody: "A voice to guide you through Sigil.",
+    sampleCharacterLabel: "CHARACTER",
+    sampleCharacterTitle: "A character voice",
+    sampleCharacterBody: "One encounter. Many possible paths.",
+    sampleDialogueLabel: "DIALOGUE",
+    sampleDialogueTitle: "A line of dialogue",
+    sampleDialogueBody: "Polish words in an extraordinary world.",
+    samplePending: "Audio sample will appear here",
+    audioPlayerLabel: "Audio sample: {title}",
+    releaseKicker: "06 <span>·</span> MOD AND INSTALLATION",
     releaseStatus: "RELEASE INFORMATION",
     releaseTitle: "The path to<br><em>a new sound.</em>",
     releaseBody: "The finished mod is planned for release on Nexus Mods. Once its listing is live, this button will lead to the download and installation guide.",
@@ -140,7 +202,7 @@ const copy = {
     stageThreeTitle: "Nexus Mods release",
     stageThreeBody: "Description, requirements, and downloads.",
     stageThreeStatus: "COMING SOON",
-    supportKicker: "04 <span>·</span> KEEP THE STORY ALIVE",
+    supportKicker: "07 <span>·</span> KEEP THE STORY ALIVE",
     supportTitle: "Support <em>independent work.</em>",
     supportBody: "If you’d like to help the project grow, you can support the creator through one of these services. Every contribution helps make time for more lines and polish the mod.",
     supportServicesLabel: "Ways to support",
@@ -161,6 +223,85 @@ const copy = {
 
 let currentLanguage = "pl";
 let configuredLinks = {};
+let siteConfig = {};
+
+const localizedValue = (value, fallback) => {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && typeof value[currentLanguage] === "string") {
+    return value[currentLanguage];
+  }
+  return fallback;
+};
+
+const safeAssetUrl = (fileName, pattern, directory) => {
+  if (typeof fileName !== "string" || !pattern.test(fileName)) return null;
+  return new URL(`./assets/${directory}/${encodeURIComponent(fileName)}`, window.location.href).href;
+};
+
+const applyVideo = (videoId) => {
+  const videoFrame = document.querySelector("#youtubeFrame");
+  const videoPlaceholder = document.querySelector("#youtubePlaceholder");
+
+  if (videoFrame && videoPlaceholder && /^[A-Za-z0-9_-]{11}$/.test(videoId ?? "")) {
+    let iframe = videoFrame.querySelector("iframe");
+    if (!iframe) {
+      iframe = document.createElement("iframe");
+      iframe.loading = "lazy";
+      iframe.referrerPolicy = "strict-origin-when-cross-origin";
+      iframe.allow = "encrypted-media; picture-in-picture; fullscreen";
+      iframe.allowFullscreen = true;
+      videoFrame.append(iframe);
+      videoPlaceholder.hidden = true;
+    }
+    iframe.src = `https://www.youtube-nocookie.com/embed/${videoId}`;
+    iframe.title = copy[currentLanguage].youtubeTitle;
+  }
+};
+
+const applyScreenshots = (screenshots) => {
+  document.querySelectorAll("[data-screenshot-slot]").forEach((figure, index) => {
+    const entry = screenshots[index];
+    const url = safeAssetUrl(entry?.file, /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i, "screenshots");
+    if (!url) return;
+
+    let image = figure.querySelector("img");
+    if (!image) {
+      image = document.createElement("img");
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.className = "screenshot-image";
+      figure.querySelector(".screenshot-placeholder")?.replaceWith(image);
+    }
+    image.src = url;
+    image.alt = localizedValue(entry.alt, copy[currentLanguage].screenshotAlt);
+
+    const caption = figure.querySelector("figcaption");
+    const defaultCaptionKey = ["screenshotCaptionOne", "screenshotCaptionTwo", "screenshotCaptionThree"][index];
+    if (caption && entry.caption) caption.textContent = localizedValue(entry.caption, copy[currentLanguage][defaultCaptionKey]);
+  });
+};
+
+const applyAudioSamples = (audioSamples) => {
+  document.querySelectorAll("[data-audio-sample]").forEach((card, index) => {
+    const entry = audioSamples[index];
+    const url = safeAssetUrl(entry?.file, /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:mp3|wav|ogg|m4a|flac)$/i, "audio");
+    if (!url) return;
+
+    const player = card.querySelector("[data-audio-player]");
+    if (!player) return;
+    player.src = url;
+    player.hidden = false;
+    player.setAttribute("aria-label", copy[currentLanguage].audioPlayerLabel.replace("{title}", card.querySelector("h3")?.textContent ?? ""));
+    const emptyState = card.querySelector(".sample-empty");
+    if (emptyState) emptyState.hidden = true;
+  });
+};
+
+const applyMedia = (config) => {
+  applyVideo(config?.youtubeId);
+  applyScreenshots(Array.isArray(config?.screenshots) ? config.screenshots : []);
+  applyAudioSamples(Array.isArray(config?.audioSamples) ? config.audioSamples : []);
+};
 
 const applyLinks = (links) => {
   for (const [service, rawUrl] of Object.entries(links ?? {})) {
@@ -231,6 +372,7 @@ const setLanguage = (language) => {
   });
 
   applyLinks(configuredLinks);
+  applyMedia(siteConfig);
 };
 
 document.querySelectorAll("[data-language]").forEach((button) => {
@@ -242,8 +384,10 @@ setLanguage("pl");
 fetch(configUrl, { credentials: "same-origin" })
   .then((response) => response.ok ? response.json() : null)
   .then((config) => {
-    configuredLinks = config?.links ?? {};
+    siteConfig = config && typeof config === "object" ? config : {};
+    configuredLinks = siteConfig.links ?? {};
     applyLinks(configuredLinks);
+    applyMedia(siteConfig);
   })
   .catch(() => {
     document.querySelectorAll(".support-action").forEach((action) => {

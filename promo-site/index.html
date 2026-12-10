@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#11100f">
     <meta name="description" content="Polskie głosy do Planescape: Torment Enhanced Edition. Poznaj fanowski projekt, pracownię audio i informacje o publikacji moda." data-i18n-content="description">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'none'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com; form-action 'none'">
     <title data-i18n="documentTitle">Planescape: Torment: Enhanced Edition — Pełne polskie audio</title>
     <link rel="icon" href="./assets/planescape-mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="./styles.css">
@@ -15,8 +15,8 @@
     <a class="skip-link" href="#main" data-i18n="skipLink">Przejdź do treści</a>
     <header class="topbar">
       <a class="wordmark" href="#top" aria-label="Planescape: Torment: Enhanced Edition — pełne polskie audio" data-i18n-aria-label="brandLabel">
-        <img class="brand-mark" src="./assets/planescape-mark.svg" alt="">
-        <span class="brand-copy"><strong class="brand-title">PLANESCAPE: TORMENT</strong><small class="brand-edition">ENHANCED EDITION</small><span class="brand-tagline" data-i18n="brandTagline">PEŁNE POLSKIE AUDIO</span></span>
+        <img class="brand-logo" src="./assets/planescape-torment-ee-logo.png" alt="Planescape: Torment: Enhanced Edition" data-i18n-alt="brandAlt">
+        <span class="brand-tagline" data-i18n="brandTagline">PEŁNE POLSKIE AUDIO</span>
       </a>
       <nav class="main-nav" aria-label="Nawigacja główna" data-i18n-aria-label="mainNavLabel">
         <div class="nav-links">
@@ -108,6 +108,73 @@
         </div>
       </section>
 
+      <section class="gallery-section section wrap" id="galeria" aria-labelledby="gallery-title">
+        <div class="section-kicker" data-i18n="galleryKicker">03 <span>·</span> MIGAWKI Z SIGIL</div>
+        <div class="media-heading">
+          <h2 id="gallery-title" data-i18n="galleryTitle">Świat, który<br><em>warto zobaczyć.</em></h2>
+          <p data-i18n="galleryBody">Zrzuty ekranu pokażą grę, polskie kwestie i gotowe brzmienie moda. Wybierz kadry, które najlepiej oddają atmosferę tej opowieści.</p>
+        </div>
+        <div class="screenshot-grid" aria-label="Galeria zrzutów ekranu" data-i18n-aria-label="galleryLabel">
+          <figure class="screenshot-card" data-screenshot-slot="0">
+            <div class="screenshot-placeholder"><span class="frame-number">01</span><span class="frame-glyph" aria-hidden="true">✦</span><strong data-i18n="screenshotPending">Miejsce na zrzut ekranu</strong></div>
+            <figcaption data-i18n="screenshotCaptionOne">Sigil i jego mieszkańcy</figcaption>
+          </figure>
+          <figure class="screenshot-card" data-screenshot-slot="1">
+            <div class="screenshot-placeholder"><span class="frame-number">02</span><span class="frame-glyph" aria-hidden="true">◈</span><strong data-i18n="screenshotPending">Miejsce na zrzut ekranu</strong></div>
+            <figcaption data-i18n="screenshotCaptionTwo">Rozmowy między planami</figcaption>
+          </figure>
+          <figure class="screenshot-card" data-screenshot-slot="2">
+            <div class="screenshot-placeholder"><span class="frame-number">03</span><span class="frame-glyph" aria-hidden="true">⌘</span><strong data-i18n="screenshotPending">Miejsce na zrzut ekranu</strong></div>
+            <figcaption data-i18n="screenshotCaptionThree">Głosy w świecie gry</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="video-section section" id="film" aria-labelledby="video-title">
+        <div class="wrap video-grid">
+          <div class="video-copy">
+            <div class="section-kicker" data-i18n="videoKicker">04 <span>·</span> ZOBACZ I POSŁUCHAJ</div>
+            <h2 id="video-title" data-i18n="videoTitle">Opowieść<br><em>w ruchu.</em></h2>
+            <p data-i18n="videoBody">Tutaj znajdzie się film z YouTube: krótki zwiastun, prezentacja moda albo spojrzenie za kulisy powstawania polskiego audio.</p>
+          </div>
+          <div class="video-frame" id="youtubeFrame">
+            <div class="video-placeholder" id="youtubePlaceholder">
+              <span class="play-seal" aria-hidden="true">▶</span>
+              <strong data-i18n="videoPendingTitle">Film w przygotowaniu</strong>
+              <span data-i18n="videoPendingBody">Wkrótce pojawi się tu materiał wideo z projektu.</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="audio-section section wrap" id="probki-audio" aria-labelledby="audio-title">
+        <div class="section-kicker" data-i18n="audioKicker">05 <span>·</span> PRÓBKI GŁOSÓW</div>
+        <div class="media-heading">
+          <h2 id="audio-title" data-i18n="audioTitle">Najpierw <em>posłuchaj.</em></h2>
+          <p data-i18n="audioBody">Krótkie próbki pozwolą usłyszeć kierunek projektu, zanim wyruszysz dalej przez plany.</p>
+        </div>
+        <div class="audio-grid" aria-label="Próbki polskiego audio" data-i18n-aria-label="audioSamplesLabel">
+          <article class="audio-card" data-audio-sample="0">
+            <div class="audio-card-top"><span>01</span><span data-i18n="sampleNarratorLabel">NARRATOR</span></div>
+            <h3 data-i18n="sampleNarratorTitle">Głos narratora</h3>
+            <p data-i18n="sampleNarratorBody">Opowieść, która prowadzi przez Sigil.</p>
+            <div class="sample-player"><audio controls preload="none" hidden data-audio-player></audio><div class="sample-empty"><span aria-hidden="true">♫</span><span data-i18n="samplePending">Próbka audio pojawi się tutaj</span></div></div>
+          </article>
+          <article class="audio-card" data-audio-sample="1">
+            <div class="audio-card-top"><span>02</span><span data-i18n="sampleCharacterLabel">POSTAĆ</span></div>
+            <h3 data-i18n="sampleCharacterTitle">Głos postaci</h3>
+            <p data-i18n="sampleCharacterBody">Jedno spotkanie. Wiele możliwych dróg.</p>
+            <div class="sample-player"><audio controls preload="none" hidden data-audio-player></audio><div class="sample-empty"><span aria-hidden="true">♫</span><span data-i18n="samplePending">Próbka audio pojawi się tutaj</span></div></div>
+          </article>
+          <article class="audio-card" data-audio-sample="2">
+            <div class="audio-card-top"><span>03</span><span data-i18n="sampleDialogueLabel">DIALOG</span></div>
+            <h3 data-i18n="sampleDialogueTitle">Kwestia dialogowa</h3>
+            <p data-i18n="sampleDialogueBody">Polskie słowa w niezwykłym świecie.</p>
+            <div class="sample-player"><audio controls preload="none" hidden data-audio-player></audio><div class="sample-empty"><span aria-hidden="true">♫</span><span data-i18n="samplePending">Próbka audio pojawi się tutaj</span></div></div>
+          </article>
+        </div>
+      </section>
+
       <section class="release-section section wrap" id="mod" aria-labelledby="release-title">
         <div class="section-kicker" data-i18n="releaseKicker">03 <span>·</span> MOD I INSTALACJA</div>
         <div class="release-card">
@@ -156,7 +223,7 @@
 
     <footer class="footer">
       <div class="wrap footer-inner">
-        <a class="wordmark footer-brand" href="#top" aria-label="Planescape: Torment: Enhanced Edition — pełne polskie audio" data-i18n-aria-label="brandLabel"><img class="brand-mark" src="./assets/planescape-mark.svg" alt=""><span class="brand-copy"><strong class="brand-title">PLANESCAPE: TORMENT</strong><small class="brand-edition">ENHANCED EDITION</small><span class="brand-tagline" data-i18n="brandTagline">PEŁNE POLSKIE AUDIO</span></span></a>
+        <a class="wordmark footer-brand" href="#top" aria-label="Planescape: Torment: Enhanced Edition — pełne polskie audio" data-i18n-aria-label="brandLabel"><img class="brand-logo" src="./assets/planescape-torment-ee-logo.png" alt="Planescape: Torment: Enhanced Edition" data-i18n-alt="brandAlt"><span class="brand-tagline" data-i18n="brandTagline">PEŁNE POLSKIE AUDIO</span></a>
         <p data-i18n="footerDisclaimer"><i>Planescape: Torment</i> jest znakiem i własnością jego właścicieli. Ta niezależna inicjatywa fanowska nie jest z nimi powiązana ani przez nich wspierana.</p>
         <a class="footer-github" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="footerGithub">GitHub</span> <span aria-hidden="true">↗</span></a>
       </div>
