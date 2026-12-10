@@ -42,6 +42,7 @@ const ui = {
   modelStatus: "unloaded",
   engineChangeInProgress: false,
   missingOnly: false,
+  hidePolishAudio: false,
   longResrefOnly: false,
   audioStatus: "",
 };
@@ -106,6 +107,7 @@ async function refreshSummary() {
   byId("metricApproved").textContent = formatNumber(data.approved);
   byId("allCount").textContent = formatNumber(data.total);
   updateMissingFilterButton();
+  updatePolishAudioFilterButton();
   updateLongResrefFilterButton();
   updateAudioFilterCards();
   ui.selected = data.selected;
@@ -273,6 +275,13 @@ function updateMissingFilterButton() {
   button.setAttribute("aria-pressed", String(ui.missingOnly));
 }
 
+function updatePolishAudioFilterButton() {
+  const button = byId("polishAudioFilterButton");
+  button.textContent = "Ukryj z polskim audio (" + formatNumber(ui.summary?.saved_polish_audio) + ")";
+  button.classList.toggle("active", ui.hidePolishAudio);
+  button.setAttribute("aria-pressed", String(ui.hidePolishAudio));
+}
+
 function updateLongResrefFilterButton() {
   const button = byId("longResrefFilterButton");
   button.textContent = "Długie ResRefy (" + formatNumber(ui.summary?.long_resref_count) + ")";
@@ -284,7 +293,7 @@ function updateClearFiltersButton() {
   const active = Boolean(
     ui.speakerId || ui.groupId || ui.search.trim() || ui.characterSearch.trim() ||
     byId("dialogueSearch").value.trim() || byId("characterSearch").value.trim() ||
-    ui.missingOnly || ui.longResrefOnly || ui.audioStatus
+    ui.missingOnly || ui.hidePolishAudio || ui.longResrefOnly || ui.audioStatus
   );
   byId("clearFiltersButton").hidden = !active;
 }
@@ -952,6 +961,7 @@ async function refreshDialogues() {
   if (ui.groupId) query.set("group_id", ui.groupId);
   if (ui.search.trim()) query.set("q", ui.search.trim());
   if (ui.missingOnly) query.set("missing_only", "true");
+  if (ui.hidePolishAudio) query.set("hide_polish_audio", "true");
   if (ui.longResrefOnly) query.set("long_resref_only", "true");
   if (ui.audioStatus) query.set("audio_status", ui.audioStatus);
   const result = await api("/api/dialogues?" + query.toString());
@@ -1271,6 +1281,13 @@ byId("missingFilterButton").addEventListener("click", () => {
   updateClearFiltersButton();
   refreshDialogues().catch((error) => showToast(error.message, true));
 });
+byId("polishAudioFilterButton").addEventListener("click", () => {
+  ui.hidePolishAudio = !ui.hidePolishAudio;
+  ui.page = 1;
+  updatePolishAudioFilterButton();
+  updateClearFiltersButton();
+  refreshDialogues().catch((error) => showToast(error.message, true));
+});
 byId("longResrefFilterButton").addEventListener("click", () => {
   ui.longResrefOnly = !ui.longResrefOnly;
   ui.page = 1;
@@ -1295,6 +1312,7 @@ byId("clearFiltersButton").addEventListener("click", () => {
   ui.search = "";
   ui.characterSearch = "";
   ui.missingOnly = false;
+  ui.hidePolishAudio = false;
   ui.longResrefOnly = false;
   ui.audioStatus = "";
   ui.page = 1;
@@ -1306,6 +1324,7 @@ byId("clearFiltersButton").addEventListener("click", () => {
     button.setAttribute("aria-pressed", String(active));
   });
   updateMissingFilterButton();
+  updatePolishAudioFilterButton();
   updateLongResrefFilterButton();
   updateAudioFilterCards();
   renderCharacters();

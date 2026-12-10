@@ -1318,6 +1318,7 @@ def summary() -> dict[str, Any]:
         "group_stats": group_stats,
         "conflicting_strrefs": MANIFEST["summary"]["conflicting_strrefs"],
         "missing_polish_text": len(missing_strrefs),
+        "saved_polish_audio": sum(saved_audio),
         "long_resref_count": long_resref_count,
     }
 
@@ -1404,6 +1405,7 @@ def dialogues(
     group_id: str | None = None,
     q: str = "",
     missing_only: bool = False,
+    hide_polish_audio: bool = False,
     long_resref_only: bool = False,
     audio_status: str | None = None,
     page: int = Query(1, ge=1),
@@ -1419,6 +1421,8 @@ def dialogues(
         filtered = [line for line in filtered if line["id"] not in state["approved_ids"] and has_saved_generated_audio(line, state)]
     elif audio_status == "approved":
         filtered = [line for line in filtered if line["id"] in state["approved_ids"] and has_saved_generated_audio(line, state)]
+    if hide_polish_audio:
+        filtered = [line for line in filtered if not has_saved_generated_audio(line, state)]
     if long_resref_only:
         filtered = [line for line in filtered if len(str(line.get("resref") or "")) > 8]
     if missing_only:
