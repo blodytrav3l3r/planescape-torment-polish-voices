@@ -273,7 +273,11 @@ def build_manifest(config_path: Path | None = None, output_path: Path | None = N
     if not tlk_path.is_file():
         raise FileNotFoundError(f"Nie znaleziono polskiej tabeli dialogów: {tlk_path}")
     if not tra_root.is_dir() or not tp2_path.is_file():
-        raise FileNotFoundError(f"Nie znaleziono katalogu angielskiego moda: {mod_root}")
+        raise FileNotFoundError(
+            f"Nie znaleziono źródeł angielskiego moda: {mod_root}. "
+            "Wskaż w config/local.toml katalog zawierający setup-PST_AI_Voices.tp2 "
+            "oraz PST_AI_Voices/tra/en_US."
+        )
 
     pol_strings = read_tlk(tlk_path)
     group_by_file = load_speaker_groups(tp2_path)

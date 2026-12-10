@@ -70,7 +70,7 @@ Wersje zależności TTS są przypięte w `requirements-lock.txt`. Testowe zależ
 
 ## Konfiguracja
 
-Konfiguracja lokalna znajduje się w ignorowanym przez Git `config/local.toml`. Przy pierwszym uruchomieniu `scripts/run_voice_studio.ps1` kreator poprosi o katalog gry i sprawdzi obecność polskiego pliku `lang/pl_PL/dialog.tlk`, po czym zapisze ścieżkę lokalnie. Dane ścieżki gry nigdy nie trafiają do przykładowego pliku ani do Gita.
+Konfiguracja lokalna znajduje się w ignorowanym przez Git `config/local.toml`. Przy pierwszym uruchomieniu `scripts/run_voice_studio.ps1` kreator poprosi o katalog gry i źródłowy katalog angielskiego moda. Sprawdzi plik gry `lang/pl_PL/dialog.tlk` oraz obecność `setup-PST_AI_Voices.tp2` i `PST_AI_Voices/tra/en_US` w katalogu moda. Przy każdym uruchomieniu waliduje zapisane foldery; jeśli ścieżka jest nieprawidłowa lub katalog został przeniesiony, ponownie poprosi o poprawną lokalizację. Ścieżki są zapisywane lokalnie i nigdy nie trafiają do szablonu ani do Gita.
 
 Możesz też utworzyć konfigurację ręcznie z szablonu:
 
@@ -86,7 +86,7 @@ root = "D:/Games/Planescape Torment Enhanced Edition"
 language = "pl_PL"
 
 [source_mod]
-english_root = "../EN"
+english_root = "D:/ModSources/EN"
 
 [paths]
 generated_audio = "../generated/audio"

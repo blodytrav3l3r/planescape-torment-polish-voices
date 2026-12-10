@@ -1,15 +1,13 @@
-param([int]$Port = 8765)
+﻿param([int]$Port = 8765)
 
 $ErrorActionPreference = "Stop"
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $projectRoot
 
 $localConfig = Join-Path $projectRoot "config\local.toml"
+& (Join-Path $PSScriptRoot "setup_local_config.ps1") -ProjectRoot $projectRoot
 if (-not (Test-Path -LiteralPath $localConfig -PathType Leaf)) {
-    & (Join-Path $PSScriptRoot "setup_local_config.ps1") -ProjectRoot $projectRoot
-    if (-not (Test-Path -LiteralPath $localConfig -PathType Leaf)) {
-        throw "Nie utworzono config\local.toml. Uruchom ponownie launcher i podaj katalog gry."
-    }
+    throw "Local configuration was not created. Run the launcher again and provide the game and mod folders."
 }
 
 function Test-LoopbackPortAvailable([int]$CandidatePort) {
@@ -55,7 +53,7 @@ $env:TRITON_CACHE_DIR = Join-Path $projectRoot ".tools\triton-cache"
 $env:TORCHINDUCTOR_CACHE_DIR = Join-Path $projectRoot ".tools\torchinductor-cache"
 & $python scripts\build_dialogue_manifest.py
 if ($LASTEXITCODE -ne 0) {
-    throw "Nie udało się przygotować manifestu dialogów. Sprawdź lokalne ścieżki w config\local.toml."
+    throw "Unable to build the dialogue manifest. Check the game and English mod paths in config\local.toml."
 }
 
 Write-Host "Pracownia działa lokalnie: http://127.0.0.1:$Port"

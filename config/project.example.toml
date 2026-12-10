@@ -4,7 +4,7 @@ root = ""
 language = "pl_PL"
 
 [source_mod]
-english_root = "../EN"
+english_root = "D:/Path/To/EnglishModSource"
 
 [paths]
 models = "../models"
