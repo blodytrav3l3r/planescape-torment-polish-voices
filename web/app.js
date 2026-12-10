@@ -7,6 +7,7 @@ const ui = {
   items: [],
   speakerId: "",
   groupId: "",
+  referenceReviewOnly: false,
   search: "",
   characterSearch: "",
   page: 1,
@@ -298,7 +299,7 @@ function updateClearFiltersButton() {
   const active = Boolean(
     ui.speakerId || ui.groupId || ui.search.trim() || ui.characterSearch.trim() ||
     byId("dialogueSearch").value.trim() || byId("characterSearch").value.trim() ||
-    ui.missingOnly || ui.hidePolishAudio || ui.longResrefOnly || ui.audioStatus
+    ui.missingOnly || ui.hidePolishAudio || ui.longResrefOnly || ui.audioStatus || ui.referenceReviewOnly
   );
   byId("clearFiltersButton").hidden = !active;
 }
@@ -326,15 +327,18 @@ async function refreshCharacters() {
 
 function renderCharacters() {
   const query = ui.characterSearch.trim().toLocaleLowerCase("pl-PL");
+  updateReferenceReviewFilter();
   const visible = ui.characters.filter((character) => {
     const matchesGroup = !ui.groupId || character.group_id === ui.groupId;
     const matchesQuery = !query || character.speaker_name.toLocaleLowerCase("pl-PL").includes(query) || character.speaker_id.includes(query);
-    return matchesGroup && matchesQuery;
+    const matchesReferenceReview = !ui.referenceReviewOnly || requiresVoiceReferenceReview(character.voice_reference_audit);
+    return matchesGroup && matchesQuery && matchesReferenceReview;
   });
   byId("rosterCount").textContent = formatNumber(visible.length);
   const narratorMatchesSearch = !query || "narrator".includes(query);
   const narratorActive = ui.activeTab === "voices" && ui.profileSpeakerId === "narrator";
-  const narratorEntry = narratorMatchesSearch
+  const narratorNeedsReview = !ui.narratorProfile || requiresVoiceReferenceReview(ui.narratorProfile.reference_audit);
+  const narratorEntry = narratorMatchesSearch && (!ui.referenceReviewOnly || narratorNeedsReview)
     ? '<div class="roster-special-category"><span class="label">GŁOS SPECJALNY</span><button type="button" class="character-row-main roster-narrator-entry' + (narratorActive ? " active" : "") + '" data-narrator-profile aria-label="Otwórz ustawienia głosu Narratora"><span><span class="character-name">Narrator</span><small class="character-sub">Głos narracji</small></span><span class="character-count">N</span></button></div>'
     : "";
   const characterEntries = visible.length ? visible.map((character) => {
@@ -414,6 +418,19 @@ function renderCharacters() {
   byId("activeTitle").textContent = character ? character.speaker_name : (ui.groupId ? ui.characters.find((item) => item.group_id === ui.groupId)?.group_name || "Kwestie" : "Wszystkie kwestie");
   renderCharacterSelectionButton();
   renderBulkReviewControls();
+}
+
+function requiresVoiceReferenceReview(audit) {
+  return !["clean_dialogue", "trimmed_accepted"].includes(audit?.status);
+}
+
+function updateReferenceReviewFilter() {
+  const button = byId("referenceReviewFilterButton");
+  const narratorNeedsReview = !ui.narratorProfile || requiresVoiceReferenceReview(ui.narratorProfile.reference_audit);
+  const reviewCount = ui.characters.filter((character) => requiresVoiceReferenceReview(character.voice_reference_audit)).length + Number(narratorNeedsReview);
+  button.classList.toggle("active", ui.referenceReviewOnly);
+  button.setAttribute("aria-pressed", String(ui.referenceReviewOnly));
+  byId("referenceReviewCount").textContent = formatNumber(reviewCount);
 }
 
 function renderCharacterSelectionButton() {
@@ -507,6 +524,7 @@ function renderVoiceProfile() {
     byId("voiceTrimStart").value = "0";
     byId("voiceTrimEnd").value = "";
     byId("voiceTrimTranscript").value = ui.trimTranscriptBySource[trimTranscriptKey("")] || "";
+    resizeVoiceTrimTranscript();
   byId("voiceTrimStatus").textContent = ui.engineId === "reverb" ? "Reverb najlepiej działa z czystym wycinkiem 3–10 sekund i dokładną transkrypcją." : "Zalecane dla VoxCPM2: 5–30 sekund pojedynczego głosu.";
     byId("voiceTrimSearch").value = "";
     byId("voiceTrimSource").value = "";
@@ -597,6 +615,12 @@ function trimTranscriptKey(lineId) {
   return lineId || (activeVoiceProfile()?.speaker_id || ui.trimSpeakerId) + ":active";
 }
 
+function resizeVoiceTrimTranscript() {
+  const transcript = byId("voiceTrimTranscript");
+  transcript.style.height = "auto";
+  transcript.style.height = (transcript.scrollHeight + 2) + "px";
+}
+
 function selectVoiceTrimSource(lineId) {
   const audio = byId("voiceTrimAudio");
   const option = ui.trimSourceItems.find((item) => item.line_id === lineId);
@@ -609,6 +633,7 @@ function selectVoiceTrimSource(lineId) {
     const nextKey = trimTranscriptKey(nextLineId);
     const savedTranscript = ui.trimTranscriptBySource[nextKey];
     transcript.value = savedTranscript ?? option?.suggested_transcript ?? "";
+    resizeVoiceTrimTranscript();
     if (savedTranscript === undefined && nextLineId) {
       ui.trimTranscriptBySource = { ...ui.trimTranscriptBySource, [nextLineId]: transcript.value };
     }
@@ -765,7 +790,7 @@ async function showVoiceReferenceOptions() {
   ui.referenceCatalogTotal = 0;
   panel.innerHTML = '<p class="voice-reference-catalog-note">' + (character.speaker_id === "narrator"
     ? "Wybierz dowolne nagranie z moda jako wzorzec barwy narratora. To audio wypowiada postać wskazana przy nagraniu; odsłuchaj je przed wyborem."
-    : "Lista zawiera też nagrania mieszane i niepewne. Odsłuchaj je przed użyciem jako próbki głosu.") + '</p><div class="voice-reference-catalog-tools"><input type="search" maxlength="160" data-reference-search placeholder="Szukaj po postaci, STRREF, ResRef lub tekście…" aria-label="Szukaj nagrania referencyjnego"><small data-reference-count></small><button type="button" class="button button-quiet" data-reference-more hidden>Wczytaj więcej</button></div><div data-reference-results class="voice-reference-results"><div class="loading-card">Wczytuję nagrania z moda…</div></div>';
+    : "Lista zawiera też nagrania mieszane i niepewne. Odsłuchaj je przed użyciem jako próbki głosu.") + '</p><div class="voice-reference-catalog-tools"><label class="search-field voice-reference-search"><span>⌕</span><input type="search" maxlength="160" data-reference-search placeholder="Szukaj po postaci, STRREF, ResRef lub tekście…" aria-label="Szukaj nagrania referencyjnego"></label><small data-reference-count></small><button type="button" class="button button-quiet" data-reference-more hidden>Wczytaj więcej</button></div><div data-reference-results class="voice-reference-results"><div class="loading-card">Wczytuję nagrania z moda…</div></div>';
   panel.oninput = (event) => {
     if (!event.target.matches("[data-reference-search]")) return;
     window.clearTimeout(ui.referenceCatalogTimer);
@@ -1288,7 +1313,7 @@ function setGroup(groupId) {
   ui.groupId = groupId;
   ui.speakerId = "";
   ui.page = 1;
-  document.querySelectorAll(".group-chip").forEach((button) => {
+  document.querySelectorAll(".group-chip[data-group]").forEach((button) => {
     const selected = button.dataset.group === groupId;
     button.classList.toggle("active", selected);
     button.setAttribute("aria-pressed", String(selected));
@@ -1300,6 +1325,12 @@ function setGroup(groupId) {
 }
 
 byId("groupFilters").addEventListener("click", (event) => {
+  const reviewButton = event.target.closest("[data-reference-review]");
+  if (reviewButton) {
+    ui.referenceReviewOnly = !ui.referenceReviewOnly;
+    renderCharacters();
+    return;
+  }
   const button = event.target.closest("[data-group]");
   if (button) setGroup(button.dataset.group);
 });
@@ -1344,6 +1375,7 @@ byId("clearFiltersButton").addEventListener("click", () => {
   window.clearTimeout(ui.searchTimer);
   ui.speakerId = "";
   ui.groupId = "";
+  ui.referenceReviewOnly = false;
   ui.search = "";
   ui.characterSearch = "";
   ui.missingOnly = false;
@@ -1353,7 +1385,7 @@ byId("clearFiltersButton").addEventListener("click", () => {
   ui.page = 1;
   byId("dialogueSearch").value = "";
   byId("characterSearch").value = "";
-  document.querySelectorAll(".group-chip").forEach((button) => {
+  document.querySelectorAll(".group-chip[data-group]").forEach((button) => {
     const active = button.dataset.group === "";
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
@@ -1379,6 +1411,16 @@ byId("selectCharacterButton").addEventListener("click", () => {
 byId("clearAllSelectionButton").addEventListener("click", () => clearAllSelection().catch((error) => showToast(error.message, true)));
 byId("clearSelectionButton").addEventListener("click", () => clearAllSelection().catch((error) => showToast(error.message, true)));
 byId("generateButton").addEventListener("click", startGeneration);
+byId("runtimeCollapseButton").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  const collapsed = button.getAttribute("aria-expanded") === "true";
+  button.setAttribute("aria-expanded", String(!collapsed));
+  button.textContent = collapsed ? "Rozwiń panel" : "Zwiń do paska";
+  button.title = collapsed ? "Pokaż statystyki i ustawienia silnika" : "Zwiń statystyki do paska stanu modelu";
+  byId("runtimeDetails").hidden = collapsed;
+  byId("runtimeControls").hidden = collapsed;
+  document.querySelector(".runtime-panel").classList.toggle("is-collapsed", collapsed);
+});
 byId("loadModelButton").addEventListener("click", () => changeModelState(true));
 byId("unloadModelButton").addEventListener("click", () => changeModelState(false));
 byId("engineSelector").addEventListener("change", (event) => changeSelectedEngine(event.target.value));
@@ -1398,7 +1440,21 @@ byId("voiceTrimSource").addEventListener("change", (event) => selectVoiceTrimSou
 byId("voiceTrimTranscript").addEventListener("input", (event) => {
   const key = trimTranscriptKey(ui.trimSourceLineId);
   ui.trimTranscriptBySource = { ...ui.trimTranscriptBySource, [key]: event.target.value };
+  resizeVoiceTrimTranscript();
 });
+if ("ResizeObserver" in window) {
+  let transcriptWidth = 0;
+  const transcriptObserver = new ResizeObserver(([entry]) => {
+    const nextWidth = entry?.contentRect.width || 0;
+    if (nextWidth && nextWidth !== transcriptWidth) {
+      transcriptWidth = nextWidth;
+      resizeVoiceTrimTranscript();
+    }
+  });
+  transcriptObserver.observe(byId("voiceTrimTranscript").parentElement);
+} else {
+  window.addEventListener("resize", resizeVoiceTrimTranscript);
+}
 byId("voiceTrimBrowse").addEventListener("click", async () => {
   await showVoiceReferenceOptions();
   byId("voiceReferenceOptions").scrollIntoView({ behavior: "smooth", block: "center" });

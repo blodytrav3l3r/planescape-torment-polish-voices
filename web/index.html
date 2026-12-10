@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=3">
+  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=6">
 </head>
 <body>
   <div class="app-shell">
@@ -40,7 +40,8 @@
       </section>
 
       <section class="runtime-panel card-surface" aria-label="Stan modelu i statystyki pracy">
-        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div>
+        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls" title="Zwiń statystyki do paska stanu modelu">Zwiń do paska</button></div>
+        <div class="runtime-details" id="runtimeDetails">
         <div class="runtime-metrics">
           <div><small>URZĄDZENIE</small><strong id="runtimeGpu">—</strong></div>
           <div><small>PAMIĘĆ GPU · UŻYTA / CAŁOŚĆ</small><strong id="runtimeVram">—</strong></div>
@@ -55,6 +56,7 @@
           <div><small>BŁĘDY SYNTEZY</small><strong id="runtimeFailures">—</strong></div>
         </div>
         <p id="runtimeNote">Czas obliczeń obejmuje wyłącznie pracę modelu. Pełny czas zadania może być dłuższy; statystyki sumaryczne są liczone od uruchomienia ich zapisu.</p>
+        </div>
       </section>
 
       <nav class="studio-tabs" aria-label="Widoki pracowni">
@@ -71,6 +73,7 @@
             <button class="group-chip" data-group="key_npcs" aria-pressed="false">Ważni NPC</button>
             <button class="group-chip" data-group="side_npcs" aria-pressed="false">Poboczni</button>
             <button class="group-chip" data-group="minor_npcs" aria-pressed="false">Pomniejsi</button>
+            <button class="group-chip reference-review-filter" id="referenceReviewFilterButton" data-reference-review aria-pressed="false" title="Pokaż postacie wymagające kontroli próbki referencyjnej">Sprawdź próbkę <span id="referenceReviewCount">—</span></button>
           </div>
           <div class="roster-list" id="characterList"><div class="loading-state">Wczytuję obsadę…</div></div>
           <div class="roster-foot"><span class="legend-dot"></span> Próbka z angielskiego moda</div>
@@ -162,7 +165,7 @@
                   <button type="button" class="button button-quiet" id="previewVoiceTrim">Odsłuchaj wycinek</button>
                   <button type="button" class="button button-primary" id="saveVoiceTrim">Zapisz i zaakceptuj wycinek</button>
                 </div>
-                <label class="voice-trim-transcript"><span class="label">TEKST WYCIĘTEJ WYPOWIEDZI</span><input id="voiceTrimTranscript" type="text" maxlength="4000" placeholder="Tekst kwestii pojawi się tu automatycznie; możesz go poprawić"><small class="voice-trim-status">Tekst z dialogu EN jest podpowiedzią. Edytuj go, aby odpowiadał wyciętemu fragmentowi.</small></label>
+                <label class="voice-trim-transcript"><span class="label">TEKST WYCIĘTEJ WYPOWIEDZI</span><textarea id="voiceTrimTranscript" rows="3" maxlength="4000" placeholder="Tekst kwestii pojawi się tu automatycznie; możesz go poprawić"></textarea><small class="voice-trim-status">Tekst z dialogu EN jest podpowiedzią. Edytuj go, aby odpowiadał wyciętemu fragmentowi.</small></label>
                 <small class="voice-trim-status" id="voiceTrimStatus" role="status">Zalecane dla VoxCPM2: 5–30 sekund pojedynczego głosu.</small>
               </section>
               <div class="voice-reference-options" id="voiceReferenceOptions" hidden></div>
@@ -199,6 +202,6 @@
     </main>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/app.js?v=4" defer></script>
+  <script src="/static/app.js?v=7" defer></script>
 </body>
 </html>

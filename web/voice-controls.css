@@ -70,6 +70,7 @@
 .voice-reference-options{flex-basis:100%;display:grid;gap:7px;padding:10px;border:1px solid #303a34;border-radius:5px;background:#131916}
 .voice-reference-catalog-note{margin:0;color:#a8b2a7;font-size:10px;line-height:1.45}
 .voice-reference-catalog-tools{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center}
+.voice-reference-search{min-width:0}.voice-reference-search:focus-within{border-color:#8b744b;box-shadow:0 0 0 2px #c49b5822}
 .voice-reference-results{display:grid;gap:7px}
 .voice-reference-option{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:9px;background:#1a221d;border:1px solid #303a34;border-radius:4px}
 .voice-reference-option>div{display:grid;gap:5px;min-width:0}
@@ -86,16 +87,16 @@
 .voice-trim-heading>small{flex:none;color:#d4b16e;font:9px var(--mono)}
 .voice-trim-controls{display:grid;grid-template-columns:110px 110px auto auto;align-items:end;gap:8px}
 .voice-trim-controls label,.voice-trim-transcript{display:grid;gap:5px;min-width:0}
-.voice-trim-controls input,.voice-trim-transcript input{min-width:0;width:100%;height:34px;padding:7px 8px;border:1px solid #303a34;border-radius:4px;background:#121714;color:#e1e5de;font-size:11px}
+.voice-trim-controls input,.voice-trim-transcript textarea{min-width:0;width:100%;height:34px;padding:7px 8px;border:1px solid #303a34;border-radius:4px;background:#121714;color:#e1e5de;font-size:11px}.voice-trim-transcript textarea{height:auto;min-height:88px;resize:none;overflow:hidden;padding:9px;line-height:1.5}
 .voice-trim-controls .button{min-height:34px;white-space:nowrap}
-.voice-trim-transcript{max-width:680px}
+.voice-trim-transcript{width:100%;max-width:none}
 .voice-trim-status{color:#849087;font-size:9px;line-height:1.4}
 .voice-trim-status:not(:empty){display:block}
 .voice-trim-source{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) auto auto;align-items:end;gap:8px}
 .voice-trim-source label{display:grid;gap:5px;min-width:0}
 .voice-trim-source input,.voice-trim-source select{width:100%;min-width:0;height:34px;padding:7px 9px;border:1px solid #303a34;border-radius:4px;background:#121714;color:#e1e5de;font-size:11px}
 .voice-trim-source select{cursor:pointer}
-.voice-trim-panel>audio{display:block;width:100%;max-width:100%;height:42px}
+.voice-trim-panel>audio{display:block;width:100%;max-width:100%;height:42px}#voiceTrimPanel>audio,#voiceReferenceOptions audio{display:block;width:100%;max-width:100%}
 .voice-trim-timeline{display:grid;gap:4px;padding:9px 11px;border:1px solid #303a34;border-radius:4px;background:#141a16}
 .voice-trim-times{display:flex;justify-content:space-between;color:#9aa69c;font:9px var(--mono)}
 .voice-trim-times label{display:flex;gap:7px;align-items:center}
