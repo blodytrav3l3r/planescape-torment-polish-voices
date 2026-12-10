@@ -40,3 +40,31 @@ def test_missing_english_mod_error_explains_required_local_paths(tmp_path):
 
     with pytest.raises(FileNotFoundError, match="setup-PST_AI_Voices.tp2"):
         build_dialogue_manifest.build_manifest(config_path)
+
+
+def test_manifest_relative_output_path_resolves_from_local_config_directory(monkeypatch, tmp_path):
+    project_root = tmp_path / "project"
+    config_directory = project_root / "config"
+    game_root = project_root / "game"
+    mod_parent = project_root / "english-mod"
+    (config_directory).mkdir(parents=True)
+    (game_root / "lang" / "pl_PL").mkdir(parents=True)
+    (game_root / "lang" / "pl_PL" / "dialog.tlk").write_bytes(
+        b"TLK V1  " + b"\x00\x00" + b"\x00\x00\x00\x00" + b"\x12\x00\x00\x00"
+    )
+    (game_root / "chitin.key").write_bytes(b"KEY V1  " + b"\x00" * 16)
+    (mod_parent / "PST_AI_Voices" / "tra" / "en_US").mkdir(parents=True)
+    (mod_parent / "setup-PST_AI_Voices.tp2").write_text("", encoding="utf-8")
+    local_config = config_directory / "local.toml"
+    local_config.write_text(
+        f'[game]\nroot = "{game_root.as_posix()}"\nlanguage = "pl_PL"\n'
+        f'[source_mod]\nenglish_root = "{mod_parent.as_posix()}"\n'
+        '[paths]\nmanifest = "../manifests/generated/dialogues.json"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(build_dialogue_manifest, "CONFIG_PATHS", (local_config,))
+    monkeypatch.delenv("PST_TEST_CONFIG_PATH", raising=False)
+
+    build_dialogue_manifest.build_manifest()
+
+    assert (project_root / "manifests" / "generated" / "dialogues.json").is_file()

@@ -257,12 +257,12 @@ def display_name(speaker_id: str) -> str:
 
 def build_manifest(config_path: Path | None = None, output_path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     if config_path is None:
-        config, selected_config = load_config()
+        config, config_dir = load_config()
     else:
-        selected_config = config_path.expanduser().resolve()
-        with selected_config.open("rb") as handle:
+        selected_config_path = config_path.expanduser().resolve()
+        with selected_config_path.open("rb") as handle:
             config = tomllib.load(handle)
-    config_dir = selected_config.parent
+        config_dir = selected_config_path.parent
     game_root = configured_path(config, "game", "root", config_dir, "../game")
     language = config.get("game", {}).get("language", "pl_PL")
     mod_parent = configured_path(config, "source_mod", "english_root", config_dir, "../EN")
