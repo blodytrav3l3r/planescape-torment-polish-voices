@@ -14,6 +14,10 @@ Przed publikacją wpisz adresy twórcy w `promo-site/site-config.json`:
 
 Każda wartość musi być pełnym adresem `https://`. Puste lub nieprawidłowe adresy pozostawiają przycisk nieaktywny. Link do repozytorium i instrukcji pracowni audio wskazuje aktualnie na `blodytrav3l3r/planescape-torment-polish-voices`.
 
+## Zgłaszanie błędów
+
+Sekcja „Zgłoś błąd” otwiera odpowiedni formularz GitHub: osobny dla aplikacji i osobny dla polskich nagrań. Formularze są w `.github/ISSUE_TEMPLATE/`; przyciski na stronie wskazują je parametrem `template` w adresie tworzenia zgłoszenia.
+
 ## Publikacja
 
 1. W ustawieniach repozytorium wybierz **Settings → Pages → Build and deployment → Source: GitHub Actions**.

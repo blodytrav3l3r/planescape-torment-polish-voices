@@ -1,0 +1,51 @@
+name: "Błąd aplikacji / Application bug"
+description: "Problem z pracownią audio lub narzędziem / Issue with the audio studio or tool"
+title: "[Aplikacja] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Opisz problem po polsku lub angielsku. Nie wklejaj haseł, tokenów ani prywatnych danych. / Describe the issue in Polish or English. Do not include passwords, tokens, or private data."
+  - type: textarea
+    id: problem
+    attributes:
+      label: Co się stało? / What happened?
+      description: Opisz błąd i jego skutek. / Describe the issue and its impact.
+      placeholder: Co widzisz? / What do you see?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Jak odtworzyć problem? / Steps to reproduce
+      description: Wypisz kroki prowadzące do błędu. / List the steps that trigger the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Oczekiwany rezultat / Expected result
+      description: Co powinno się wydarzyć? / What did you expect to happen?
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Wersja aplikacji / App version
+      placeholder: np. 0.1.25 / e.g. 0.1.25
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: System i środowisko / OS and environment
+      placeholder: np. Windows 11, Python 3.11 / e.g. Windows 11, Python 3.11
+    validations:
+      required: false
+  - type: textarea
+    id: additional
+    attributes:
+      label: Dodatkowe informacje / Additional details
+      description: W razie potrzeby dodaj zanonimizowany komunikat błędu. / Add a redacted error message if useful.
+    validations:
+      required: false

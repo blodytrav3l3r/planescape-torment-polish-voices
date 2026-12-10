@@ -1,0 +1,48 @@
+name: "Błąd audio / Audio issue"
+description: "Problem z polskim nagraniem lub kwestią / Issue with a Polish voice recording or line"
+title: "[Audio] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Opisz problem po polsku lub angielsku. Nie dołączaj plików gry ani prywatnych danych. / Describe the issue in Polish or English. Do not attach game files or private data."
+  - type: dropdown
+    id: issue_type
+    attributes:
+      label: Rodzaj problemu / Issue type
+      options:
+        - Brakujące nagranie / Missing recording
+        - Błędna wymowa / Mispronunciation
+        - Ucięte lub uszkodzone nagranie / Clipped or corrupted recording
+        - Niewłaściwy głos / Voice mismatch
+        - Nieprawidłowa kwestia / Incorrect line
+        - Inny problem / Other
+    validations:
+      required: true
+  - type: input
+    id: character
+    attributes:
+      label: Postać lub kwestia / Character or line
+      description: Podaj nazwę postaci, lokację albo treść kwestii, jeśli ją znasz. / Add the character, location, or line text if known.
+    validations:
+      required: false
+  - type: textarea
+    id: problem
+    attributes:
+      label: Na czym polega problem? / What is the issue?
+      description: Co słyszysz i czego się spodziewasz? / What do you hear, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Jak odtworzyć problem? / Steps to reproduce
+      description: Podaj kroki lub miejsce w grze, w którym słychać problem. / List the steps or in-game location where it occurs.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Wersja moda lub gry / Mod or game version
+    validations:
+      required: false

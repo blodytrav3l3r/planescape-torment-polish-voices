@@ -44,6 +44,7 @@
             <a class="button button-gold" href="#mod" data-i18n="heroPrimary">Odkryj projekt</a>
             <a class="button button-quiet" href="#pracownia" data-i18n="heroSecondary">Zobacz pracownię audio</a>
           </div>
+          <a class="report-quicklink" href="#zglos-blad"><span data-i18n="reportQuickLink">Chcesz zgłosić problem?</span> <span aria-hidden="true">↗</span></a>
           <div class="hero-note"><span class="note-seal" aria-hidden="true">✦</span><span data-i18n="fanDisclaimer">Fanowska inicjatywa dla polskiej wersji gry.<br>Niepowiązana z właścicielami praw do <i>Planescape: Torment</i>.</span></div>
         </div>
         <a class="scroll-cue" href="#projekt"><span aria-hidden="true"></span> <span data-i18n="scrollCue">POZNAJ OPOWIEŚĆ</span></a>
@@ -175,8 +176,30 @@
         </div>
       </section>
 
+      <section class="report-section section wrap" id="zglos-blad" aria-labelledby="report-title">
+        <div class="section-kicker" data-i18n="reportKicker">06 <span>·</span> POMÓŻ NAM POPRAWIAĆ</div>
+        <div class="media-heading report-heading">
+          <h2 id="report-title" data-i18n="reportTitle">Coś nie działa?<br><em>Daj nam znać.</em></h2>
+          <p data-i18n="reportBody">Zgłoszenia trafiają bezpośrednio do GitHuba. Wybierz formularz dla pracowni audio albo polskich nagrań.</p>
+        </div>
+        <div class="report-grid" aria-label="Formularze zgłaszania błędów" data-i18n-aria-label="reportFormsLabel">
+          <article class="report-card">
+            <div class="report-card-top"><span>01</span><span data-i18n="appReportLabel">PRACOWNIA AUDIO</span></div>
+            <h3 data-i18n="appReportTitle">Błąd w aplikacji</h3>
+            <p data-i18n="appReportBody">Problemy z generowaniem, interfejsem, konfiguracją lub instalacją narzędzia.</p>
+            <a class="button button-outline" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=application-bug.yml" target="_blank" rel="noopener noreferrer"><span data-i18n="appReportAction">Zgłoś błąd aplikacji</span> <span aria-hidden="true">↗</span></a>
+          </article>
+          <article class="report-card">
+            <div class="report-card-top"><span>02</span><span data-i18n="audioReportLabel">POLSKIE NAGRANIA</span></div>
+            <h3 data-i18n="audioReportTitle">Błąd w audio</h3>
+            <p data-i18n="audioReportBody">Zgłoś brakującą kwestię, wymowę, przycięcie nagrania lub źle dobrany głos.</p>
+            <a class="button button-outline" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml" target="_blank" rel="noopener noreferrer"><span data-i18n="audioReportAction">Zgłoś błąd audio</span> <span aria-hidden="true">↗</span></a>
+          </article>
+        </div>
+      </section>
+
       <section class="release-section section wrap" id="mod" aria-labelledby="release-title">
-        <div class="section-kicker" data-i18n="releaseKicker">03 <span>·</span> MOD I INSTALACJA</div>
+        <div class="section-kicker" data-i18n="releaseKicker">07 <span>·</span> MOD I INSTALACJA</div>
         <div class="release-card">
           <div class="release-copy">
             <p class="release-label"><span class="status-dot" aria-hidden="true"></span> <span data-i18n="releaseStatus">INFORMACJE O PUBLIKACJI</span></p>
@@ -195,7 +218,7 @@
       <section class="support-section section" id="wsparcie" aria-labelledby="support-title">
         <div class="wrap">
           <div class="support-heading">
-            <div class="section-kicker" data-i18n="supportKicker">04 <span>·</span> NIECH OPOWIEŚĆ TRWA</div>
+            <div class="section-kicker" data-i18n="supportKicker">08 <span>·</span> NIECH OPOWIEŚĆ TRWA</div>
             <h2 id="support-title" data-i18n="supportTitle">Wspieraj <em>niezależną pracę.</em></h2>
             <p data-i18n="supportBody">Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.</p>
           </div>
