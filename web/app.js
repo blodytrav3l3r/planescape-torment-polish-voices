@@ -37,6 +37,7 @@ const ui = {
   packageTimer: 0,
   runtimeTimer: 0,
   runtimeRequestId: 0,
+  progressCount: 0,
   engineId: "voxcpm2",
   globalInferenceSteps: 30,
   voiceStepsChanged: false,
@@ -75,6 +76,18 @@ function showToast(message, isError) {
   toast.classList.add("visible");
   window.clearTimeout(showToast.timer);
   showToast.timer = window.setTimeout(() => toast.classList.remove("visible"), 3500);
+}
+
+async function runWithProgress(message, operation) {
+  ui.progressCount += 1;
+  byId("operationProgressLabel").textContent = message;
+  byId("operationProgress").hidden = false;
+  try {
+    return await operation();
+  } finally {
+    ui.progressCount = Math.max(0, ui.progressCount - 1);
+    if (ui.progressCount === 0) byId("operationProgress").hidden = true;
+  }
 }
 
 function activeCharacter() {
@@ -1098,37 +1111,41 @@ function renderBulkReviewControls() {
 }
 
 async function updateSelection(ids, selected, speakerId) {
-  const payload = speakerId ? { speaker_id: speakerId, selected } : { ids, selected };
-  const result = await api("/api/selection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-  ui.selected = result.selected;
-  for (const [speakerId, counts] of Object.entries(result.character_selection || {})) {
-    ui.characters = ui.characters.map((character) => character.speaker_id === speakerId ? { ...character, ...counts } : character);
-  }
-  renderSelectionCount();
-  renderCharacters();
-  renderCharacterSelectionButton();
-  refreshDialogues().catch((error) => showToast(error.message, true));
+  return runWithProgress(selected ? "Zaznaczam dialogi…" : "Aktualizuję zaznaczenie…", async () => {
+    const payload = speakerId ? { speaker_id: speakerId, selected } : { ids, selected };
+    const result = await api("/api/selection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    ui.selected = result.selected;
+    for (const [speakerId, counts] of Object.entries(result.character_selection || {})) {
+      ui.characters = ui.characters.map((character) => character.speaker_id === speakerId ? { ...character, ...counts } : character);
+    }
+    renderSelectionCount();
+    renderCharacters();
+    renderCharacterSelectionButton();
+    await refreshDialogues();
+  });
 }
 
 async function selectWithoutPolishAudio() {
-  ui.search = byId("dialogueSearch").value.trim();
-  const filters = {
-    speaker_id: ui.speakerId,
-    group_id: ui.groupId,
-    q: ui.search.trim(),
-    missing_only: ui.missingOnly,
-    long_resref_only: ui.longResrefOnly,
-    audio_status: ui.audioStatus,
-  };
-  const result = await api("/api/selection/without-audio", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(filters),
+  return runWithProgress("Szukam dialogów bez polskiego audio…", async () => {
+    ui.search = byId("dialogueSearch").value.trim();
+    const filters = {
+      speaker_id: ui.speakerId,
+      group_id: ui.groupId,
+      q: ui.search.trim(),
+      missing_only: ui.missingOnly,
+      long_resref_only: ui.longResrefOnly,
+      audio_status: ui.audioStatus,
+    };
+    const result = await api("/api/selection/without-audio", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(filters),
+    });
+    ui.selected = result.selected;
+    renderSelectionCount();
+    await Promise.all([refreshDialogues(), refreshCharacters()]);
+    showToast("Zaznaczono " + formatNumber(result.matched) + " kwestii bez polskiego audio w bieżącym zakresie.");
   });
-  ui.selected = result.selected;
-  renderSelectionCount();
-  await Promise.all([refreshDialogues(), refreshCharacters()]);
-  showToast("Zaznaczono " + formatNumber(result.matched) + " kwestii bez polskiego audio w bieżącym zakresie.");
 }
 
 async function updateCharacterSelection(selected) {
@@ -1142,10 +1159,12 @@ async function updateCharacterSelection(selected) {
 }
 
 async function clearAllSelection() {
-  const result = await api("/api/selection", { method: "DELETE" });
-  ui.selected = result.selected;
-  renderSelectionCount();
-  await Promise.all([refreshDialogues(), refreshCharacters()]);
+  return runWithProgress("Czyszczę zaznaczenie…", async () => {
+    const result = await api("/api/selection", { method: "DELETE" });
+    ui.selected = result.selected;
+    renderSelectionCount();
+    await Promise.all([refreshDialogues(), refreshCharacters()]);
+  });
 }
 
 async function saveTranslation(lineId) {
