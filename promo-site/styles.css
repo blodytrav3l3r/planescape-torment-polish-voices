@@ -1,3 +1,25 @@
+@font-face {
+  font-family: "Cinzel";
+  src: url("./assets/fonts/Cinzel-Variable.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Crimson Pro";
+  src: url("./assets/fonts/CrimsonPro-Variable.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Crimson Pro";
+  src: url("./assets/fonts/CrimsonPro-Italic-Variable.ttf") format("truetype");
+  font-style: italic;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   --ink: #11100f;
@@ -11,7 +33,8 @@
   --rift: #806b9f;
   --ember: #a64e32;
   --line: rgba(222, 207, 176, .17);
-  --serif: Georgia, "Times New Roman", serif;
+  --serif: "Crimson Pro", Georgia, "Times New Roman", serif;
+  --display: "Cinzel", Georgia, "Times New Roman", serif;
   --sans: "Segoe UI", Arial, sans-serif;
   font-family: var(--sans);
   font-size: 16px;
@@ -51,9 +74,9 @@ a { color: inherit; }
 .eyebrow { display: flex; align-items: center; gap: 12px; }
 .eyebrow-rule { width: 31px; height: 1px; background: var(--gold); }
 h1, h2, h3, p { margin-top: 0; }
-h1, h2 { font-family: var(--serif); font-weight: 400; letter-spacing: -.035em; line-height: 1.08; }
+h1, h2 { font-family: var(--display); font-weight: 500; letter-spacing: -.02em; line-height: 1.08; }
 h1 { max-width: 700px; margin: 28px 0 22px; font-size: clamp(3.35rem, 7vw, 6.4rem); }
-h1 em, h2 em { color: var(--gold-bright); font-weight: 400; }
+h1 em, h2 em { color: var(--gold-bright); font-style: normal; font-weight: 400; }
 .hero-lede { max-width: 540px; margin-bottom: 28px; color: #d5cec2; font-size: 1.1rem; line-height: 1.8; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .button { display: inline-flex; min-height: 49px; align-items: center; justify-content: center; gap: 9px; padding: 12px 19px; font-size: .86rem; font-weight: 650; text-decoration: none; transition: background .2s ease, border-color .2s ease, color .2s ease; }

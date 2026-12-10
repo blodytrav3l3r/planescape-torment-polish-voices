@@ -30,6 +30,10 @@ GitHub Pages udostępnia publicznie opublikowaną stronę. Workflow wysyła tylk
 
 `promo-site/assets/planescape-torment-ee-logo.png` zawiera logo gry przekazane do projektu. Pod nim znajduje się hasło „Pełne polskie audio”. `promo-site/assets/sigil-at-dusk.png` to ilustracja koncepcyjna strony, a nie zrzut ekranu z gry. Galeria, film i odtwarzacze audio pokazują ozdobne miejsca do czasu dodania materiałów.
 
+## Fonty
+
+Nagłówki korzystają z Cinzel, a teksty narracyjne z Crimson Pro. Obie czcionki są hostowane lokalnie i udostępnione na licencji SIL Open Font License 1.1; kopie licencji znajdują się obok plików fontów w `promo-site/assets/fonts/`. Nie są wymagane zewnętrzne żądania do dostawcy fontów.
+
 ## Dodawanie materiałów
 
 - Zrzuty ekranu umieść w `promo-site/assets/screenshots/`.
