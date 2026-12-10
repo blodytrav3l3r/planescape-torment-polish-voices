@@ -40,6 +40,7 @@ const ui = {
   runtimeRequestId: 0,
   serverLogTimer: 0,
   progressCount: 0,
+  characterSelectionBusy: false,
   engineId: "voxcpm2",
   globalInferenceSteps: 30,
   voiceStepsChanged: false,
@@ -406,7 +407,7 @@ function renderCharacters() {
       ? "Odznacz całą postać (" + formatNumber(character.character_selected || selected) + ")"
       : "Zaznacz całą postać (" + formatNumber(selectable) + ")";
     const selectionIcon = selectedAll ? "✓" : hasPartialSelection ? "−" : "";
-    const selectionDisabled = selectable === 0 && !deselectOnly;
+    const selectionDisabled = ui.characterSelectionBusy || (selectable === 0 && !deselectOnly);
     const audit = character.voice_reference_audit || {};
     const clean = audit.status === "clean_dialogue";
     const trimmed = audit.status === "trimmed_accepted";
@@ -444,15 +445,24 @@ function renderCharacters() {
   });
   byId("characterList").querySelectorAll("[data-select-speaker]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (ui.characterSelectionBusy) return;
       const character = ui.characters.find((item) => item.speaker_id === button.dataset.selectSpeaker);
       if (!character) return;
       const selectable = character.package_selectable || 0;
       const selectedAll = selectable > 0 && (character.package_selected || 0) >= selectable;
       const deselectOnly = selectable === 0 && (character.character_selected || 0) > 0;
-      updateSelection([], !(selectedAll || deselectOnly), character.speaker_id)
-        .then(() => refreshCharacters())
+      ui.characterSelectionBusy = true;
+      byId("characterList").setAttribute("aria-busy", "true");
+      renderCharacters();
+      const progressMessage = (selectedAll || deselectOnly ? "Odznaczam kwestie postaci: " : "Zaznaczam kwestie postaci: ") + character.speaker_name + "…";
+      updateSelection([], !(selectedAll || deselectOnly), character.speaker_id, progressMessage, true)
         .then(() => showToast(selectedAll || deselectOnly ? "Odznaczono kwestie postaci." : "Zaznaczono całą postać do paczki."))
-        .catch((error) => showToast(error.message, true));
+        .catch((error) => showToast(error.message, true))
+        .finally(() => {
+          ui.characterSelectionBusy = false;
+          byId("characterList").removeAttribute("aria-busy");
+          renderCharacters();
+        });
     });
   });
   byId("activeGroupLabel").textContent = ui.audioStatus === "review" ? "DO ODSŁUCHU" : ui.audioStatus === "approved" ? "ZATWIERDZONE" : groupLabel(ui.groupId);
@@ -1217,8 +1227,8 @@ function renderBulkReviewControls() {
   scopeButton.title = "Zatwierdza tylko aktualne nagrania oczekujące na odsłuch; pozostałe kwestie zostaną pominięte.";
 }
 
-async function updateSelection(ids, selected, speakerId) {
-  return runWithProgress(selected ? "Zaznaczam dialogi…" : "Aktualizuję zaznaczenie…", async () => {
+async function updateSelection(ids, selected, speakerId, progressMessage, refreshRoster = false) {
+  return runWithProgress(progressMessage || (selected ? "Zaznaczam dialogi…" : "Aktualizuję zaznaczenie…"), async () => {
     const payload = speakerId ? { speaker_id: speakerId, selected } : { ids, selected };
     const result = await api("/api/selection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     ui.selected = result.selected;
@@ -1229,6 +1239,7 @@ async function updateSelection(ids, selected, speakerId) {
     renderCharacters();
     renderCharacterSelectionButton();
     await refreshDialogues();
+    if (refreshRoster) await refreshCharacters();
   });
 }
 
@@ -1409,7 +1420,7 @@ async function pollJob() {
     byId("jobElapsedMetric").textContent = formatDuration(job.elapsed_seconds);
     byId("jobEtaMetric").textContent = job.eta_seconds === null ? "Obliczam…" : formatDuration(job.eta_seconds);
     byId("jobItemsRateMetric").textContent = Number.isFinite(job.average_items_per_second)
-      ? new Intl.NumberFormat("pl-PL", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(job.average_items_per_second) + " it/s"
+      ? new Intl.NumberFormat("pl-PL", { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(job.average_items_per_second) + " it/s"
       : "—";
     byId("jobFoot").textContent = "Błędy: " + formatNumber(job.failed) + (job.current ? " · aktualna kwestia „" + (ui.items.find((line) => line.id === job.current)?.speaker_name || "") + "”" : "") + " · Licznik dotyczy tokenów tekstu wejściowego wybranego silnika.";
     if (["completed", "completed_with_errors", "failed"].includes(job.state)) {
@@ -1424,7 +1435,7 @@ async function pollJob() {
       return;
     }
     await refreshSummary();
-    ui.jobTimer = window.setTimeout(pollJob, 1600);
+    ui.jobTimer = window.setTimeout(pollJob, 1000);
   } catch (error) {
     if (error.status === 404) {
       window.clearTimeout(ui.jobTimer);
@@ -1457,7 +1468,7 @@ async function refreshServerLogs() {
   } catch (error) {
     if (panel.open) output.textContent = "Nie udało się pobrać logów: " + error.message;
   }
-  if (panel.open) ui.serverLogTimer = window.setTimeout(refreshServerLogs, 3000);
+  if (panel.open) ui.serverLogTimer = window.setTimeout(refreshServerLogs, 1000);
 }
 
 async function buildPackage() {

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=15">
+  <link rel="stylesheet" href="/static/styles.css?v=16">
   <link rel="stylesheet" href="/static/voice-controls.css?v=13">
 </head>
 <body>
@@ -84,7 +84,7 @@
         <div class="job-foot" id="jobFoot"></div>
         <details class="server-log-preview" id="serverLogPreview">
           <summary>Logi serwera <span id="serverLogCount">ostatnie wpisy</span></summary>
-          <div class="server-log-toolbar"><small>Bufor lokalny · starsze wpisy są zastępowane nowymi</small><button type="button" class="button button-quiet" id="refreshServerLogs">Odśwież</button></div>
+          <div class="server-log-toolbar"><small>Na żywo · odświeżanie co sekundę · bufor lokalny</small><button type="button" class="button button-quiet" id="refreshServerLogs">Odśwież</button></div>
           <pre id="serverLogOutput" role="log" aria-live="off">Otwórz, aby pobrać logi.</pre>
         </details>
       </div>
@@ -239,6 +239,6 @@
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/app.js?v=23" defer></script>
+  <script src="/static/app.js?v=26" defer></script>
 </body>
 </html>

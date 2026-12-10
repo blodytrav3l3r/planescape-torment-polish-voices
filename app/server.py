@@ -13,6 +13,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import threading
 import unicodedata
 import uuid
@@ -65,6 +66,7 @@ PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
 VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v3-chunked"
 LOGGER = logging.getLogger(__name__)
+LOGGER.setLevel(logging.INFO)
 
 
 class ServerLogBuffer(logging.Handler):
@@ -74,7 +76,15 @@ class ServerLogBuffer(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            message = record.getMessage().replace("\r", "").strip()
+            message = record.getMessage()
+            if record.name == "uvicorn.access" and (
+                any(path in message for path in ("/api/server/logs", "/api/generation/active", "/api/summary"))
+                or re.search(r"/api/generation/[a-f0-9]{32}(?:\?| )", message)
+            ):
+                return
+            message = message.replace("\r", "").strip()
+            if record.exc_info:
+                message = f"{message}\n{logging.Formatter().formatException(record.exc_info)}"
             if len(message) > 1200:
                 message = message[:1197] + "…"
             self.entries.append({
@@ -97,6 +107,22 @@ class ServerLogBuffer(logging.Handler):
 SERVER_LOG_BUFFER = ServerLogBuffer()
 SERVER_LOG_BUFFER.setLevel(logging.INFO)
 logging.getLogger().addHandler(SERVER_LOG_BUFFER)
+
+
+def configure_server_logging() -> None:
+    for logger_name in ("uvicorn", "uvicorn.access"):
+        target_logger = logging.getLogger(logger_name)
+        if SERVER_LOG_BUFFER not in target_logger.handlers:
+            target_logger.addHandler(SERVER_LOG_BUFFER)
+
+    if not any(getattr(handler, "_voice_studio_console", False) for handler in LOGGER.handlers):
+        console_handler = logging.StreamHandler(sys.stderr)
+        console_handler.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+        console_handler._voice_studio_console = True
+        LOGGER.addHandler(console_handler)
+
+
+configure_server_logging()
 
 GAME_NOTE_PATTERN = re.compile(r"\s*\^NNOTE:.*?(?:\^-|$)", re.IGNORECASE | re.DOTALL)
 ENGINE_TAG_PATTERN = re.compile(r"<[^>]*>")
@@ -917,8 +943,18 @@ def generation_progress(job: dict[str, Any], now: float | None = None) -> dict[s
         "eta_seconds": round(eta, 1) if eta is not None else None,
         "total_text_tokens": job.get("total_tokens"),
         "completed_text_tokens": job.get("completed_tokens", 0),
-        "average_items_per_second": round(completed / rate_elapsed, 2) if rate_elapsed > 0 else None,
+        "average_items_per_second": round(completed / rate_elapsed, 4) if rate_elapsed > 0 else None,
     }
+
+
+def log_live_generation_rate(progress: dict[str, Any]) -> None:
+    average_rate = progress.get("average_items_per_second")
+    if progress.get("state") not in {"queued", "running"} or average_rate is None:
+        return
+    LOGGER.info(
+        "Zadanie %s: tempo średnie %.3f it/s (%s/%s kwestii).",
+        progress["id"], average_rate, progress["completed"], progress["total"],
+    )
 
 
 def suggested_voice_sample_text(speaker_id: str, lines: list[dict[str, Any]]) -> str:
@@ -2318,7 +2354,12 @@ def active_generation_status() -> dict[str, Any]:
             (job for job in JOBS.values() if job["state"] in {"queued", "running"}),
             None,
         )
-        return {"job": generation_progress(copy.deepcopy(active_job)) if active_job else None}
+        job_snapshot = copy.deepcopy(active_job) if active_job else None
+    if not job_snapshot:
+        return {"job": None}
+    progress = generation_progress(job_snapshot)
+    log_live_generation_rate(progress)
+    return {"job": progress}
 
 
 @app.get("/api/generation/{job_id}")
@@ -2327,7 +2368,9 @@ def generation_status(job_id: str) -> dict[str, Any]:
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Nie znaleziono zadania.")
-        return generation_progress(copy.deepcopy(job))
+        progress = generation_progress(copy.deepcopy(job))
+    log_live_generation_rate(progress)
+    return progress
 
 
 @app.get("/api/server/logs")
@@ -2655,14 +2698,18 @@ def load_selected_engine():
 
 
 def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: dict[str, Any]) -> None:
+    job_started_at = perf_counter()
+    engine_id = generation_state.get("tts_engine", "voxcpm2")
+    LOGGER.info("Generowanie %s: rozpoczęto, silnik %s, kwestii %s.", job_id, engine_id, len(lines))
     with JOB_LOCK:
         JOBS[job_id] = {**JOBS[job_id], "state": "running"}
     try:
         with GENERATION_LOCK:
-            engine_id = generation_state.get("tts_engine", "voxcpm2")
+            LOGGER.info("Generowanie %s: ładowanie silnika %s.", job_id, engine_id)
             model = load_selected_engine()
             if model.engine_id != engine_id:
                 raise RuntimeError("Silnik został zmieniony po dodaniu zadania do kolejki.")
+            LOGGER.info("Generowanie %s: silnik %s jest gotowy.", job_id, engine_id)
             import soundfile as soundfile
 
             tokens_by_line = {
@@ -2682,9 +2729,13 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                 JOBS[job_id] = {**JOBS[job_id], "total_tokens": sum(tokens_by_line.values())}
 
             for index, line in enumerate(lines, start=1):
+                line_started_at = perf_counter()
+                strref = line.get("strref", line.get("id", "?"))
+                speaker_name = line.get("speaker_name", "Nieznana postać")
                 with JOB_LOCK:
                     JOBS[job_id] = {**JOBS[job_id], "current": line["id"]}
                     LINE_JOB_STATUS[line["id"]] = "generating"
+                LOGGER.info("Generowanie %s: [%s/%s] STRREF %s · %s — rozpoczęto.", job_id, index, len(lines), strref, speaker_name)
                 try:
                     import numpy
 
@@ -2723,16 +2774,32 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
                     LINE_JOB_STATUS[line["id"]] = "generated"
                     with JOB_LOCK:
                         JOBS[job_id] = {**JOBS[job_id], "completed": index, "completed_tokens": JOBS[job_id]["completed_tokens"] + tokens_by_line[line["id"]]}
+                    job_elapsed = max(perf_counter() - job_started_at, 0.001)
+                    average_items_per_second = index / job_elapsed
+                    LOGGER.info(
+                        "Generowanie %s: [%s/%s] STRREF %s · %s — gotowe, audio %.1f s, czas %.1f s, średnio %.3f kwestii/s.",
+                        job_id, index, len(lines), strref, speaker_name, len(combined) / sample_rate,
+                        perf_counter() - line_started_at, average_items_per_second,
+                    )
                 except Exception as error:
                     LINE_JOB_STATUS[line["id"]] = "error"
                     with JOB_LOCK:
                         errors = [*JOBS[job_id]["errors"], {"line_id": line["id"], "message": str(error)}]
                         JOBS[job_id] = {**JOBS[job_id], "failed": JOBS[job_id]["failed"] + 1, "completed": index, "errors": errors[-50:]}
+                    job_elapsed = max(perf_counter() - job_started_at, 0.001)
+                    average_items_per_second = index / job_elapsed
+                    LOGGER.exception(
+                        "Generowanie %s: [%s/%s] STRREF %s · %s — błąd: %s; średnio %.3f kwestii/s.",
+                        job_id, index, len(lines), strref, speaker_name, error, average_items_per_second,
+                    )
         with JOB_LOCK:
             state = "completed_with_errors" if JOBS[job_id]["failed"] else "completed"
             finished_at = time()
             JOBS[job_id] = {**JOBS[job_id], "state": state, "current": None, "finished_at": finished_at}
             task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
+            completed = JOBS[job_id]["completed"]
+            failed = JOBS[job_id]["failed"]
+        LOGGER.info("Generowanie %s: %s, zakończono %s/%s kwestii, błędy %s, czas %.1f s.", job_id, state, completed, len(lines), failed, perf_counter() - job_started_at)
         record_runtime_stats("dialogue", {"task_seconds": task_seconds})
     except Exception as error:
         with JOB_LOCK:
@@ -2741,6 +2808,7 @@ def run_generation(job_id: str, lines: list[dict[str, Any]], generation_state: d
             finished_at = time()
             JOBS[job_id] = {**JOBS[job_id], "state": "failed", "current": None, "finished_at": finished_at, "errors": [{"message": str(error)}]}
             task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
+        LOGGER.exception("Generowanie %s: zadanie zakończyło się błędem: %s", job_id, error)
         record_runtime_stats("dialogue", {"task_seconds": task_seconds})
 
 
