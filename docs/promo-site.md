@@ -28,7 +28,7 @@ GitHub Pages udostępnia publicznie opublikowaną stronę. Workflow wysyła tylk
 
 ## Grafika
 
-Nagłówek i stopka używają typograficznego znaku projektu „Sigil Voices”. Oryginalne logo gry zostało usunięte z witryny i repozytorium. Favicon `promo-site/assets/sigil-voices-mark.svg` jest odrębną ikoną projektu. `promo-site/assets/sigil-at-dusk.png` to ilustracja koncepcyjna strony, a nie zrzut ekranu z gry. Galeria, film i odtwarzacze audio pokazują ozdobne miejsca do czasu dodania materiałów.
+Nagłówek i stopka pokazują tytuł gry jako tekst, obok własnej ikony projektu `promo-site/assets/sigil-voices-mark.svg`. Oryginalne logo gry zostało usunięte z witryny, repozytorium i lokalnej historii commitów. `promo-site/assets/sigil-at-dusk.png` to ilustracja koncepcyjna strony, a nie zrzut ekranu z gry. Galeria, film i odtwarzacze audio pokazują ozdobne miejsca do czasu dodania materiałów.
 
 ## Fonty
 
