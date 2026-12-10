@@ -176,6 +176,9 @@ function renderRuntime(data) {
   byId("runtimeRtf").textContent = Number.isFinite(stats.real_time_factor) ? stats.real_time_factor.toLocaleString("pl-PL", { maximumFractionDigits: 2 }) + "×" : "—";
   byId("runtimeRtf").title = "Niższy RTF oznacza szybsze obliczenia względem długości wygenerowanego audio.";
   byId("runtimeFailures").textContent = formatNumber(stats.failures || 0);
+  byId("runtimeSummaryFiles").textContent = formatNumber(stats.dialogue_files || 0) + " / " + formatNumber(stats.sample_files || 0);
+  byId("runtimeSummaryRtf").textContent = Number.isFinite(stats.real_time_factor) ? stats.real_time_factor.toLocaleString("pl-PL", { maximumFractionDigits: 2 }) + "×" : "—";
+  byId("runtimeSummaryFailures").textContent = formatNumber(stats.failures || 0);
   byId("runtimeNote").textContent = "Czas obliczeń obejmuje wywołania syntezy wybranego silnika." + (engineId === "reverb" ? " Wagi Reverb FP16 są objęte licencją CC BY-NC 4.0." : "") + " Suma trwała jest liczona " + (stats.scope || "od uruchomienia statystyk") + "; wartości w tej sesji liczą się od startu serwera.";
   document.querySelector(".runtime-panel").dataset.status = status;
 }
@@ -1415,10 +1418,12 @@ byId("runtimeCollapseButton").addEventListener("click", (event) => {
   const button = event.currentTarget;
   const collapsed = button.getAttribute("aria-expanded") === "true";
   button.setAttribute("aria-expanded", String(!collapsed));
-  button.textContent = collapsed ? "Rozwiń panel" : "Zwiń do paska";
-  button.title = collapsed ? "Pokaż statystyki i ustawienia silnika" : "Zwiń statystyki do paska stanu modelu";
+  button.querySelector("span").textContent = collapsed ? "⌄" : "⌃";
+  button.setAttribute("aria-label", collapsed ? "Rozwiń statystyki" : "Zwiń statystyki");
+  button.title = collapsed ? "Rozwiń statystyki i ustawienia silnika" : "Zwiń statystyki do paska";
   byId("runtimeDetails").hidden = collapsed;
   byId("runtimeControls").hidden = collapsed;
+  byId("runtimeSummary").hidden = !collapsed;
   document.querySelector(".runtime-panel").classList.toggle("is-collapsed", collapsed);
 });
 byId("loadModelButton").addEventListener("click", () => changeModelState(true));
