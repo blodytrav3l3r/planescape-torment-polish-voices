@@ -266,6 +266,11 @@ function updateAudioFilterCards() {
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
+  const selectWithoutAudio = byId("selectWithoutAudioButton");
+  selectWithoutAudio.disabled = Boolean(ui.audioStatus);
+  selectWithoutAudio.title = ui.audioStatus
+    ? "Wyłącz filtr nagrań do odsłuchu lub zatwierdzonych, aby zaznaczyć kwestie bez audio."
+    : "Zastąp zaznaczenie w bieżącym zakresie kwestiami gotowymi do paczki, które nie mają zapisanego polskiego audio.";
 }
 
 function updateMissingFilterButton() {
@@ -336,6 +341,13 @@ function renderCharacters() {
     const active = character.speaker_id === (ui.activeTab === "voices" ? ui.profileSpeakerId : ui.speakerId) ? " active" : "";
     const generatedCount = formatNumber(character.generated || 0);
     const approvedCount = formatNumber(character.approved || 0);
+    const savedAudioCount = (character.to_review || 0) + (character.approved || 0);
+    const audioStateClass = savedAudioCount > 0
+      ? character.to_review === 0 ? " all-audio-approved" : " has-generated-audio"
+      : "";
+    const audioStateTitle = savedAudioCount > 0
+      ? character.to_review === 0 ? "Wszystkie zapisane nagrania tej postaci są zaakceptowane." : "Postać ma zapisane polskie audio do odsłuchu lub akceptacji."
+      : "";
     const audioCounts = '<small class="character-audio-counts" aria-label="Wygenerowane kwestie: ' + generatedCount + '. Zaakceptowane kwestie: ' + approvedCount + '"><span>Wygenerowane <b>' + generatedCount + '</b></span><span>Zaakceptowane <b>' + approvedCount + '</b></span></small>';
     const selectable = character.package_selectable || 0;
     const selected = character.package_selected || 0;
@@ -354,7 +366,7 @@ function renderCharacters() {
     const indicatorClass = missing ? "missing" : trimmed ? "accepted" : clean ? "" : "needs-review";
     const indicatorText = clean ? "czysty dialog" : trimmed ? "zaakceptowany wycinek głosu" : missing ? "brak audio" : "sprawdź próbkę";
     const indicator = '<small class="reference-indicator ' + indicatorClass + '" title="' + escapeHtml(audit.message || "Brak oceny referencji") + '">' + indicatorText + '</small>';
-    return '<div class="character-row' + active + '"><button class="character-row-main" data-speaker="' + escapeHtml(character.speaker_id) + '"><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + '</small>' + audioCounts + indicator + '</span><span class="character-count">' + formatNumber(character.total) + '</span></button><button class="character-select-toggle' + (selectedAll || deselectOnly ? " selected" : "") + '" data-select-speaker="' + escapeHtml(character.speaker_id) + '" aria-label="' + escapeHtml(selectionLabel) + '" title="' + escapeHtml(selectionLabel) + '" aria-pressed="' + String(selectedAll || deselectOnly) + '"' + (selectionDisabled ? " disabled" : "") + '>' + selectionIcon + '</button></div>';
+    return '<div class="character-row' + active + audioStateClass + '"><button class="character-row-main" data-speaker="' + escapeHtml(character.speaker_id) + '"' + (audioStateTitle ? ' title="' + escapeHtml(audioStateTitle) + '"' : "") + '><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + '</small>' + audioCounts + indicator + '</span><span class="character-count">' + formatNumber(character.total) + '</span></button><button class="character-select-toggle' + (selectedAll || deselectOnly ? " selected" : "") + '" data-select-speaker="' + escapeHtml(character.speaker_id) + '" aria-label="' + escapeHtml(selectionLabel) + '" title="' + escapeHtml(selectionLabel) + '" aria-pressed="' + String(selectedAll || deselectOnly) + '"' + (selectionDisabled ? " disabled" : "") + '>' + selectionIcon + '</button></div>';
   }).join("") : '<div class="loading-state">Nie znaleziono postaci.</div>';
   byId("characterList").innerHTML = narratorEntry + characterEntries;
   updateClearFiltersButton();
@@ -1068,6 +1080,27 @@ async function updateSelection(ids, selected, speakerId) {
   refreshDialogues().catch((error) => showToast(error.message, true));
 }
 
+async function selectWithoutPolishAudio() {
+  ui.search = byId("dialogueSearch").value.trim();
+  const filters = {
+    speaker_id: ui.speakerId,
+    group_id: ui.groupId,
+    q: ui.search.trim(),
+    missing_only: ui.missingOnly,
+    long_resref_only: ui.longResrefOnly,
+    audio_status: ui.audioStatus,
+  };
+  const result = await api("/api/selection/without-audio", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(filters),
+  });
+  ui.selected = result.selected;
+  renderSelectionCount();
+  await Promise.all([refreshDialogues(), refreshCharacters()]);
+  showToast("Zaznaczono " + formatNumber(result.matched) + " kwestii bez polskiego audio w bieżącym zakresie.");
+}
+
 async function updateCharacterSelection(selected) {
   const character = activeCharacter();
   if (!character) return;
@@ -1337,6 +1370,7 @@ byId("selectPageButton").addEventListener("click", () => {
   const selected = !(ui.items.length && ui.items.every((item) => item.selected));
   updateSelection(ui.items.map((item) => item.id), selected).catch((error) => showToast(error.message, true));
 });
+byId("selectWithoutAudioButton").addEventListener("click", () => selectWithoutPolishAudio().catch((error) => showToast(error.message, true)));
 byId("selectCharacterButton").addEventListener("click", () => {
   updateCharacterSelection(byId("selectCharacterButton").dataset.selected === "true").catch((error) => showToast(error.message, true));
 });

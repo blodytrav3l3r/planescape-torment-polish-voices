@@ -1532,6 +1532,61 @@ def update_selection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return {"selected": len(updated["selected_ids"]), "skipped": len(candidate_ids) - len(selectable_ids) if selected else 0, "character_selection": selection_summary}
 
 
+@app.put("/api/selection/without-audio")
+def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[str, int]:
+    speaker_id = payload.get("speaker_id", "")
+    group_id = payload.get("group_id", "")
+    query = payload.get("q", "")
+    missing_only = payload.get("missing_only", False)
+    long_resref_only = payload.get("long_resref_only", False)
+    audio_status = payload.get("audio_status", "")
+    if not isinstance(speaker_id, str) or not isinstance(group_id, str):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy zakres zaznaczania.")
+    speaker_id = speaker_id or None
+    group_id = group_id or None
+    if speaker_id and speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    valid_groups = {"companions", "key_npcs", "side_npcs", "minor_npcs"}
+    if group_id and group_id not in valid_groups:
+        raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
+    if not isinstance(query, str) or len(query) > 500 or not isinstance(missing_only, bool) or not isinstance(long_resref_only, bool):
+        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry zaznaczania.")
+    if not isinstance(audio_status, str):
+        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
+    if audio_status == "":
+        audio_status = None
+    if audio_status not in {None, "review", "approved"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
+    if audio_status is not None:
+        return {"selected": len(state_snapshot()["selected_ids"]), "matched": 0}
+
+    normalized_query = query.strip().casefold()
+    def candidates(current: dict[str, Any]) -> list[dict[str, Any]]:
+        excluded = excluded_strrefs(current)
+        return [
+            line for line in LINES
+            if (not speaker_id or line["speaker_id"] == speaker_id)
+            and (not group_id or line["group_id"] == group_id)
+            and (not long_resref_only or len(str(line.get("resref") or "")) > 8)
+            and (not missing_only or (not has_polish_text(effective_polish_text(line, current)) and not is_silent_strref(line, current) and line["strref"] not in excluded))
+            and (not normalized_query or normalized_query in line["english_text"].casefold() or normalized_query in effective_polish_text(line, current).casefold() or normalized_query in str(line["strref"]) or normalized_query in line["speaker_name"].casefold())
+            and (audio_status is None or (audio_status == "review" and line["id"] not in current["approved_ids"] and has_saved_generated_audio(line, current)) or (audio_status == "approved" and line["id"] in current["approved_ids"] and has_saved_generated_audio(line, current)))
+        ]
+
+    def selectable_candidates(current: dict[str, Any]) -> list[dict[str, Any]]:
+        return [line for line in candidates(current) if not has_saved_generated_audio(line, current) and line_is_selectable_for_package(line, current)]
+
+    def transform(current: dict[str, Any]) -> dict[str, Any]:
+        target_ids = {line["id"] for line in candidates(current)}
+        selectable_ids = {line["id"] for line in selectable_candidates(current)}
+        selected_ids = set(current["selected_ids"]) - target_ids
+        selected_ids.update(selectable_ids)
+        return {**current, "selected_ids": sorted(selected_ids)}
+
+    updated = update_state(transform)
+    return {"selected": len(updated["selected_ids"]), "matched": len(selectable_candidates(updated))}
+
+
 @app.delete("/api/selection")
 def clear_selection() -> dict[str, int]:
     updated = update_state(lambda state: {**state, "selected_ids": []})
