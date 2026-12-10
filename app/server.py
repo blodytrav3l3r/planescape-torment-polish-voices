@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import redirect_stderr
 import gc
 import hashlib
 import ipaddress
@@ -83,10 +84,7 @@ class ServerLogBuffer(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             message = record.getMessage()
-            if record.name == "uvicorn.access" and (
-                any(path in message for path in ("/api/server/logs", "/api/generation/active", "/api/summary"))
-                or re.search(r"/api/generation/[a-f0-9]{32}(?:\?| )", message)
-            ):
+            if not message.startswith(("Generowanie ", "Zadanie ")):
                 return
             message = message.replace("\r", "").strip()
             if record.exc_info:
@@ -106,6 +104,18 @@ class ServerLogBuffer(logging.Handler):
         self.acquire()
         try:
             return [dict(entry) for entry in list(self.entries)[-limit:]]
+        finally:
+            self.release()
+
+    def append_tqdm_progress(self, job_id: str, message: str) -> None:
+        self.acquire()
+        try:
+            self.entries.append({
+                "time": datetime.now().strftime("%H:%M:%S"),
+                "level": "INFO",
+                "logger": __name__,
+                "message": f"Generowanie {job_id}: [tqdm] {message}",
+            })
         finally:
             self.release()
 
@@ -129,6 +139,38 @@ def configure_server_logging() -> None:
 
 
 configure_server_logging()
+
+ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+TQDM_PROGRESS_PATTERN = re.compile(
+    r"(?P<percent>\d+(?:\.\d+)?)%\|.*?\|\s*\d+/\d+\s+\[[^\]]*,\s*(?P<rate>\d+(?:\.\d+)?)\s*(?P<unit>it/s|s/it)\]"
+)
+
+
+class GenerationProgressCapture:
+    def __init__(self, job_id: str, stream: Any) -> None:
+        self.job_id = job_id
+        self.stream = stream
+        self.pending = ""
+
+    def write(self, value: str) -> int:
+        written = self.stream.write(value)
+        parts = re.split(r"[\r\n]+", self.pending + value)
+        self.pending = parts.pop()
+        for part in parts:
+            self._record_progress(part)
+        return written
+
+    def flush(self) -> None:
+        self.stream.flush()
+
+    def _record_progress(self, line: str) -> None:
+        clean_line = ANSI_ESCAPE_PATTERN.sub("", line).strip()
+        if TQDM_PROGRESS_PATTERN.search(clean_line):
+            SERVER_LOG_BUFFER.append_tqdm_progress(self.job_id, clean_line)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
 
 GAME_NOTE_PATTERN = re.compile(r"\s*\^NNOTE:.*?(?:\^-|$)", re.IGNORECASE | re.DOTALL)
 ENGINE_TAG_PATTERN = re.compile(r"<[^>]*>")
@@ -232,7 +274,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         and profile.get("kind") in ("mod", "upload", "missing")
         and ("trim_accepted_by_user" not in profile or isinstance(profile["trim_accepted_by_user"], bool))
         and ("reference_language" not in profile or (isinstance(profile["reference_language"], str) and profile["reference_language"] in {"en", "pl", "de", "fr", "es", "it", "pt"}))
-        and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id", "source_sample_id") if key in profile)
+        and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id", "source_sample_id", "source_sample_speaker_id") if key in profile)
         and ("controls" not in profile or valid_voice_controls_shape(profile["controls"]))
         for speaker_id, profile in state.get("voice_profiles", {}).items()
     ):
@@ -244,7 +286,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
             isinstance(sample, dict)
             and isinstance(sample.get("id"), str)
             and isinstance(sample.get("text"), str)
-            and ("origin" not in sample or sample["origin"] == "external")
+            and ("origin" not in sample or sample["origin"] in {"external", "active-reference"})
             and ("filename" not in sample or isinstance(sample["filename"], str))
             and ("created_at" not in sample or isinstance(sample["created_at"], str))
             and ("preview" not in sample or isinstance(sample["preview"], bool))
@@ -658,6 +700,17 @@ def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> t
         "controls": voice_controls_for_speaker(speaker_id, profile.get("controls")),
     }
     if profile.get("kind") == "upload":
+        source_sample_speaker_id = profile.get("source_sample_speaker_id")
+        if source_sample_speaker_id:
+            if not valid_voice_profile_id(source_sample_speaker_id):
+                return profile, None, profile.get("transcript", "")
+            sample_id = profile.get("source_sample_id", "")
+            sample = next((item for item in (state or state_snapshot())["voice_samples"].get(source_sample_speaker_id, []) if item["id"] == sample_id), None)
+            sample_directory = (VOICE_SAMPLE_DIR / source_sample_speaker_id).resolve()
+            path = (sample_directory / f"{sample_id}.wav").resolve()
+            if not sample or path.parent != sample_directory or not path.is_file():
+                return profile, None, profile.get("transcript", "")
+            return profile, path, profile.get("transcript", sample["text"])
         filename = Path(profile.get("filename", "")).name
         path = (VOICE_DIR / filename).resolve()
         if path.parent != VOICE_DIR.resolve() or not path.is_file():
@@ -988,6 +1041,8 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
         "kind": profile.get("kind"),
         "line_id": profile.get("line_id"),
         "filename": profile.get("filename"),
+        "source_sample_speaker_id": profile.get("source_sample_speaker_id"),
+        "source_sample_id": profile.get("source_sample_id"),
         "transcript": profile.get("transcript", ""),
         "controls": normalized_voice_controls({}, profile.get("controls")),
     }
@@ -1129,15 +1184,34 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def counts_for_lines(lines: list[dict[str, Any]], state: dict[str, Any] | None = None) -> dict[str, int]:
+def counts_for_lines(
+    lines: list[dict[str, Any]],
+    state: dict[str, Any] | None = None,
+    excluded: set[int] | None = None,
+) -> dict[str, int]:
     current_state = state if state is not None else state_snapshot()
+    excluded_strref_set = excluded if excluded is not None else excluded_strrefs(current_state)
     approved_ids = set(current_state["approved_ids"])
-    saved_audio = [has_saved_generated_audio(line, current_state) for line in lines]
-    ready_audio = [audio_ready_for_package(line, current_state) for line in lines]
+    generation_lines = [
+        line for line in lines
+        if line_is_selectable_for_package(line, current_state, excluded_strref_set)
+    ]
+    saved_audio = [has_saved_generated_audio(line, current_state) for line in generation_lines]
+    current_audio = [current_generated_audio(line, current_state) for line in generation_lines]
+    ready_audio = [audio_ready_for_package(line, current_state) for line in generation_lines]
     generated = sum(ready_audio)
-    approved = sum(has_audio and line["id"] in approved_ids for line, has_audio in zip(lines, saved_audio))
-    to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(lines, saved_audio))
-    return {"total": len(lines), "generated": generated, "approved": approved, "to_review": to_review}
+    current_generated = sum(current_audio)
+    approved = sum(has_audio and line["id"] in approved_ids for line, has_audio in zip(generation_lines, saved_audio))
+    to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(generation_lines, saved_audio))
+    generation_target = len(generation_lines)
+    return {
+        "total": len(lines),
+        "generated": generated,
+        "current_generated": current_generated,
+        "generation_target": generation_target,
+        "approved": approved,
+        "to_review": to_review,
+    }
 
 
 def canonical_package_lines() -> list[dict[str, Any]]:
@@ -1487,7 +1561,7 @@ def characters() -> list[dict[str, Any]]:
         result.append(
             {
                 **character,
-                **counts_for_lines(lines, state),
+                **counts_for_lines(lines, state, excluded),
                 "package_total": len(package_lines),
                 "package_selectable": sum(line_is_selectable_for_package(line, state, excluded) for line in package_lines),
                 "package_selected": sum(line["id"] in selected_ids for line in package_lines),
@@ -1902,6 +1976,72 @@ async def import_voice_sample(
     }
 
 
+@app.post("/api/voices/{speaker_id}/samples/current")
+def save_active_voice_sample(speaker_id: str) -> dict[str, Any]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    state = state_snapshot()
+    profile, source_path, transcript = profile_reference(speaker_id, state)
+    if not profile or not source_path or not source_path.is_file():
+        raise HTTPException(status_code=400, detail="Ta postać nie ma aktywnego nagrania, które można dodać do biblioteki.")
+    active_sample_id = profile.get("source_sample_id")
+    active_sample = next((sample for sample in state["voice_samples"].get(speaker_id, []) if sample["id"] == active_sample_id), None) if profile.get("source_sample_speaker_id") in (None, speaker_id) else None
+    if active_sample:
+        return {**active_sample, "audio_url": f"/api/voices/{speaker_id}/samples/{active_sample_id}/audio"}
+
+    sample_id = uuid.uuid4().hex
+    sample_directory = VOICE_SAMPLE_DIR / speaker_id
+    sample_directory.mkdir(parents=True, exist_ok=True)
+    destination = sample_directory / f"{sample_id}.wav"
+    temporary = destination.with_name(destination.stem + ".tmp.wav")
+    try:
+        with sf.SoundFile(source_path) as source:
+            duration = source.frames / source.samplerate
+            if source.frames <= 0 or not 8000 <= source.samplerate <= 96000 or not 1 <= source.channels <= 2 or duration > 600:
+                raise ValueError("Nieprawidłowa długość albo parametry nagrania.")
+            with sf.SoundFile(temporary, mode="w", samplerate=source.samplerate, channels=source.channels, format="WAV", subtype="PCM_16") as normalized:
+                while True:
+                    chunk = source.read(65536, dtype="float32", always_2d=True)
+                    if not len(chunk):
+                        break
+                    normalized.write(chunk)
+        temporary.replace(destination)
+    except Exception as error:
+        temporary.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Nie udało się dodać aktywnego nagrania do biblioteki audio.") from error
+
+    sample = {
+        "id": sample_id,
+        "text": transcript or "",
+        "language": profile.get("reference_language", "en"),
+        "origin": "active-reference",
+        "filename": Path(profile.get("filename") or "aktywna-próbka").name[:160],
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "controls": voice_controls_for_speaker(speaker_id, profile.get("controls", project_default_voice_controls(speaker_id, state))),
+    }
+    source_identity = (profile.get("kind"), profile.get("line_id"), profile.get("filename"), profile.get("transcript", ""), profile.get("reference_language", "en"), profile.get("controls"), profile.get("source_sample_speaker_id"), profile.get("source_sample_id"))
+
+    def append_active_sample(current: dict[str, Any]) -> dict[str, Any]:
+        latest_profile = current["voice_profiles"].get(speaker_id) or default_reference(speaker_id, current)
+        latest_identity = (latest_profile.get("kind"), latest_profile.get("line_id"), latest_profile.get("filename"), latest_profile.get("transcript", ""), latest_profile.get("reference_language", "en"), latest_profile.get("controls"), latest_profile.get("source_sample_speaker_id"), latest_profile.get("source_sample_id")) if latest_profile else None
+        if latest_identity != source_identity:
+            raise HTTPException(status_code=409, detail="Aktywny głos zmienił się podczas zapisywania do biblioteki. Spróbuj ponownie.")
+        current_profile = current["voice_profiles"].get(speaker_id) or profile
+        next_profile = {**{key: value for key, value in current_profile.items() if key != "source_sample_speaker_id"}, "source_sample_id": sample_id}
+        return {
+            **current,
+            "voice_profiles": {**current["voice_profiles"], speaker_id: next_profile},
+            "voice_samples": {**current["voice_samples"], speaker_id: [*current["voice_samples"].get(speaker_id, []), sample]},
+        }
+
+    try:
+        update_state(append_active_sample)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    return {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"}
+
+
 @app.post("/api/voices/{speaker_id}/trim")
 def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
@@ -2188,6 +2328,43 @@ def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     return voice_profile_view(speaker_id)
 
 
+@app.post("/api/voices/{speaker_id}/samples/assign")
+def assign_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    source_speaker_id = payload.get("source_speaker_id")
+    sample_id = payload.get("sample_id")
+    if not isinstance(source_speaker_id, str) or not valid_voice_profile_id(source_speaker_id) or not isinstance(sample_id, str):
+        raise HTTPException(status_code=400, detail="Wybierz próbkę z biblioteki głosów.")
+
+    state = state_snapshot()
+    sample = next((item for item in state["voice_samples"].get(source_speaker_id, []) if item["id"] == sample_id), None)
+    sample_directory = (VOICE_SAMPLE_DIR / source_speaker_id).resolve()
+    sample_path = (sample_directory / f"{sample_id}.wav").resolve()
+    if not sample or sample_path.parent != sample_directory or not sample_path.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio w bibliotece.")
+
+    current_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id, state) or {}
+    profile = {
+        "kind": "upload",
+        "filename": Path(sample.get("filename") or f"{sample_id}.wav").name,
+        "transcript": sample["text"],
+        "reference_language": sample.get("language", "pl"),
+        "controls": voice_controls_for_speaker(speaker_id, current_profile.get("controls", project_default_voice_controls(speaker_id, state))),
+        "source_sample_speaker_id": source_speaker_id,
+        "source_sample_id": sample_id,
+    }
+
+    def assign(current: dict[str, Any]) -> dict[str, Any]:
+        current_sample = next((item for item in current["voice_samples"].get(source_speaker_id, []) if item["id"] == sample_id), None)
+        if not current_sample or not sample_path.is_file():
+            raise HTTPException(status_code=409, detail="Próbka została usunięta podczas przypisywania.")
+        return {**current, "voice_profiles": {**current["voice_profiles"], speaker_id: profile}}
+
+    update_state(assign)
+    return voice_profile_view(speaker_id)
+
+
 @app.delete("/api/voices/{speaker_id}/samples/{sample_id}")
 def delete_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
@@ -2205,6 +2382,18 @@ def delete_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
         current_samples = current["voice_samples"].get(speaker_id, [])
         if not any(item["id"] == sample_id for item in current_samples):
             raise HTTPException(status_code=404, detail="Nie znaleziono próbki kandydackiej.")
+        using_speakers = [
+            profile_speaker_id
+            for profile_speaker_id, profile in current["voice_profiles"].items()
+            if profile.get("source_sample_id") == sample_id
+            and (
+                profile.get("source_sample_speaker_id") == speaker_id
+                or (profile.get("source_sample_speaker_id") is None and profile_speaker_id == speaker_id)
+            )
+        ]
+        if using_speakers:
+            names = ["Narrator" if profile_speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(profile_speaker_id, {}).get("speaker_name", profile_speaker_id) for profile_speaker_id in using_speakers]
+            raise HTTPException(status_code=409, detail="Próbka jest aktywnym głosem: " + ", ".join(names) + ". Najpierw zmień przypisanie.")
         remaining = [item for item in current_samples if item["id"] != sample_id]
         return {**current, "voice_samples": {**current["voice_samples"], speaker_id: remaining}}
 
@@ -2449,10 +2638,15 @@ def record_runtime_stats(category: str, updates: dict[str, int | float]) -> None
             set_model_status(MODEL_STATUS["status"], last_inference_seconds=round(float(updates["seconds"]), 2), last_inference_category=category)
 
 
-def tracked_generate(model: Any, category: str, options: dict[str, Any]) -> Any:
+def tracked_generate(model: Any, category: str, options: dict[str, Any], job_id: str | None = None) -> Any:
     started_at = perf_counter()
     try:
-        audio = model.generate(**options)
+        if category == "dialogue" and job_id:
+            capture = GenerationProgressCapture(job_id, sys.stderr)
+            with redirect_stderr(capture):
+                audio = model.generate(**options)
+        else:
+            audio = model.generate(**options)
     except Exception:
         record_runtime_stats(category, {"seconds": perf_counter() - started_at, "calls": 1, "failures": 1})
         raise
@@ -2796,7 +2990,7 @@ def run_generation(
                         if not reference_path:
                             raise RuntimeError("Brak próbki głosu dla " + ("narratora." if segment_speaker == NARRATOR_PROFILE_ID else "postaci."))
                         options = engine_generation_options(engine_id, model, segment["text"], profile or {}, reference_path)
-                        rendered = tracked_generate(model, "dialogue", options)
+                        rendered = tracked_generate(model, "dialogue", options, job_id)
                         rendered_audio = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)
                         if rendered_audio.size < round(sample_rate * 0.1):
                             raise RuntimeError("Silnik zwrócił pusty lub zbyt krótki segment audio (poniżej 0,1 s).")

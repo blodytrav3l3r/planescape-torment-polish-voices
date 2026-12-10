@@ -28,7 +28,7 @@ GitHub Pages udostępnia publicznie opublikowaną stronę. Workflow wysyła tylk
 
 ## Grafika
 
-Nagłówek i stopka pokazują tytuł gry jako tekst, obok własnej ikony projektu `promo-site/assets/sigil-voices-mark.svg`. Oryginalne logo gry zostało usunięte z witryny, repozytorium i lokalnej historii commitów. `promo-site/assets/sigil-at-dusk.png` to ilustracja koncepcyjna strony, a nie zrzut ekranu z gry. Galeria, film i odtwarzacze audio pokazują ozdobne miejsca do czasu dodania materiałów.
+Nagłówek i stopka pokazują tytuł gry jako tekst, obok własnej ikony projektu `promo-site/assets/sigil-voices-mark.svg`. Oryginalne logo gry zostało usunięte z witryny, repozytorium i lokalnej historii commitów. `promo-site/assets/torment-inspired-backdrop.png` to oryginalna ilustracja koncepcyjna inspirowana nastrojem Planescape: Torment, a nie zrzut ekranu ani grafika z gry. Strona używa jej zoptymalizowanej wersji WebP; `social-preview.jpg` jest lekką grafiką podglądu udostępniania. Sekcja Displate ma trzy statyczne karty startowe w HTML, więc miniatury są widoczne także przy otwieraniu pliku lokalnie; po uruchomieniu strony przez HTTP JavaScript uzupełnia galerię z listy `displateArtworks` w `promo-site/site-config.json`. Karty mają metaliczne ramki i linki z parametrem polecającym `art=5bfc245c989af`; przycisk losowania pokazuje inne prace z profilu, a CTA prowadzi do profilu artysty. Galeria gry, film i odtwarzacze audio pokazują pola zastępcze do czasu dodania materiałów.
 
 ## Fonty
 

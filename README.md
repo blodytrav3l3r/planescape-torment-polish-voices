@@ -6,7 +6,7 @@ Projekt przygotowuje polskie nagrania TTS dla polskiej wersji Planescape: Tormen
 
 - Wymagana jest lokalna instalacja gry Planescape: Torment Enhanced Edition.
 - Angielska paczka referencyjna jest lokalnie w `EN/` i celowo wykluczona z Gita. Nie publikujemy jej tekstów, instalatora ani nagrań.
-- Wymagane narzędzia to Python 3.11, Git, Git LFS i FFmpeg.
+- Wymagane narzędzia to Python 3.11 i Git. Git LFS jest opcjonalny; FFmpeg przydaje się do ręcznej kontroli lub konwersji audio.
 - VoxCPM2 2.0.3 oraz Reverb-TTS 1.0.1 są lokalnymi silnikami TTS do wyboru. Oba generują polski tekst z próbek referencyjnych postaci; Reverb obsługuje referencję angielską i polski tekst docelowy. WeiDU i Near Infinity służą do przygotowania oraz kontroli paczki.
 - W repozytorium śledzimy kod, konfigurację przykładową i dokumentację. Gry, modeli głosów, manifestów z dialogami ani wygenerowanych nagrań nie dodajemy do Git.
 
@@ -29,9 +29,25 @@ Wersja projektu znajduje się w `VERSION`; hook `pre-commit` automatycznie zwię
 
 Hook jest przechowywany w `.githooks/`; konfiguracja Git wskazuje na ten katalog lokalnie i nie jest częścią repozytorium. Aktualizację wykonuje hook `pre-commit`, zanim Git zapisze zawartość commita.
 
+## Testy i CI
+
+GitHub Actions uruchamia testy backendu/API oraz kontrolę składni JavaScriptu przy każdym pushu i pull requeście. Workflow publikacji strony promocyjnej pozostaje osobnym zadaniem.
+
+Testy można uruchomić lokalnie w środowisku Python 3.11:
+
+```powershell
+python -m pip install -r requirements-test.txt
+python -m pytest --quiet --tb=short
+node --check web/app.js
+```
+
+Zależności testowe są oddzielone od ciężkich zależności silników TTS i CUDA, więc testy nie wymagają pobierania modeli ani GPU.
+
 ## Pracownia tekstów i nagrań
 
 Lokalny panel przegląda wszystkie polskie kwestie sparowane z angielskim modem, pozwala filtrować je według postaci i grupy, odsłuchiwać źródłowe oraz polskie audio, zaznaczać linie do generowania, zmieniać próbkę głosu postaci i śledzić postęp/zatwierdzenia. Instrukcja: [docs/voice-studio.md](docs/voice-studio.md).
+
+Pełna dokumentacja instalacji, architektury, danych i obsługi API: [docs/application.md](docs/application.md). Referencja endpointów: [docs/api-reference.md](docs/api-reference.md).
 
 Uruchom w PowerShell:
 

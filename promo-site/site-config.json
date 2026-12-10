@@ -8,5 +8,20 @@
   },
   "youtubeId": "",
   "screenshots": [],
-  "audioSamples": []
+  "audioSamples": [],
+  "displateArtworks": [
+    { "id": "11554074", "title": "Cybernetic Oni Mask Warrior Portrait", "imageUrl": "https://cdn.displate.com/artwork/2026-12-04/a7cc9ab2-c739-4ff0-9bfd-d5a66f86dcb4.jpg", "featured": true },
+    { "id": "11554086", "title": "Dark Fallen Angel Warrior with Sword", "imageUrl": "https://cdn.displate.com/artwork/2026-12-04/4942eb13-7797-4116-8d9e-f8159548e8d1.jpg", "featured": true },
+    { "id": "11554080", "title": "Cybernetic Anime Warrior Portrait", "imageUrl": "https://cdn.displate.com/artwork/2026-12-04/ed6a9668-3f9f-4193-b26b-3bb7855bbf99.jpg", "featured": true },
+    { "id": "11463085", "title": "Dark Fantasy Knight with Red Cape", "imageUrl": "https://cdn.displate.com/artwork/2026-11-26/27e6f4e8-0810-4449-a2ad-56a8d2cd73d1.jpg?speedsize=w_681" },
+    { "id": "11451488", "title": "Fierce Lightning Dragon Fantasy Art", "imageUrl": "https://cdn.displate.com/artwork/2026-11-25/f216798e-8367-4ac2-ba98-824dcf1bbb6f.jpg?speedsize=w_681" },
+    { "id": "11439337", "title": "Kneeling Knight with Flaming Sword", "imageUrl": "https://cdn.displate.com/artwork/2026-11-24/89555357-efaa-44c1-8392-0e981d0c9644.jpg?speedsize=w_681" },
+    { "id": "11412843", "title": "Fierce Purple Void Dragon", "imageUrl": "https://cdn.displate.com/artwork/2026-11-22/0e5582c4-922f-4869-8a70-cd1b6e0022d7.jpg?speedsize=w_681" },
+    { "id": "11370189", "title": "Serpent's Wrath – The Crimson Blademaster", "imageUrl": "https://cdn.displate.com/artwork/2026-11-17/7c949175-2da2-4202-8994-3ba21d2cdb88.jpg?speedsize=w_681" },
+    { "id": "11336374", "title": "Fierce Bone Dragon Breathing Fire", "imageUrl": "https://cdn.displate.com/artwork/2026-11-13/03d04846-d116-4913-add9-0ca8e4797357.jpg?speedsize=w_681" },
+    { "id": "11328702", "title": "Dark Fantasy Armored Knight in Flames", "imageUrl": "https://cdn.displate.com/artwork/2026-11-12/e3340cd2-5837-46e0-8874-c118df46310d.jpg?speedsize=w_681" },
+    { "id": "11201785", "title": "Necromancer Lich King with Green Fire", "imageUrl": "https://cdn.displate.com/artwork/2026-10-27/556e7384-1a2a-4c75-99eb-ebdcdf956e91.jpg?speedsize=w_681" },
+    { "id": "11154280", "title": "Warrior Archer Before Dark Castle", "imageUrl": "https://cdn.displate.com/artwork/2026-10-21/515d8949-916d-45c8-8203-f7395d5df6d3.jpg?speedsize=w_681" },
+    { "id": "10965228", "title": "Undead King with Spectral Axe", "imageUrl": "https://cdn.displate.com/artwork/2026-09-24/aa907c50-9e7c-483d-9390-e58fb28012d9.jpg?speedsize=w_681" }
+  ]
 }

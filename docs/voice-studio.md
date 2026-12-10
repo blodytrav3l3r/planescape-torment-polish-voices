@@ -1,5 +1,7 @@
 # Lokalna pracownia polskich głosów
 
+Dokumentacja architektury aplikacji, instalacji, bezpieczeństwa i API znajduje się w [pełnej dokumentacji aplikacji](application.md); lista tras i formatów żądań jest w [referencji API](api-reference.md).
+
 Pracownia łączy 480 plików TRA angielskiego moda z tekstami o tych samych StrRefach w lokalnym `pl_PL/dialog.tlk`. Manifest dialogów i raport są generowane do ignorowanego przez Git `manifests/generated/`; nie zapisują się w repozytorium teksty gry ani ścieżki audio.
 
 ## Uruchomienie

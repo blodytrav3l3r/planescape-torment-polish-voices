@@ -1,0 +1,293 @@
+# Dokumentacja aplikacji Voice Studio
+
+Planescape: Torment Polish Voice Studio to lokalna aplikacja do przygotowywania polskich nagrań TTS dla gry Planescape: Torment Enhanced Edition. Łączy teksty z polskiego pliku TLK z kwestiami, postaciami i nagraniami źródłowymi moda WeiDU, pozwala generować i zatwierdzać polskie audio oraz buduje instalator moda.
+
+## Spis treści
+
+- [Zakres i architektura](#zakres-i-architektura)
+- [Wymagania](#wymagania)
+- [Konfiguracja](#konfiguracja)
+- [Instalacja i uruchomienie](#instalacja-i-uruchomienie)
+- [Dane i ich trwałość](#dane-i-ich-trwałość)
+- [Praca w interfejsie](#praca-w-interfejsie)
+- [Generowanie i kontrola audio](#generowanie-i-kontrola-audio)
+- [Kompilowanie paczki WeiDU](#kompilowanie-paczki-weidu)
+- [API](#api)
+- [Bezpieczeństwo i prywatność](#bezpieczeństwo-i-prywatność)
+- [Testy i CI](#testy-i-ci)
+- [Rozwiązywanie problemów](#rozwiązywanie-problemów)
+- [Dokumenty uzupełniające](#dokumenty-uzupełniające)
+
+## Zakres i architektura
+
+Aplikacja działa na jednym komputerze i nie wymaga zewnętrznej usługi webowej. Przeglądarka pobiera statyczne pliki z `web/`, a lokalny serwer FastAPI obsługuje dane projektu, pliki audio, modele TTS, kolejkę generowania i eksport WeiDU.
+
+```text
+Lokalne pliki gry i moda
+          │
+          ▼
+scripts/build_dialogue_manifest.py ──► manifest + raport
+                                          │
+                                          ▼
+PowerShell launcher ──► FastAPI / Uvicorn (127.0.0.1)
+                                          │
+                        ┌─────────────────┼─────────────────┐
+                        ▼                 ▼                 ▼
+                   web/ UI          modele TTS       audio / stan
+                        │                 │                 │
+                        └──── generowanie i przegląd ──────┘
+                                          │
+                                          ▼
+                                  ZIP instalatora WeiDU
+```
+
+Manifest jest indeksem, który łączy StrRefy z moda EN, tekst źródłowy `pl_PL/dialog.tlk`, postać, grupę, ResRef oraz ścieżkę audio. Builder analizuje pliki TRA/TP2 moda i indeksy KEY/BIFF/DLG gry. Pliki źródłowe pozostają lokalne; nie są częścią manifestu publikowanego w repozytorium.
+
+Główne komponenty:
+
+| Ścieżka | Rola |
+| --- | --- |
+| `app/server.py` | Serwer HTTP/API, stan pracowni, zadania generowania, profile głosów, przegląd audio i budowanie paczki. |
+| `app/tts_engines.py` | Adaptery silników VoxCPM2 i Reverb-TTS. |
+| `app/voice_segments.py` | Podział wypowiedzi na role i fragmenty syntezy. |
+| `web/` | Interfejs statyczny HTML/CSS/JavaScript. |
+| `scripts/build_dialogue_manifest.py` | Czyta źródła gry/moda i buduje manifest oraz raport. |
+| `scripts/run_voice_studio.ps1` | Sprawdza port, ustawia lokalne cache, odświeża manifest i uruchamia Uvicorn. |
+| `translations/pl_PL/dialogue-overrides.json` | Śledzone, ręczne polskie poprawki tekstu, wykluczenia i oznaczenia ciszy. |
+| `config/project.example.toml` | Przykładowa konfiguracja bez lokalnych ścieżek użytkownika. |
+
+## Wymagania
+
+- Windows z PowerShell.
+- Python 3.11.
+- Git do pobrania kodu. Git LFS jest opcjonalny; FFmpeg przydaje się do ręcznej kontroli lub konwersji audio, ale nie jest potrzebny do zwykłego uruchomienia aplikacji.
+- Lokalna instalacja Planescape: Torment Enhanced Edition z polskim `dialog.tlk`.
+- Lokalna kopia źródeł angielskiego moda WeiDU, zawierająca TRA/TP2 i audio.
+- NVIDIA GPU z kompatybilnym sterownikiem CUDA dla konfiguracji PyTorch z `requirements-lock.txt`. Pierwsze ładowanie modelu może pobrać wagi i skompilować elementy VoxCPM2.
+- Lokalny plik wykonywalny WeiDU w `.tools/weidu-v250/WeiDU-Windows/weidu.exe`, jeśli chcesz zbudować instalator.
+
+Wersje zależności TTS są przypięte w `requirements-lock.txt`. Testowe zależności są osobno w `requirements-test.txt` i nie wymagają instalowania wag modeli.
+
+## Konfiguracja
+
+Konfiguracja lokalna znajduje się w ignorowanym przez Git `config/local.toml`. Zacznij od przykładu:
+
+```powershell
+Copy-Item config/project.example.toml config/local.toml
+```
+
+Edytuj `config/local.toml` i ustaw rzeczywistą ścieżkę do instalacji gry oraz katalog główny angielskiego moda. Przykład:
+
+```toml
+[game]
+root = "D:/Games/Planescape Torment Enhanced Edition"
+language = "pl_PL"
+
+[source_mod]
+english_root = "../EN"
+
+[paths]
+generated_audio = "../generated/audio"
+manifest = "../manifests/generated/dialogues.json"
+```
+
+Ścieżki względne są rozwiązywane względem katalogu pliku konfiguracyjnego. Konfiguracja obsługuje lokalizację gry, źródeł moda, manifestu i wygenerowanego audio. Stan pracowni, importowane referencje oraz próbki pozostają domyślnie pod katalogami projektu wskazanymi w tabeli danych. Nie dodawaj `config/local.toml` do Git.
+
+## Instalacja i uruchomienie
+
+1. Utwórz i aktywuj środowisko projektu. Przy instalacji w tym repozytorium użyj `.venv-voices`:
+
+   ```powershell
+   python -m venv .venv-voices
+   .\.venv-voices\Scripts\python.exe -m pip install --upgrade pip
+   ```
+
+2. Zainstaluj PyTorch z wariantem CUDA zgodnym z projektem oraz przypięte zależności:
+
+   ```powershell
+   .\.venv-voices\Scripts\python.exe -m pip install torch==2.11.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+   .\.venv-voices\Scripts\python.exe -m pip install -r requirements-lock.txt
+   ```
+
+   Szczegóły cache Hugging Face i Triton znajdują się w głównym [README](../README.md#środowisko-tts).
+
+3. Utwórz i uzupełnij `config/local.toml` zgodnie z poprzednią sekcją.
+
+4. Uruchom pracownię:
+
+   ```powershell
+   .\scripts\run_voice_studio.ps1
+   ```
+
+   Opcjonalnie wskaż port początkowy, np. `-Port 8765`. Launcher sprawdza wskazany port i kolejne 99 numerów; użyje pierwszego wolnego. Buduje manifest przed startem i wyświetla faktyczny adres lokalny.
+
+5. Otwórz adres wypisany przez launcher, domyślnie `http://127.0.0.1:8765`.
+
+Zatrzymanie serwera: `Ctrl+C` w oknie PowerShell. Jeśli korzystasz z pliku `Start Voice Studio.bat`, uruchomienie przekazuje sterowanie do tego samego lokalnego launchera.
+
+### Pierwsze ładowanie modelu
+
+Wybór modelu i ładowanie GPU odbywają się w panelu stanu silnika. Można rozpocząć pracę z interfejsem, zanim model zostanie załadowany; generowanie załaduje wybrany silnik automatycznie. Przy pierwszym ładowaniu pobierane są wagi, a VoxCPM2 może kompilować optymalizacje. Cache trafia do `.tools/` wewnątrz projektu. Następne uruchomienia mogą skorzystać z cache.
+
+W danej chwili aplikacja obsługuje jeden wybrany silnik: `voxcpm2` (VoxCPM2) albo `reverb` (Reverb-TTS). Zmiana silnika zwalnia poprzednio załadowany model i może potrwać.
+
+## Dane i ich trwałość
+
+| Dane | Lokalizacja domyślna | Śledzone w Git? |
+| --- | --- | --- |
+| Konfiguracja z lokalnymi ścieżkami | `config/local.toml` | Nie |
+| Manifest i raport dialogów | `manifests/generated/` | Nie |
+| Zaznaczenia, statusy odsłuchu, profile i ustawienia | `manifests/generated/studio-state.json` | Nie |
+| Statystyki czasu i zadań modelu | `manifests/generated/runtime-stats.json` | Nie |
+| Własne referencje głosu | `models/voices/` | Nie |
+| Importowane i wygenerowane próbki głosu | `generated/voice-samples/` | Nie |
+| Audio dialogów TTS | `generated/audio/` | Nie |
+| Gotowe paczki WeiDU | `generated/packages/` | Nie |
+| Źródła moda EN i gry | `EN/`, lokalna instalacja gry | Nie |
+| Ręczne poprawki tłumaczeń i jawne wykluczenia | `translations/pl_PL/dialogue-overrides.json` | Tak |
+
+Stan po stronie przeglądarki obejmuje m.in. bieżącą zakładkę, filtry i identyfikator aktywnego zadania. Pełny stan roboczy zapisuje serwer w `studio-state.json`. Aktywna kolejka i rejestr zadań są w pamięci procesu: odświeżenie przeglądarki odtwarza widok postępu działającego zadania, ale restart lub awaria serwera przerywa zadanie i usuwa jego bieżący status. Ukończone pliki audio pozostają na dysku.
+
+Kopie `config/local.toml`, `manifests/generated/`, `models/voices/`, `generated/` i lokalnych źródeł przechowuj prywatnie, poza Git. Pliki są ignorowane przez Git, więc nie są automatycznie backupowane przez repozytorium.
+
+## Praca w interfejsie
+
+Interfejs ma trzy główne widoki:
+
+1. **Kwestie** — wyszukiwarka dialogów, filtry, wybór postaci/grupy, zaznaczanie do paczki, generowanie, odsłuch, poprawa tekstu i zatwierdzanie.
+2. **Ustawienia głosu** — referencja dla postaci lub Narratora, regulacja wymowy i stylu, generowanie próbnych wypowiedzi oraz wycinanie fragmentów audio.
+3. **Biblioteka głosów** — importowane i wygenerowane warianty przypisane do postaci; można je odsłuchać i ustawić aktywną referencją.
+
+Przycisk `EN` / `PL` w prawym górnym rogu przełącza język interfejsu. Wybór jest zapamiętywany lokalnie w przeglądarce. Teksty dialogów, nazwy postaci, transkrypcje, logi i dane wpisane przez użytkownika pozostają bez zmian.
+
+### Wybór dialogów
+
+- Z listy postaci wybierz postać lub jedną z grup: Towarzysze, Ważni NPC, NPC poboczni, NPC pomniejsi.
+- Wyszukiwarka przyjmuje polski tekst, tekst angielski, nazwę postaci albo StrRef.
+- Filtry zawężają wyniki do brakującego polskiego tekstu, długich ResRefów, audio bez nagrania, nagrań oczekujących na odsłuch albo zatwierdzonych.
+- `Zaznacz stronę` obejmuje tylko widoczne wyniki bieżącej strony. `Zaznacz całą postać` obejmuje wszystkie kanoniczne kwestie tej postaci kwalifikujące się do paczki, także poza bieżącą stroną i filtrem. `Odznacz całość` czyści cały wybór.
+- Zaznaczenie do generowania jest odrębne od zatwierdzenia audio. Wykluczone kwestie oraz wpisy z oznaczoną ciszą nie trafiają do TTS.
+
+### Brakujący tekst polski
+
+Tekst źródłowy pochodzi z polskiego TLK. Jeśli źródło jest puste lub zawiera wartość zastępczą, pole robocze można uzupełnić w karcie dialogu. Zapis dotyczy StrRefu i wszystkich kwestii, które go współdzielą. Zmiana tekstu unieważnia zatwierdzenie istniejącego audio; audio trzeba wygenerować i odsłuchać ponownie. Alternatywnie można wykluczyć wpis z paczki. Wykluczenia i poprawki lokalne zapisują się w stanie, a ręczne poprawki projektu mogą być przechowywane w śledzonym pliku `translations/pl_PL/dialogue-overrides.json`.
+
+### Statusy audio i zatwierdzanie
+
+- **Brak audio** — brak pliku dla kwestii.
+- **Gotowe / do odsłuchu** — istnieje zapisane i aktualne audio, które nie ma zatwierdzenia.
+- **Zatwierdzone** — aktualny plik audio został ręcznie zaakceptowany.
+- **Generowanie / oczekuje** — kwestia należy do aktywnego zadania.
+
+Zmiana tekstu, próbki referencyjnej, ustawień głosu lub silnika sprawia, że wynik może być nieaktualny i wymaga regeneracji. Pojedyncze i grupowe zatwierdzanie pomija kwestie bez aktualnego, zapisanego audio oraz te, które są właśnie generowane. Zatwierdzenie można cofnąć.
+
+### Profile i biblioteka głosów
+
+Każda postać oraz Narrator mają własną aktywną referencję. Źródłem może być nagranie z moda, plik użytkownika albo próbka z biblioteki. Pliki WAV, OGG i FLAC nie większe niż 50 MB są obsługiwane; długość pliku nie może przekraczać 10 minut, zakres próbkowania to 8–96 kHz i 1–2 kanały. Import do biblioteki normalizuje audio do lokalnego PCM WAV; przypisanie pliku bezpośrednio jako referencji zachowuje jego format źródłowy.
+
+Biblioteka pokazuje próbki wybranej postaci oraz wspólną listę próbek wszystkich postaci i Narratora. Próbkę z listy globalnej można odsłuchać i przypisać wybranej postaci bez ponownego wgrywania audio. Wspólne przypisanie wskazuje na istniejący plik źródłowy, więc nie tworzy jego kopii i zachowuje ustawienia profilu postaci docelowej.
+
+Po dodaniu próbki należy jej odsłuchać, a następnie użyć akcji aktywacji, aby zmienić referencję generatora. Sam import nie podmienia automatycznie aktywnego głosu. Aktywnych próbek nie można usunąć; próbka używana przez inne profile pozostaje chroniona do czasu zmiany przypisania.
+
+Klasyfikacja „czysty dialog”, „mieszany” lub „niepewny” jest heurystyką opartą na tekście i metadanych. Nie rozpoznaje akustycznie aktora ani tego, czy w nagraniu słychać jedną osobę. Odsłuchaj próbkę przed przypisaniem.
+
+### Wycinanie referencji
+
+Wybierz nagranie źródłowe lub aktywną próbkę, ustaw początek i koniec, odsłuchaj wycinek i zapisz go jako nową próbkę referencyjną. Zakres musi mieć od 1 do 30 sekund. Oryginał pozostaje bez zmian; edytowany jest nowy plik WAV. Pole transkrypcji jest opcjonalne dla VoxCPM2, ale dla Reverb-TTS wymagany jest dokładny tekst referencji oraz jej język.
+
+## Generowanie i kontrola audio
+
+1. Wybierz postać lub grupę dialogów i zaznacz kwestie.
+2. Wybierz VoxCPM2 lub Reverb-TTS w panelu silnika.
+3. Sprawdź aktywną referencję głosu dla każdej postaci użytej w zaznaczonych kwestiach. Dla Reverb-TTS uzupełnij transkrypcję i język referencji.
+4. Wybierz ustawienia głosu. Globalne kroki jakości można ustawić w „Ustawieniach głosu”; profile postaci mogą mieć własną barwę, wysokość, akcent, CFG i parametry silnika.
+5. Naciśnij `Generuj zaznaczone`. Panel pokazuje kolejkę, liczbę ukończonych kwestii, tokeny, upływ czasu, szacowany czas do końca, bieżące tempo oraz ostatnie logi generowania.
+6. Możesz przejść do innych widoków lub odświeżyć kartę; klient ponownie pobiera status aktywnego zadania. Nie restartuj procesu serwera, jeśli zadanie ma być kontynuowane.
+7. Odsłuchaj zapisane wyniki i zatwierdź pojedyncze kwestie albo bieżący wybór/grupę. Błędy pozostają widoczne w panelu zadania i logach.
+
+Generator może automatycznie pominąć notatki techniczne, tagi i oznaczenia tymczasowego tekstu, które nie powinny być czytane. Tekst widoczny i zapisywany jako tłumaczenie pozostaje bez zmian. Długie kwestie dzielone są na krótsze fragmenty, a następnie łączone w jedno audio.
+
+Przycisk `Przerwij generowanie` zatrzymuje zadanie. Aktualnie niedokończona kwestia jest odrzucana; plik końcowy zapisuje się dopiero po ukończeniu całej kwestii. Poprzednie, już ukończone pliki pozostają zapisane.
+
+### Monitorowanie i logi
+
+Statystyki silnika pokazują dostępne informacje o urządzeniu, pamięci GPU, czasie pracy, obliczeniach TTS, plikach i błędach. Część wartości jest liczona od uruchomienia serwera, a część od uruchomienia aktualnego modelu; opis pod panelem wyjaśnia zakres licznika.
+
+Rozwijane `Logi generowania` pokazują ostatnie wpisy z lokalnego bufora serwera. Bufor jest w pamięci i przechowuje ograniczoną liczbę wpisów. Aplikacja ujmuje w nim wybrane komunikaty generowania i postęp tqdm; nie jest to pełny strumień wszystkich komunikatów systemowych okna CMD. Po restarcie serwera bufor się czyści.
+
+Wskaźnik ładowania interfejsu pokazuje animowany postęp etapów pobierania danych. Procent jest wizualnym oszacowaniem postępu etapów, a nie pomiarem liczby bajtów ani dokładnym czasem pozostałym.
+
+## Kompilowanie paczki WeiDU
+
+Sekcja `Polska paczka audio` pokazuje liczbę kwestii uwzględnionych, wykluczonych, bez polskiego tekstu i bez aktualnego audio. Przycisk `Kompiluj paczkę` staje się dostępny, kiedy wszystkie uwzględnione StrRefy mają tekst i audio wymagane przez pakiet, nie ma konfliktów ResRefów, a lokalny WeiDU jest dostępny.
+
+Kompilator sprawdza m.in.:
+
+- brakujące polskie teksty i brakujące lub nieaktualne audio;
+- różne teksty przypisane do tego samego ResRef;
+- kolizje po skróceniu nazwy ResRef;
+- nieobsługiwane długie ResRef bez jawnego mapowania;
+- obecność lokalnego pliku wykonywalnego WeiDU.
+
+Kompilacja tworzy ZIP w `generated/packages/` zawierający moduł WeiDU, polskie TRA i dopasowane zasoby dźwiękowe. Audio PCM WAV jest konwertowane na mono Ogg Vorbis 22,05 kHz pod wymaganym rozszerzeniem `.WAV`. Kompilacja nie instaluje moda do gry. Instalator należy przetestować na kopii gry i używać zgodnie z prawami do materiałów źródłowych.
+
+## API
+
+Interfejs i lokalne narzędzia korzystają z REST API opisanego w osobnym [katalogu API](api-reference.md). Serwer wyłącza wbudowane strony Swagger UI i ReDoc; dostępne są tylko udokumentowane endpointy aplikacji i statyczny interfejs.
+
+Przykład odczytu stanu:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8765/api/runtime
+```
+
+Modyfikujące metody HTTP wymagają lokalnego nagłówka `Origin` z tym samym hostem i portem. Zapytania spoza loopback są odrzucane.
+
+## Bezpieczeństwo i prywatność
+
+- Serwer startuje na `127.0.0.1`; aplikacja nie ma logowania ani systemu użytkowników. Traktuj ją jako narzędzie dla lokalnej sesji komputera.
+- Nie zmieniaj bind address na `0.0.0.0`, nie twórz publicznego tunelu i nie przekierowuj portu na routerze. Origin-check jest dodatkową ochroną przed żądaniami cross-origin, ale nie zastępuje uwierzytelniania.
+- Nie commituj lokalnego `config/local.toml`, plików źródłowych gry/moda, wygenerowanego audio, profili głosu ani zawartości `manifests/generated/` i `models/`.
+- Nie udostępniaj publicznie zrzutów logów, które mogą zawierać nazwy postaci, StrRefy, treści dialogów lub szczegóły lokalnego środowiska.
+- Kopie zapasowe stanu, konfiguracji i referencji rób w prywatnym, szyfrowanym miejscu. Repozytorium nie obejmuje danych ignorowanych przez Git.
+
+## Testy i CI
+
+Testy backendu/API:
+
+```powershell
+python -m pip install -r requirements-test.txt
+python -m pytest --quiet --tb=short
+```
+
+Kontrola składni JavaScript:
+
+```powershell
+node --check web/app.js
+```
+
+Testy są w `tests/`: sprawdzają API i logikę paczki, optymalizację ładowania VoxCPM2 oraz czyszczenie tekstu dla TTS. Nie uruchamiają modeli ani nie wymagają GPU. Workflow aplikacji w GitHub Actions uruchamia pytest i kontrolę składni frontendu; osobny workflow publikuje wyłącznie statyczną stronę z `promo-site/`.
+
+## Rozwiązywanie problemów
+
+| Objaw | Co sprawdzić |
+| --- | --- |
+| Launcher informuje o braku `.venv-voices` | Utwórz środowisko Python i zainstaluj zależności według [instrukcji instalacji](#instalacja-i-uruchomienie). |
+| Nie można zbudować manifestu | Zweryfikuj `config/local.toml`, lokalną instalację gry, polski TLK i katalog źródeł moda EN. Uruchom `python scripts/build_dialogue_manifest.py`, aby zobaczyć błąd buildera. |
+| Panel nie otwiera się pod portem 8765 | Launcher próbuje portu początkowego i do 99 kolejnych. Użyj adresu wypisanego w konsoli i sprawdź, czy proces serwera nadal działa. |
+| API `/api/generation/active` albo `/api/server/logs` zwraca 404 | Uruchom serwer z aktualnego katalogu repozytorium. Starszy proces mógł nadal obsługiwać stronę albo otwarta karta może mieć starszy JavaScript; zatrzymaj poprzedni proces i odśwież aplikację. |
+| Model nie ładuje się albo brak CUDA | Sprawdź sterownik NVIDIA, wersję PyTorch z CUDA, logi terminala i status modelu w panelu. Pierwsze pobranie wag/kompilacja trwa dłużej; nie zamykaj procesu w trakcie. |
+| Reverb odmawia generowania | Wpisz dokładną transkrypcję aktywnej próbki referencyjnej i wybierz właściwy język źródła. |
+| Nie można wczytać referencji audio | Użyj poprawnego WAV, OGG albo FLAC do 50 MB; długość do 10 minut, próbkowanie 8–96 kHz i 1–2 kanały. |
+| Zatwierdzanie pomija część zaznaczonych dialogów | Zatwierdzane są tylko kwestie z aktualnym, zapisanym plikiem audio. Wygeneruj brakujące wyniki i ponów odsłuch. |
+| Kompilator blokuje paczkę | Otwórz raport gotowości. Uzupełnij teksty, wygeneruj brakujące audio, rozwiąż konflikt/długie ResRefy albo wyklucz daną kwestię. Sprawdź także instalację WeiDU. |
+| Stan aplikacji zgłasza nieprawidłowy JSON | Nie usuwaj pliku automatycznie. Zachowaj kopię diagnostyczną i przywróć ostatni prywatny backup `studio-state.json`; plik może zawierać ustawienia i statusy pracy. |
+
+## Dokumenty uzupełniające
+
+- [Instrukcja pracowni i szczegóły workflow](voice-studio.md)
+- [Referencja endpointów API](api-reference.md)
+- [Badanie klonowania głosu](research-voice-cloning.md)
+- [Ustawienia i kontrola wymowy VoxCPM](research-voxcpm-voice-controls.md)
+- [Audyt mapowania i budowania WeiDU](research-weidu-audio-packaging.md)
+- [Publikowanie statycznej strony promocyjnej](promo-site.md)

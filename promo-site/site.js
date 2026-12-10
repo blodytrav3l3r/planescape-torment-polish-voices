@@ -3,7 +3,10 @@ const configUrl = new URL("./site-config.json", document.currentScript?.src ?? w
 const copy = {
   pl: {
     documentTitle: "Planescape: Torment: Enhanced Edition — Pełne polskie audio",
-    description: "Polskie głosy do Planescape: Torment Enhanced Edition. Poznaj fanowski projekt, pracownię audio i informacje o publikacji moda.",
+    description: "Polskie głosy generowane przez AI do Planescape: Torment Enhanced Edition. Poznaj fanowski projekt, pracownię audio i informacje o publikacji moda.",
+    ogTitle: "Planescape: Torment: Enhanced Edition — Pełne polskie audio",
+    ogImageAlt: "Mroczne miasto i portal z patynowanego metalu",
+    locale: "pl_PL",
     skipLink: "Przejdź do treści",
     brandLabel: "Planescape: Torment: Enhanced Edition — pełne polskie audio",
     brandTagline: "PEŁNE POLSKIE AUDIO",
@@ -11,12 +14,25 @@ const copy = {
     navProject: "Projekt",
     navStudio: "Pracownia audio",
     navSupport: "Wsparcie",
+    navDisplate: "Displate",
+    quickNavLabel: "Szybkie przejście do sekcji",
+    quickNavOpenLabel: "Otwórz menu sekcji",
+    quickNavCloseLabel: "Zamknij menu sekcji",
+    quickNavTop: "Wróć na górę",
+    navGallery: "Galeria",
+    navVideo: "Film",
+    navAudioSamples: "Próbki audio",
+    navReport: "Zgłoś błąd",
+    navMod: "Mod i instalacja",
     languageLabel: "Wybór języka",
+    menuOpenLabel: "Otwórz menu nawigacji",
+    menuCloseLabel: "Zamknij menu nawigacji",
     navCta: "Poznaj projekt",
-    heroImageAlt: "Malarska panorama mrocznego, fantastycznego miasta o zmierzchu",
+    heroImageAlt: "Malarska panorama Sigil z kamiennymi mostami i samotnym wędrowcem o zmierzchu",
     heroEyebrow: "NIEKOŃCZĄCA SIĘ OPOWIEŚĆ · POLSKI PROJEKT FANOWSKI",
     heroTitle: "Każdy głos<br>ma <em>swoją historię.</em>",
     heroLede: "Polskie nagrania do <i>Planescape: Torment Enhanced Edition</i> — tworzone z myślą o świecie, w którym każde słowo zostaje na dłużej.",
+    aiDisclosure: "Używamy AI do generowania głosów.",
     heroPrimary: "Odkryj projekt",
     heroSecondary: "Zobacz pracownię audio",
     reportQuickLink: "Chcesz zgłosić problem?",
@@ -26,6 +42,9 @@ const copy = {
     projectTitle: "Powrót do Sigil<br><em>z polskim głosem.</em>",
     projectLead: "Projekt przygotowuje polskie nagrania dla polskiej wersji <i>Planescape: Torment Enhanced Edition</i>.",
     projectBody: "Każda kwestia powstaje z uważnością na tekst, nastrój i tożsamość mówiącej postaci. Celem jest doświadczenie, które pozwala na nowo zanurzyć się w jednej z najbardziej niezwykłych opowieści w grach.",
+    projectCreditPrefix: "Projekt polskiego audio powstał dzięki modowi",
+    projectCreditLink: "Planescape Torment AI voices",
+    projectCreditSuffix: "autorstwa Neverdrak.",
     repositoryLink: "Zobacz repozytorium projektu",
     featuresLabel: "Założenia projektu",
     featureTextTitle: "Polski tekst",
@@ -36,6 +55,8 @@ const copy = {
     featureModBody: "Docelowo łatwy w instalacji dodatek do wersji Enhanced Edition.",
     studioArtLabel: "PRACOWNIA GŁOSÓW",
     studioArtCaption: "Tekst. Postać. Brzmienie.",
+    studioScreenshotAlt: "Zrzut ekranu aplikacji Voice Studio z polskim pulpitem projektu.",
+    studioScreenshotCaption: "Zrzut ekranu bezpośrednio z aplikacji Voice Studio.",
     studioStamp: "WARSZTAT<br>TWÓRCY",
     studioKicker: "02 <span>·</span> ZA KULISAMI",
     studioTitle: "Każda kwestia<br>zaczyna się <em>w pracowni.</em>",
@@ -94,22 +115,30 @@ const copy = {
     nexusButton: "Publikacja w przygotowaniu",
     releaseStepsLabel: "Kolejne etapy projektu",
     stageOneLabel: "ETAP 01",
-    stageOneTitle: "Przygotowanie głosów",
-    stageOneBody: "Dobór, generowanie i odsłuch kwestii.",
-    stageOneStatus: "PRACA TWÓRCZA",
+    stageOneTitle: "Generowanie głosów AI",
+    stageOneBody: "Lokalna pracownia tworzy i pozwala odsłuchiwać kwestie.",
+    stageOneStatus: "W TOKU",
     stageTwoLabel: "ETAP 02",
     stageTwoTitle: "Pakowanie moda",
-    stageTwoBody: "Instalator dla Planescape: Torment EE.",
+    stageTwoBody: "Odwracalny pakiet WeiDU dla Planescape: Torment EE.",
     stageTwoStatus: "W PRZYGOTOWANIU",
     stageThreeLabel: "ETAP 03",
     stageThreeTitle: "Publikacja na Nexus Mods",
-    stageThreeBody: "Opis, wymagania i pliki do pobrania.",
-    stageThreeStatus: "WKRÓTCE",
+    stageThreeBody: "Pliki i instrukcja pojawią się wraz z wydaniem.",
+    stageThreeStatus: "PO WYDANIU",
     supportKicker: "08 <span>·</span> NIECH OPOWIEŚĆ TRWA",
     supportTitle: "Wspieraj <em>niezależną pracę.</em>",
     supportBody: "Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.",
     supportServicesLabel: "Serwisy wsparcia",
     supportFootnote: "Wsparcie jest dobrowolne. Projekt można śledzić i wspierać również przez <a href=\"https://github.com/blodytrav3l3r/planescape-torment-polish-voices\" target=\"_blank\" rel=\"noopener noreferrer\">repozytorium GitHub</a>.",
+    displateKicker: "09 <span>·</span> PRACE AUTORA",
+    displateTitle: "Fantastyka na <em>metalowych plakatach.</em>",
+    displateBody: "Poznaj wybrane grafiki i plakaty z mojego profilu Displate. Prezentowane prace zmieniają się losowo — kliknij wybraną, aby zobaczyć ją na Displate.",
+    displateGridLabel: "Wybrane prace autora z profilu Displate",
+    displateFallback: "Otwórz profil autora na Displate i zobacz wszystkie prace.",
+    displateArtworkAction: "Zobacz plakat na Displate",
+    displateShuffle: "Losuj inne prace",
+    displateProfileCta: "Zobacz wszystkie moje prace",
     closingEyebrow: "PRZESZŁOŚĆ MOŻE SIĘ ZMIENIĆ",
     closingTitle: "Ale niektóre głosy<br><em>zostają z nami.</em>",
     closingButton: "Śledź projekt na GitHubie",
@@ -124,7 +153,10 @@ const copy = {
   },
   en: {
     documentTitle: "Planescape: Torment: Enhanced Edition — Full Polish Audio",
-    description: "Polish voice recordings for Planescape: Torment Enhanced Edition. Discover this fan project, its audio studio, and upcoming mod release.",
+    description: "AI-generated Polish voices for Planescape: Torment Enhanced Edition. Discover this fan project, its audio studio, and upcoming mod release.",
+    ogTitle: "Planescape: Torment: Enhanced Edition — Full Polish Audio",
+    ogImageAlt: "A dark city and portal made of weathered metal",
+    locale: "en_US",
     skipLink: "Skip to content",
     brandLabel: "Planescape: Torment: Enhanced Edition — full Polish voice-over",
     brandTagline: "FULL POLISH VOICE-OVER",
@@ -132,12 +164,25 @@ const copy = {
     navProject: "Project",
     navStudio: "Audio studio",
     navSupport: "Support",
+    navDisplate: "Displate",
+    quickNavLabel: "Quick section navigation",
+    quickNavOpenLabel: "Open section menu",
+    quickNavCloseLabel: "Close section menu",
+    quickNavTop: "Back to top",
+    navGallery: "Gallery",
+    navVideo: "Video",
+    navAudioSamples: "Audio samples",
+    navReport: "Report a problem",
+    navMod: "Mod and installation",
     languageLabel: "Choose language",
+    menuOpenLabel: "Open navigation menu",
+    menuCloseLabel: "Close navigation menu",
     navCta: "Explore the project",
-    heroImageAlt: "Painterly panorama of a dark fantasy city at dusk",
+    heroImageAlt: "Painterly panorama of Sigil with stone bridges and a lone wanderer at dusk",
     heroEyebrow: "AN ENDLESS STORY · POLISH FAN PROJECT",
     heroTitle: "Every voice<br>has a <em>story.</em>",
     heroLede: "Polish recordings for <i>Planescape: Torment Enhanced Edition</i> — made for a world where every word lingers.",
+    aiDisclosure: "We use AI to generate the voices.",
     heroPrimary: "Explore the project",
     heroSecondary: "Visit the audio studio",
     reportQuickLink: "Want to report a problem?",
@@ -147,6 +192,9 @@ const copy = {
     projectTitle: "Return to Sigil<br><em>with Polish voices.</em>",
     projectLead: "This project is creating Polish voice recordings for the Polish edition of <i>Planescape: Torment Enhanced Edition</i>.",
     projectBody: "Every line is prepared with care for the text, mood, and identity of the character speaking. The goal is an experience that draws you back into one of gaming’s most extraordinary stories.",
+    projectCreditPrefix: "This Polish audio project was made possible by the",
+    projectCreditLink: "Planescape Torment AI voices",
+    projectCreditSuffix: "mod by Neverdrak.",
     repositoryLink: "Explore the project repository",
     featuresLabel: "Project principles",
     featureTextTitle: "Polish dialogue",
@@ -157,6 +205,8 @@ const copy = {
     featureModBody: "The goal is an easy-to-install add-on for the Enhanced Edition.",
     studioArtLabel: "VOICE STUDIO",
     studioArtCaption: "Text. Character. Voice.",
+    studioScreenshotAlt: "Screenshot of the Voice Studio app showing the Polish project dashboard.",
+    studioScreenshotCaption: "Screenshot captured directly from the Voice Studio app.",
     studioStamp: "CREATOR’S<br>WORKSHOP",
     studioKicker: "02 <span>·</span> BEHIND THE SCENES",
     studioTitle: "Every line<br>begins <em>in the studio.</em>",
@@ -215,22 +265,30 @@ const copy = {
     nexusButton: "Release in preparation",
     releaseStepsLabel: "Project milestones",
     stageOneLabel: "STAGE 01",
-    stageOneTitle: "Preparing the voices",
-    stageOneBody: "Selecting, generating, and reviewing dialogue recordings.",
+    stageOneTitle: "AI voice generation",
+    stageOneBody: "The local studio creates dialogue and lets the creator review it.",
     stageOneStatus: "IN PROGRESS",
     stageTwoLabel: "STAGE 02",
     stageTwoTitle: "Packaging the mod",
-    stageTwoBody: "An installer for Planescape: Torment EE.",
+    stageTwoBody: "A reversible WeiDU package for Planescape: Torment EE.",
     stageTwoStatus: "IN PREPARATION",
     stageThreeLabel: "STAGE 03",
     stageThreeTitle: "Nexus Mods release",
-    stageThreeBody: "Description, requirements, and downloads.",
-    stageThreeStatus: "COMING SOON",
+    stageThreeBody: "Files and installation guide will arrive with the release.",
+    stageThreeStatus: "AFTER RELEASE",
     supportKicker: "08 <span>·</span> KEEP THE STORY ALIVE",
     supportTitle: "Support <em>independent work.</em>",
     supportBody: "If you’d like to help the project grow, you can support the creator through one of these services. Every contribution helps make time for more lines and polish the mod.",
     supportServicesLabel: "Ways to support",
     supportFootnote: "Support is optional. You can also follow the project and contribute through the <a href=\"https://github.com/blodytrav3l3r/planescape-torment-polish-voices\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub repository</a>.",
+    displateKicker: "09 <span>·</span> CREATOR’S WORK",
+    displateTitle: "Fantasy art on <em>metal posters.</em>",
+    displateBody: "Explore selected artwork and posters from my Displate profile. Featured pieces change at random — select one to view it on Displate.",
+    displateGridLabel: "Selected artwork from the creator’s Displate profile",
+    displateFallback: "Open the creator’s Displate profile to explore all artwork.",
+    displateArtworkAction: "View poster on Displate",
+    displateShuffle: "Show different artwork",
+    displateProfileCta: "Explore all my artwork",
     closingEyebrow: "THE PAST CAN CHANGE",
     closingTitle: "Some voices, though,<br><em>stay with us.</em>",
     closingButton: "Follow the project on GitHub",
@@ -249,6 +307,121 @@ let currentLanguage = "pl";
 let configuredLinks = {};
 let siteConfig = {};
 
+const menuToggle = document.querySelector("#menuToggle");
+const topbar = document.querySelector(".topbar");
+const quickNav = document.querySelector("#quickNav");
+const quickNavToggle = document.querySelector("#quickNavToggle");
+const quickNavMenu = document.querySelector("#quickNavMenu");
+const quickNavHover = window.matchMedia("(hover: hover) and (pointer: fine)");
+const setNavigationOpen = (isOpen) => {
+  if (!menuToggle || !topbar) return;
+  topbar.classList.toggle("menu-open", isOpen);
+  menuToggle.setAttribute("aria-expanded", String(isOpen));
+  menuToggle.setAttribute("aria-label", copy[currentLanguage][isOpen ? "menuCloseLabel" : "menuOpenLabel"]);
+};
+
+const setQuickNavOpen = (isOpen) => {
+  if (!quickNav || !quickNavToggle || !quickNavMenu) return;
+  quickNav.classList.toggle("is-open", isOpen);
+  quickNavToggle.setAttribute("aria-expanded", String(isOpen));
+  quickNavToggle.setAttribute("aria-label", copy[currentLanguage][isOpen ? "quickNavCloseLabel" : "quickNavOpenLabel"]);
+  quickNavMenu.inert = !isOpen;
+};
+
+quickNavToggle?.addEventListener("click", (event) => {
+  if (quickNavHover.matches && event.detail > 0) {
+    setQuickNavOpen(true);
+    return;
+  }
+
+  const isExpanded = quickNavToggle.getAttribute("aria-expanded") === "true";
+  setQuickNavOpen(!isExpanded);
+});
+
+if (quickNavHover.matches) {
+  quickNav?.addEventListener("pointerenter", () => setQuickNavOpen(true));
+  quickNav?.addEventListener("pointerleave", () => {
+    if (!quickNavMenu?.contains(document.activeElement)) setQuickNavOpen(false);
+  });
+}
+
+quickNav?.addEventListener("focusin", (event) => {
+  if (event.target !== quickNavToggle) setQuickNavOpen(true);
+});
+quickNav?.addEventListener("focusout", (event) => {
+  if (!quickNav.contains(event.relatedTarget)) setQuickNavOpen(false);
+});
+
+document.addEventListener("click", (event) => {
+  if (!quickNav?.contains(event.target)) setQuickNavOpen(false);
+});
+
+quickNavMenu?.querySelectorAll("a[href^='#']").forEach((link) => {
+  link.addEventListener("click", () => {
+    setQuickNavOpen(false);
+    const targetHeading = document.querySelector(link.hash)?.querySelector("h1, h2");
+    if (!targetHeading) return;
+    targetHeading.setAttribute("tabindex", "-1");
+    window.setTimeout(() => targetHeading.focus({ preventScroll: true }), 0);
+  });
+});
+
+quickNav?.classList.add("is-visible");
+
+menuToggle?.addEventListener("click", () => {
+  setNavigationOpen(menuToggle.getAttribute("aria-expanded") !== "true");
+});
+
+document.querySelectorAll(".nav-links a").forEach((link) => {
+  link.addEventListener("click", () => {
+    const shouldMoveFocus = window.matchMedia("(max-width: 1080px)").matches && menuToggle?.getAttribute("aria-expanded") === "true";
+    setNavigationOpen(false);
+    if (!shouldMoveFocus) return;
+
+    const targetHeading = document.querySelector(link.hash)?.querySelector("h1, h2");
+    if (!targetHeading) return;
+    targetHeading.setAttribute("tabindex", "-1");
+    window.setTimeout(() => targetHeading.focus({ preventScroll: true }), 0);
+  });
+});
+
+document.addEventListener("click", (event) => {
+  if (!topbar?.contains(event.target)) setNavigationOpen(false);
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (quickNavToggle?.getAttribute("aria-expanded") === "true") {
+    setQuickNavOpen(false);
+    quickNavToggle.focus();
+    return;
+  }
+  if (menuToggle?.getAttribute("aria-expanded") !== "true") return;
+  setNavigationOpen(false);
+  menuToggle.focus();
+});
+
+window.matchMedia("(min-width: 1081px)").addEventListener("change", (event) => {
+  if (event.matches) setNavigationOpen(false);
+});
+
+const navigationLinks = [...document.querySelectorAll(".nav-links a, .quick-nav-menu a")];
+if ("IntersectionObserver" in window) {
+  const sectionObserver = new IntersectionObserver((entries) => {
+    entries.filter((entry) => entry.isIntersecting).forEach((entry) => {
+      navigationLinks.forEach((link) => {
+        if (link.hash === `#${entry.target.id}`) link.setAttribute("aria-current", "location");
+        else link.removeAttribute("aria-current");
+      });
+    });
+  }, { rootMargin: "-30% 0px -60% 0px" });
+
+  navigationLinks
+    .map((link) => document.querySelector(link.hash))
+    .filter(Boolean)
+    .forEach((section) => sectionObserver.observe(section));
+}
+
 const localizedValue = (value, fallback) => {
   if (typeof value === "string") return value;
   if (value && typeof value === "object" && typeof value[currentLanguage] === "string") {
@@ -260,6 +433,74 @@ const localizedValue = (value, fallback) => {
 const safeAssetUrl = (fileName, pattern, directory) => {
   if (typeof fileName !== "string" || !pattern.test(fileName)) return null;
   return new URL(`./assets/${directory}/${encodeURIComponent(fileName)}`, window.location.href).href;
+};
+
+const normalizeDisplateArtwork = (artwork) => {
+  if (!artwork || !/^\d{6,10}$/.test(artwork.id ?? "") || typeof artwork.title !== "string") return null;
+
+  try {
+    const imageUrl = new URL(artwork.imageUrl);
+    if (imageUrl.origin !== "https://cdn.displate.com" || !/^\/artwork\/\d{4}-\d{2}-\d{2}\/[\da-f-]{36}\.jpg$/i.test(imageUrl.pathname)) return null;
+    imageUrl.searchParams.set("speedsize", "w_480");
+    return { id: artwork.id, title: artwork.title, imageUrl: imageUrl.href, featured: artwork.featured === true };
+  } catch {
+    return null;
+  }
+};
+
+const createDisplateCard = (artwork) => {
+  const card = document.createElement("article");
+  card.className = "displate-card";
+
+  const link = document.createElement("a");
+  link.className = "displate-artwork-link";
+  const artworkUrl = new URL(`https://displate.com/displate/${artwork.id}`);
+  artworkUrl.searchParams.set("art", "5bfc245c989af");
+  link.href = artworkUrl.href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+
+  const image = document.createElement("img");
+  image.src = artwork.imageUrl;
+  image.alt = "";
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.referrerPolicy = "strict-origin-when-cross-origin";
+
+  const title = document.createElement("span");
+  title.className = "displate-artwork-title";
+  title.textContent = artwork.title;
+
+  const action = document.createElement("span");
+  action.className = "displate-artwork-action";
+  action.textContent = copy[currentLanguage].displateArtworkAction;
+
+  link.append(image, title, action);
+  card.append(link);
+  return card;
+};
+
+const applyDisplate = (artworks, showOtherWork = false) => {
+  const grid = document.querySelector("#displateGrid");
+  if (!grid) return;
+
+  const validArtworks = (Array.isArray(artworks) ? artworks : [])
+    .map(normalizeDisplateArtwork)
+    .filter(Boolean);
+  const featuredArtworks = validArtworks.filter((artwork) => artwork.featured).slice(0, 3);
+  const otherArtworks = validArtworks.filter((artwork) => !artwork.featured);
+  const shuffleButton = document.querySelector("#displateShuffle");
+  if (shuffleButton) shuffleButton.hidden = otherArtworks.length === 0;
+  const selectionPool = showOtherWork && otherArtworks.length > 0 ? otherArtworks : validArtworks;
+  const randomArtworks = selectionPool
+    .map((artwork) => ({ artwork, randomKey: Math.random() }))
+    .sort((left, right) => left.randomKey - right.randomKey)
+    .slice(0, 3)
+    .map(({ artwork }) => artwork);
+  const selectedArtworks = !showOtherWork && featuredArtworks.length === 3 ? featuredArtworks : randomArtworks;
+
+  if (selectedArtworks.length === 0) return;
+  grid.replaceChildren(...selectedArtworks.map(createDisplateCard));
 };
 
 const applyVideo = (videoId) => {
@@ -325,6 +566,7 @@ const applyMedia = (config) => {
   applyVideo(config?.youtubeId);
   applyScreenshots(Array.isArray(config?.screenshots) ? config.screenshots : []);
   applyAudioSamples(Array.isArray(config?.audioSamples) ? config.audioSamples : []);
+  applyDisplate(config?.displateArtworks);
 };
 
 const applyLinks = (links) => {
@@ -368,9 +610,13 @@ const setLanguage = (language) => {
   currentLanguage = selectedLanguage;
   document.documentElement.lang = selectedLanguage;
   document.title = strings.documentTitle;
+  if (menuToggle) menuToggle.setAttribute("aria-label", strings[menuToggle.getAttribute("aria-expanded") === "true" ? "menuCloseLabel" : "menuOpenLabel"]);
+  if (quickNavToggle) quickNavToggle.setAttribute("aria-label", strings[quickNavToggle.getAttribute("aria-expanded") === "true" ? "quickNavCloseLabel" : "quickNavOpenLabel"]);
 
-  const description = document.querySelector('[data-i18n-content="description"]');
-  if (description) description.setAttribute("content", strings.description);
+  document.querySelectorAll("[data-i18n-content]").forEach((element) => {
+    const translated = strings[element.dataset.i18nContent];
+    if (typeof translated === "string") element.setAttribute("content", translated);
+  });
 
   document.querySelectorAll("[data-i18n]").forEach((element) => {
     const translated = strings[element.dataset.i18n];
@@ -403,9 +649,13 @@ document.querySelectorAll("[data-language]").forEach((button) => {
   button.addEventListener("click", () => setLanguage(button.dataset.language));
 });
 
+document.querySelector("#displateShuffle")?.addEventListener("click", () => {
+  applyDisplate(siteConfig.displateArtworks, true);
+});
+
 setLanguage("pl");
 
-fetch(configUrl, { credentials: "same-origin" })
+fetch(configUrl, { credentials: "same-origin", cache: "no-store" })
   .then((response) => response.ok ? response.json() : null)
   .then((config) => {
     siteConfig = config && typeof config === "object" ? config : {};

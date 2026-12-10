@@ -4,14 +4,30 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#11100f">
-    <meta name="description" content="Polskie głosy do Planescape: Torment Enhanced Edition. Poznaj fanowski projekt, pracownię audio i informacje o publikacji moda." data-i18n-content="description">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com; form-action 'none'">
+    <meta name="description" content="Polskie głosy generowane przez AI do Planescape: Torment Enhanced Edition. Poznaj fanowski projekt, pracownię audio i informacje o publikacji moda." data-i18n-content="description">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Sigil Voices">
+    <meta property="og:url" content="https://blodytrav3l3r.github.io/planescape-torment-polish-voices/">
+    <meta property="og:title" content="Planescape: Torment: Enhanced Edition — Pełne polskie audio" data-i18n-content="ogTitle">
+    <meta property="og:description" content="Polskie głosy generowane przez AI do Planescape: Torment Enhanced Edition." data-i18n-content="description">
+    <meta property="og:locale" content="pl_PL" data-i18n-content="locale">
+    <meta property="og:locale:alternate" content="en_US">
+    <meta property="og:image" content="https://blodytrav3l3r.github.io/planescape-torment-polish-voices/assets/social-preview.jpg">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Mroczne miasto i portal z patynowanego metalu" data-i18n-content="ogImageAlt">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Planescape: Torment: Enhanced Edition — Pełne polskie audio" data-i18n-content="ogTitle">
+    <meta name="twitter:description" content="Polskie głosy generowane przez AI do Planescape: Torment Enhanced Edition." data-i18n-content="description">
+    <meta name="twitter:image" content="https://blodytrav3l3r.github.io/planescape-torment-polish-voices/assets/social-preview.jpg">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://cdn.displate.com; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com; form-action 'none'">
     <title data-i18n="documentTitle">Planescape: Torment: Enhanced Edition — Pełne polskie audio</title>
     <link rel="preload" href="./assets/fonts/Cinzel-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="preload" href="./assets/fonts/CrimsonPro-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="icon" href="./assets/sigil-voices-mark.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="./styles.css">
-    <script src="./site.js" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=nexus-credit">
+    <script src="./site.js?v=voice-studio-screenshot" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main" data-i18n="skipLink">Przejdź do treści</a>
@@ -20,11 +36,15 @@
         <img class="brand-mark" src="./assets/sigil-voices-mark.svg" alt="">
         <span class="brand-copy"><strong class="brand-title">PLANESCAPE: TORMENT</strong><small class="brand-edition">ENHANCED EDITION</small><span class="brand-tagline" data-i18n="brandTagline">PEŁNE POLSKIE AUDIO</span></span>
       </a>
-      <nav class="main-nav" aria-label="Nawigacja główna" data-i18n-aria-label="mainNavLabel">
+      <button class="menu-toggle" id="menuToggle" type="button" aria-expanded="false" aria-controls="mainNav" aria-label="Otwórz menu nawigacji">
+        <span class="menu-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+      </button>
+      <nav class="main-nav" id="mainNav" aria-label="Nawigacja główna" data-i18n-aria-label="mainNavLabel">
         <div class="nav-links">
           <a href="#projekt" data-i18n="navProject">Projekt</a>
           <a href="#pracownia" data-i18n="navStudio">Pracownia audio</a>
           <a href="#wsparcie" data-i18n="navSupport">Wsparcie</a>
+          <a href="#displate" data-i18n="navDisplate">Displate</a>
         </div>
         <div class="language-switch" role="group" aria-label="Wybór języka" data-i18n-aria-label="languageLabel">
           <button type="button" data-language="pl" aria-pressed="true">PL</button>
@@ -36,12 +56,13 @@
 
     <main id="main">
       <section class="hero" id="top" aria-labelledby="hero-title">
-        <img class="hero-art" src="./assets/sigil-at-dusk.png" alt="Malarska panorama mrocznego, fantastycznego miasta o zmierzchu" data-i18n-alt="heroImageAlt" fetchpriority="high">
+        <img class="hero-art" src="./assets/torment-inspired-backdrop.webp" alt="Malarska panorama Sigil z kamiennymi mostami i samotnym wędrowcem o zmierzchu" data-i18n-alt="heroImageAlt" fetchpriority="high">
         <div class="hero-shade" aria-hidden="true"></div>
         <div class="hero-content wrap">
           <p class="eyebrow"><span class="eyebrow-rule"></span> <span data-i18n="heroEyebrow">NIEKOŃCZĄCA SIĘ OPOWIEŚĆ · POLSKI PROJEKT FANOWSKI</span></p>
           <h1 id="hero-title" data-i18n="heroTitle">Każdy głos<br>ma <em>swoją historię.</em></h1>
           <p class="hero-lede" data-i18n="heroLede">Polskie nagrania do <i>Planescape: Torment Enhanced Edition</i> — tworzone z myślą o świecie, w którym każde słowo zostaje na dłużej.</p>
+          <p class="ai-disclosure" data-i18n="aiDisclosure">Używamy AI do generowania głosów.</p>
           <div class="hero-actions">
             <a class="button button-gold" href="#mod" data-i18n="heroPrimary">Odkryj projekt</a>
             <a class="button button-quiet" href="#pracownia" data-i18n="heroSecondary">Zobacz pracownię audio</a>
@@ -62,6 +83,7 @@
           <div class="intro-copy">
             <p class="lead" data-i18n="projectLead">Projekt przygotowuje polskie nagrania dla polskiej wersji <i>Planescape: Torment Enhanced Edition</i>.</p>
             <p data-i18n="projectBody">Każda kwestia powstaje z uważnością na tekst, nastrój i tożsamość mówiącej postaci. Celem jest doświadczenie, które pozwala na nowo zanurzyć się w jednej z najbardziej niezwykłych opowieści w grach.</p>
+            <p class="project-credit"><span data-i18n="projectCreditPrefix">Projekt polskiego audio powstał dzięki modowi</span> <a href="https://www.nexusmods.com/planescapetormentenhancededition/mods/16" target="_blank" rel="noopener noreferrer" data-i18n="projectCreditLink">Planescape Torment AI voices</a> <span data-i18n="projectCreditSuffix">autorstwa Neverdrak.</span></p>
             <a class="text-link" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="repositoryLink">Zobacz repozytorium projektu</span> <span aria-hidden="true">↗</span></a>
           </div>
         </div>
@@ -86,15 +108,19 @@
 
       <section class="studio-section section" id="pracownia" aria-labelledby="studio-title">
         <div class="wrap studio-grid">
-          <div class="studio-art" aria-hidden="true">
-            <div class="studio-frame">
+          <div class="studio-art">
+            <figure class="studio-real-frame">
+              <img class="studio-screenshot" src="./assets/voice-studio-dashboard.jpg" alt="Zrzut ekranu aplikacji Voice Studio z polskim pulpitem projektu" data-i18n-alt="studioScreenshotAlt" decoding="async">
+              <figcaption class="studio-screenshot-caption" data-i18n="studioScreenshotCaption">Zrzut ekranu bezpośrednio z aplikacji Voice Studio.</figcaption>
+            </figure>
+            <div class="studio-frame" aria-hidden="true">
               <div class="studio-topline"><span>VOICE STUDIO</span><span>PL · PST:EE</span></div>
               <div class="studio-sigil">S</div>
               <div class="waveform" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
               <div class="studio-caption"><span data-i18n="studioArtLabel">PRACOWNIA GŁOSÓW</span><b data-i18n="studioArtCaption">Tekst. Postać. Brzmienie.</b></div>
               <div class="studio-controls"><span>▶</span><div><i></i></div><small>00:08</small></div>
             </div>
-            <span class="studio-stamp" data-i18n="studioStamp">WARSZTAT<br>TWÓRCY</span>
+            <span class="studio-stamp" data-i18n="studioStamp" aria-hidden="true">WARSZTAT<br>TWÓRCY</span>
           </div>
           <div class="studio-copy">
             <div class="section-kicker" data-i18n="studioKicker">02 <span>·</span> ZA KULISAMI</div>
@@ -210,9 +236,9 @@
             <a class="button button-gold release-link is-disabled" data-link="nexus" href="#mod" aria-disabled="true" tabindex="-1"><span data-i18n="nexusButton">Publikacja w przygotowaniu</span></a>
           </div>
           <div class="release-steps" aria-label="Kolejne etapy projektu" data-i18n-aria-label="releaseStepsLabel">
-            <div class="release-step"><span class="step-mark">I</span><div><small data-i18n="stageOneLabel">ETAP 01</small><strong data-i18n="stageOneTitle">Przygotowanie głosów</strong><p data-i18n="stageOneBody">Dobór, generowanie i odsłuch kwestii.</p></div><span class="step-state" data-i18n="stageOneStatus">PRACA TWÓRCZA</span></div>
-            <div class="release-step"><span class="step-mark">II</span><div><small data-i18n="stageTwoLabel">ETAP 02</small><strong data-i18n="stageTwoTitle">Pakowanie moda</strong><p data-i18n="stageTwoBody">Instalator dla Planescape: Torment EE.</p></div><span class="step-state" data-i18n="stageTwoStatus">W PRZYGOTOWANIU</span></div>
-            <div class="release-step"><span class="step-mark">III</span><div><small data-i18n="stageThreeLabel">ETAP 03</small><strong data-i18n="stageThreeTitle">Publikacja na Nexus Mods</strong><p data-i18n="stageThreeBody">Opis, wymagania i pliki do pobrania.</p></div><span class="step-state" data-i18n="stageThreeStatus">WKRÓTCE</span></div>
+            <div class="release-step"><span class="step-mark">I</span><div><small data-i18n="stageOneLabel">ETAP 01</small><strong data-i18n="stageOneTitle">Generowanie głosów AI</strong><p data-i18n="stageOneBody">Lokalna pracownia tworzy i pozwala odsłuchiwać kwestie.</p></div><span class="step-state" data-i18n="stageOneStatus">W TOKU</span></div>
+            <div class="release-step"><span class="step-mark">II</span><div><small data-i18n="stageTwoLabel">ETAP 02</small><strong data-i18n="stageTwoTitle">Pakowanie moda</strong><p data-i18n="stageTwoBody">Odwracalny pakiet WeiDU dla Planescape: Torment EE.</p></div><span class="step-state" data-i18n="stageTwoStatus">W PRZYGOTOWANIU</span></div>
+            <div class="release-step"><span class="step-mark">III</span><div><small data-i18n="stageThreeLabel">ETAP 03</small><strong data-i18n="stageThreeTitle">Publikacja na Nexus Mods</strong><p data-i18n="stageThreeBody">Pliki i instrukcja pojawią się wraz z wydaniem.</p></div><span class="step-state" data-i18n="stageThreeStatus">PO WYDANIU</span></div>
           </div>
         </div>
       </section>
@@ -234,8 +260,46 @@
         </div>
       </section>
 
+      <section class="displate-section section wrap" id="displate" aria-labelledby="displate-title">
+        <div class="section-kicker" data-i18n="displateKicker">09 <span>·</span> PRACE AUTORA</div>
+        <div class="media-heading">
+          <h2 id="displate-title" data-i18n="displateTitle">Fantastyka na <em>metalowych plakatach.</em></h2>
+          <div class="displate-intro-copy">
+            <p data-i18n="displateBody">Poznaj wybrane grafiki i plakaty z mojego profilu Displate. Prezentowane prace zmieniają się losowo — kliknij wybraną, aby zobaczyć ją na Displate.</p>
+            <a class="button button-gold" href="https://displate.com/artist/blodytraveler?art=5bfc245c989af" target="_blank" rel="noopener noreferrer" data-i18n="displateProfileCta">Zobacz wszystkie moje prace</a>
+          </div>
+        </div>
+        <div class="displate-grid" id="displateGrid" aria-label="Wybrane prace autora z profilu Displate" data-i18n-aria-label="displateGridLabel">
+          <p class="displate-fallback" data-i18n="displateFallback" hidden>Otwórz profil autora na Displate i zobacz wszystkie prace.</p>
+          <article class="displate-card">
+            <a class="displate-artwork-link" href="https://displate.com/displate/11554074?art=5bfc245c989af" target="_blank" rel="noopener noreferrer">
+              <img src="https://cdn.displate.com/artwork/2026-12-04/a7cc9ab2-c739-4ff0-9bfd-d5a66f86dcb4.jpg?speedsize=w_480" alt="" loading="lazy" decoding="async" referrerpolicy="strict-origin-when-cross-origin">
+              <span class="displate-artwork-title">Cybernetic Oni Mask Warrior Portrait</span>
+              <span class="displate-artwork-action" data-i18n="displateArtworkAction">Zobacz plakat na Displate</span>
+            </a>
+          </article>
+          <article class="displate-card">
+            <a class="displate-artwork-link" href="https://displate.com/displate/11554086?art=5bfc245c989af" target="_blank" rel="noopener noreferrer">
+              <img src="https://cdn.displate.com/artwork/2026-12-04/4942eb13-7797-4116-8d9e-f8159548e8d1.jpg?speedsize=w_480" alt="" loading="lazy" decoding="async" referrerpolicy="strict-origin-when-cross-origin">
+              <span class="displate-artwork-title">Dark Fallen Angel Warrior with Sword</span>
+              <span class="displate-artwork-action" data-i18n="displateArtworkAction">Zobacz plakat na Displate</span>
+            </a>
+          </article>
+          <article class="displate-card">
+            <a class="displate-artwork-link" href="https://displate.com/displate/11554080?art=5bfc245c989af" target="_blank" rel="noopener noreferrer">
+              <img src="https://cdn.displate.com/artwork/2026-12-04/ed6a9668-3f9f-4193-b26b-3bb7855bbf99.jpg?speedsize=w_480" alt="" loading="lazy" decoding="async" referrerpolicy="strict-origin-when-cross-origin">
+              <span class="displate-artwork-title">Cybernetic Anime Warrior Portrait</span>
+              <span class="displate-artwork-action" data-i18n="displateArtworkAction">Zobacz plakat na Displate</span>
+            </a>
+          </article>
+        </div>
+        <div class="displate-actions">
+          <button class="button button-outline" id="displateShuffle" type="button" data-i18n="displateShuffle" hidden>Losuj inne prace</button>
+        </div>
+      </section>
+
       <section class="closing-section" aria-labelledby="closing-title">
-        <img src="./assets/sigil-at-dusk.png" alt="" loading="lazy">
+        <img src="./assets/torment-inspired-backdrop.webp" alt="" loading="lazy">
         <div class="closing-shade" aria-hidden="true"></div>
         <div class="closing-content wrap">
           <span class="closing-star" aria-hidden="true">✦</span>
@@ -254,5 +318,23 @@
       </div>
       <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
     </footer>
+
+    <div class="quick-nav is-visible" id="quickNav">
+      <nav class="quick-nav-menu" id="quickNavMenu" aria-label="Szybkie przejście do sekcji" data-i18n-aria-label="quickNavLabel" inert>
+        <a href="#top" data-i18n="quickNavTop">Wróć na górę</a>
+        <a href="#projekt" data-i18n="navProject">Projekt</a>
+        <a href="#pracownia" data-i18n="navStudio">Pracownia audio</a>
+        <a href="#galeria" data-i18n="navGallery">Galeria</a>
+        <a href="#film" data-i18n="navVideo">Film</a>
+        <a href="#probki-audio" data-i18n="navAudioSamples">Próbki audio</a>
+        <a href="#zglos-blad" data-i18n="navReport">Zgłoś błąd</a>
+        <a href="#mod" data-i18n="navMod">Mod i instalacja</a>
+        <a href="#wsparcie" data-i18n="navSupport">Wsparcie</a>
+        <a href="#displate" data-i18n="navDisplate">Displate</a>
+      </nav>
+      <button class="quick-nav-toggle" id="quickNavToggle" type="button" aria-expanded="false" aria-controls="quickNavMenu" aria-label="Otwórz menu sekcji">
+        <span aria-hidden="true">↑</span>
+      </button>
+    </div>
   </body>
 </html>

@@ -1,0 +1,120 @@
+# Referencja API Voice Studio
+
+API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszystkie przykłady zakładają działający serwer pod `http://127.0.0.1:8765`. FastAPI Swagger UI, ReDoc i endpoint OpenAPI są wyłączone. Serwer wiąże się z loopback, a metody `POST`, `PUT`, `PATCH` i `DELETE` wymagają zgodnego lokalnego nagłówka `Origin`.
+
+## Konwencje
+
+- Dane wejściowe i wyjściowe JSON są kodowane jako UTF-8.
+- Identyfikator `line_id` wskazuje kwestię w manifeście; `strref` wskazuje wpis TLK, który może być współdzielony przez kilka kwestii.
+- `speaker_id` to stabilny identyfikator postaci. Specjalny profil narratora ma identyfikator `narrator`.
+- Błędy zwracają status HTTP i zwykle obiekt `{"detail":"..."}`. Endpointy mogą zwrócić `400` dla nieprawidłowych danych, `403` dla żądań spoza lokalnego Origin, `404` dla nieznanych zasobów, `409` dla konfliktu stanu i `413` dla zbyt dużego pliku.
+- Zadania długotrwałe zwracają identyfikator, a klient pobiera ich stan osobnym endpointem.
+
+## Stan projektu i model
+
+| Metoda i ścieżka | Zastosowanie |
+| --- | --- |
+| `GET /api/summary` | Liczniki dialogów, postaci, audio, zatwierdzeń, zaznaczeń, braków tekstu i statystyki grup. |
+| `GET /api/report` | Raport manifestu i konflikty StrRef/ResRef, jeśli raport jest dostępny. |
+| `GET /api/runtime` | Stan modelu, urządzenia, pamięci i statystyki generowania. |
+| `GET /api/server/logs?limit=50` | Ostatnie wpisy z lokalnego bufora generowania; `limit` ma zakres 1–100. |
+| `GET /api/voice-settings/quality` | Globalna liczba kroków jakości. |
+| `PUT /api/voice-settings/quality` | Ustawia globalne `inference_steps` (liczba całkowita 4–50); odrzuca zmianę w trakcie generowania. |
+| `PUT /api/model/engine` | Ustawia `engine_id`: `voxcpm2` albo `reverb`. Przykład: `{"engine_id":"voxcpm2"}`. |
+| `POST /api/model/load` | Rozpoczyna ładowanie wskazanego silnika; zwraca stan `loading` lub `loaded`. |
+| `DELETE /api/model` | Zwalnia model z pamięci GPU, jeśli nie ma aktywnego zadania. |
+
+## Postacie i kwestie
+
+| Metoda i ścieżka | Parametry / treść | Zastosowanie |
+| --- | --- | --- |
+| `GET /api/characters` | — | Lista postaci z licznikami, profilem głosu, biblioteką próbek i audytem referencji. |
+| `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Stronicowana lista dialogów. `audio_status` to `review` albo `approved`; `page_size` 1–100 (domyślnie 35). Odpowiedź zawiera `items`, `total`, `pages` i bieżące parametry strony. |
+| `PUT /api/dialogues/{line_id}/translation` | `{"text":"..."}` lub `{"excluded":true}` | Zapisuje tekst roboczy dla StrRefu albo wyklucza/przywraca go w paczce. Tekst ma maksymalnie 4000 znaków i nie może być pusty ani placeholderem. |
+| `PUT /api/selection` | `{"ids":["..."],"selected":true}` lub `{"speaker_id":"dakkon","selected":true}` | Zaznacza/odznacza wskazane kwestie albo kwalifikujące się kwestie postaci. Zwraca liczbę zaznaczeń, pominięte pozycje i podsumowanie postaci. |
+| `PUT /api/selection/without-audio` | Filtry dialogów: `speaker_id`, `group_id`, `q`, `missing_only`, `long_resref_only`, `audio_status` | Zaznacza pasujące kwestie bez polskiego audio. Zakres odpowiada filtrom interfejsu. |
+| `DELETE /api/selection` | — | Czyści wszystkie zaznaczenia. |
+
+## Profile i biblioteka głosów
+
+| Metoda i ścieżka | Parametry / treść | Zastosowanie |
+| --- | --- | --- |
+| `GET /api/voices/{speaker_id}` | — | Zwraca profil i aktywną referencję głosu postaci/Narratora. |
+| `PUT /api/voices/{speaker_id}/reference` | `line_id` lub `filename`, opcjonalnie `transcript`, `reference_language` i ustawienia profilu | Przypisuje referencję z moda albo zapisany plik jako aktywną. |
+| `GET /api/voices/{speaker_id}/reference-options` | `include_all`, `query`, `offset`, `limit` | Zwraca rekomendowane referencje; katalog pełny jest używany przy `include_all=true` oraz dla Narratora. `limit` 1–100. |
+| `GET /api/voices/{speaker_id}/reference-audio` | `query`, `offset`, `limit` | Przeszukuje i stronicuje nagrania źródłowe moda. |
+| `POST /api/voices/{speaker_id}/upload` | `multipart/form-data`: `file`, `transcript`, `reference_language` i parametry głosu | Zapisuje WAV/OGG/FLAC jako własną aktywną referencję. Limit 50 MB. |
+| `POST /api/voices/{speaker_id}/samples/import` | `multipart/form-data`: `file`, opcjonalnie `transcript`, `reference_language` | Importuje plik do biblioteki postaci bez aktywowania go. Audio jest normalizowane do WAV. |
+| `POST /api/voices/{speaker_id}/samples` | JSON: `text`, opcjonalnie `preview` i parametry głosu | Generuje nową próbkę i zapisuje ją w bibliotece; `preview=true` tworzy krótszy podgląd. |
+| `POST /api/voices/{speaker_id}/samples/current` | — | Zapisuje aktywną referencję jako pozycję biblioteki, jeśli spełnia warunki endpointu. |
+| `POST /api/voices/{speaker_id}/samples/{sample_id}/activate` | — | Ustawia wskazaną próbkę z biblioteki jako aktywną referencję generatora. |
+| `POST /api/voices/{speaker_id}/samples/assign` | JSON: `source_speaker_id`, `sample_id` | Przypisuje postaci próbkę należącą do innej postaci lub Narratora bez kopiowania pliku; ustawienia profilu pozostają po stronie odbiorcy. |
+| `DELETE /api/voices/{speaker_id}/samples/{sample_id}` | — | Usuwa wpis próbki i próbuje skasować jej lokalne audio; zwraca `409`, jeśli próbka jest aktywnym głosem któregokolwiek profilu. W razie problemu z czyszczeniem zwraca `cleanup_warning`. |
+| `GET /api/voices/{speaker_id}/samples/{sample_id}/audio` | Obsługuje żądanie audio i zakres bajtów | Odtwarza plik próbki z biblioteki. |
+| `PUT /api/voices/{speaker_id}/settings` | Parametry głosu (m.in. `mode`, `accent`, `pitch`, `timbre`, `style`, `inference_steps`, `cfg_value`, retry i ustawienia Reverb) | Zapisuje ustawienia profilu postaci. |
+| `POST /api/voices/{speaker_id}/trim` | JSON: `start_seconds`, `end_seconds`, opcjonalnie `source_line_id`, `transcript` i ustawienia | Tworzy nową próbkę WAV z wybranego wycinka audio 1–30 s. |
+
+Przykład zapisu referencji z kwestii moda:
+
+```json
+{
+  "line_id": "<line-id>",
+  "transcript": "Dokładny tekst wypowiedzi",
+  "reference_language": "en"
+}
+```
+
+`reference_language` powinien wskazywać język rzeczywistej próbki; dla polskiego ustaw `pl`. Reverb-TTS wymaga dokładnej transkrypcji referencji. Szczegóły walidacji parametrów są w implementacji serwera; interfejs ogranicza użytkownika do wartości dopuszczonych dla aktualnego silnika.
+
+## Odsłuch i zatwierdzanie
+
+| Metoda i ścieżka | Parametry / treść | Zastosowanie |
+| --- | --- | --- |
+| `PUT /api/review/{line_id}` | `{"approved":true}` lub `false` | Zatwierdza lub cofa zatwierdzenie pojedynczego aktualnego pliku audio. Nie pozwala zatwierdzić kwestii bez audio albo właśnie generowanej. |
+| `POST /api/review/bulk` | `{"scope":"selected"}` albo zakres `speaker`/`group` z odpowiednim `speaker_id`/`group_id` | Zatwierdza aktualne, zapisane audio w wybranym zakresie. Nieaktualne, brakujące i generowane pliki są pomijane. |
+| `GET /api/media/original/{line_id}` | Nagłówek `Range` opcjonalny | Odtwarza audio źródłowe z moda. |
+| `GET /api/media/generated/{line_id}` | Nagłówek `Range` opcjonalny | Odtwarza wygenerowany polski plik WAV. |
+| `GET /api/media/voice/{speaker_id}` | Nagłówek `Range` opcjonalny | Odtwarza aktualną referencję głosu. |
+
+## Generowanie
+
+| Metoda i ścieżka | Parametry / treść | Zastosowanie |
+| --- | --- | --- |
+| `POST /api/generation` | Opcjonalne `{"ids":["line-id"]}`; brak lub pusta lista oznacza bieżące zaznaczenie. | Rozpoczyna jedno zadanie generowania. Zwraca `job_id` i liczbę pozycji. |
+| `GET /api/generation/active` | — | Odnajduje aktywne zadanie; zwraca `{"job":null}` albo bieżący obiekt postępu. |
+| `GET /api/generation/{job_id}` | — | Zwraca stan i postęp zadania: `state`, `completed`, `total`, `failed`, `current`, pozostałe pozycje, czas, ETA i liczniki tokenów. |
+| `POST /api/generation/{job_id}/cancel` | — | Zleca przerwanie. Odpowiedź może mieć stan `cancelling` zanim aktywna, niedokończona kwestia zostanie odrzucona. |
+
+Dozwolone stany zadania obejmują `queued`, `running`, `cancelling` oraz stany końcowe `completed`, `completed_with_errors`, `failed`, `cancelled`. Postęp zadania jest przechowywany w pamięci procesu, a nie w pliku stanu.
+
+## Eksport paczki
+
+| Metoda i ścieżka | Zastosowanie |
+| --- | --- |
+| `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. |
+| `POST /api/package/build` | Rozpoczyna budowanie paczki, jeżeli `ready=true`; zwraca `job_id` i `total`. |
+| `GET /api/package/build/{job_id}` | Zwraca stan budowania i adres pobrania po ukończeniu. |
+| `GET /api/package/download/{filename}` | Pobiera ukończony ZIP z katalogu paczek. Nazwa musi pasować do wzorca generowanego przez aplikację. |
+
+## Przykłady PowerShell
+
+Odczyt podsumowania i gotowości paczki:
+
+```powershell
+$base = "http://127.0.0.1:8765"
+Invoke-RestMethod "$base/api/summary"
+Invoke-RestMethod "$base/api/package/readiness"
+```
+
+Modyfikujące żądania zewnętrzne wobec przeglądarki muszą podać zgodny lokalny `Origin`:
+
+```powershell
+$headers = @{ Origin = $base }
+Invoke-RestMethod "$base/api/selection" `
+  -Method Put `
+  -Headers $headers `
+  -ContentType "application/json" `
+  -Body '{"ids":["<line-id>"],"selected":true}'
+```
+
+Wartość `<line-id>` należy odczytać z `GET /api/dialogues`; nawiasy ostrokątne w przykładzie są tylko symbolem zastępczym.

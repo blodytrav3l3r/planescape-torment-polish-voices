@@ -1,0 +1,7 @@
+fastapi==0.165.2
+httpx==0.29.0
+numpy==2.4.6
+pytest==9.2.0
+python-multipart==0.0.34
+scipy==1.17.1
+soundfile==0.14.0
