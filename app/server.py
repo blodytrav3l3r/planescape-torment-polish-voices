@@ -821,6 +821,7 @@ def reference_candidates(speaker_id: str, limit: int = 12) -> list[dict[str, Any
 def reference_audio_catalog(speaker_id: str, query: str = "", offset: int = 0, limit: int = 60) -> dict[str, Any]:
     normalized_query = query.strip().casefold()
     mod_root = MOD_ROOT.resolve()
+    state = state_snapshot()
     source_lines = LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER.get(speaker_id, [])
     candidates = []
     for line in source_lines:
@@ -830,7 +831,8 @@ def reference_audio_catalog(speaker_id: str, query: str = "", offset: int = 0, l
         if not audio_path.is_relative_to(mod_root) or not audio_path.is_file():
             continue
         source_speaker = line.get("speaker_name", "") if speaker_id == NARRATOR_PROFILE_ID else ""
-        searchable = f"{source_speaker} {line['strref']} {line.get('resref') or ''} {line.get('english_text') or ''}".casefold()
+        polish_text = effective_polish_text(line, state)
+        searchable = f"{source_speaker} {line['strref']} {line.get('resref') or ''} {line.get('english_text') or ''} {polish_text}".casefold()
         if normalized_query and normalized_query not in searchable:
             continue
         source_speaker_id = line["speaker_id"] if speaker_id == NARRATOR_PROFILE_ID else speaker_id
@@ -845,6 +847,7 @@ def reference_audio_catalog(speaker_id: str, query: str = "", offset: int = 0, l
             "strref": line["strref"],
             "resref": line.get("resref"),
             "english_text": line.get("english_text", ""),
+            "polish_text": effective_polish_text(line, state),
             "suggested_transcript": suggested_character_transcript(line),
             "quality": quality["status"],
             "quality_message": quality["message"],

@@ -77,6 +77,7 @@
 .voice-reference-actions{display:grid;gap:6px;min-width:145px}
 .voice-reference-actions .button{white-space:normal}
 .voice-reference-option p{margin:0;color:#c5cec5;font-size:11px;line-height:1.45}
+.voice-reference-text{display:grid;gap:3px}.voice-reference-option .voice-reference-text small{color:#d0b16c;font:8px var(--mono);letter-spacing:.1em}.voice-reference-option .voice-reference-polish p{color:#e5e8df}
 .voice-reference-option small{color:#849087;font:9px var(--mono)}
 .voice-settings-view .voice-profile .voice-reference-option audio{height:36px;width:100%;max-width:100%}
 .voice-trim-panel{flex-basis:100%;display:grid;gap:10px;padding:12px;border:1px solid #45513f;border-radius:5px;background:linear-gradient(135deg,#1b241e,#171d19)}
