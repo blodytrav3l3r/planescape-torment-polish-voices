@@ -555,6 +555,26 @@ def test_update_release_requires_a_saved_base_and_a_higher_semver(monkeypatch, t
     assert huge_semver.status_code == 400
 
 
+def test_package_build_starts_without_running_full_readiness_scan_in_request(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {})
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    monkeypatch.setattr(server, "package_readiness", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("readiness must run in worker")))
+    monkeypatch.setattr(server, "start_package_worker", lambda _job_id: None)
+
+    client_request_id = "a" * 32
+    response = api_client().post("/api/package/build", json={"version": "1.0.0", "client_request_id": client_request_id}, headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+    job = server.package_build_status(response.json()["job_id"])
+    assert job["state"] == "queued"
+    assert job["total"] == len(server.canonical_package_lines())
+    assert job["client_request_id"] == client_request_id
+    assert "zadanie przyjęte" in job["events"][0]["message"].lower()
+
+
 def test_package_build_isolated_worker_failure_stays_visible_to_api(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     package_root = tmp_path / "packages"
@@ -644,6 +664,25 @@ def test_package_build_job_list_shows_incomplete_jobs_only(monkeypatch, tmp_path
 
     assert response.status_code == 200
     assert {job["state"] for job in response.json()["jobs"]} == {"running", "failed"}
+
+
+def test_package_build_job_list_can_recover_completed_job_by_request_id(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    jobs = [
+        {"id": "5" * 32, "state": "completed", "queued_at": time.time(), "version": "1.2.0", "client_request_id": "a" * 32},
+        {"id": "6" * 32, "state": "completed", "queued_at": time.time() - 20, "version": "1.2.0", "client_request_id": "b" * 32},
+        {"id": "7" * 32, "state": "completed", "queued_at": time.time() + 3, "version": "1.1.0", "client_request_id": "c" * 32},
+    ]
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job["id"]: job for job in jobs})
+    for job in jobs:
+        server.persist_package_job(job)
+
+    response = api_client().get(f"/api/package/jobs?request_id={'a' * 32}")
+
+    assert response.status_code == 200
+    assert [job["id"] for job in response.json()["jobs"]] == ["5" * 32]
 
 
 def test_cancel_package_build_marks_job_and_writes_worker_signal(monkeypatch, tmp_path):
@@ -1149,6 +1188,48 @@ def test_setting_a_clean_voice_reference_updates_the_audit(monkeypatch, tmp_path
     assert response.status_code == 200
     assert response.json()["reference_audit"]["status"] == "clean_dialogue"
     assert response.json()["reference_audit"]["line_id"] == option["line_id"]
+
+
+def test_resetting_voice_reference_restores_default_without_losing_voice_controls_or_samples(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    speaker_id = "circlez"
+    default = server.default_reference(speaker_id)
+    preserved_samples = [{"id": "saved-sample", "text": "Zapisana próbka", "language": "pl"}]
+    server.update_state(lambda state: {
+        **state,
+        "voice_profiles": {
+            **state["voice_profiles"],
+            speaker_id: {
+                "kind": "upload",
+                "filename": "custom.wav",
+                "transcript": "Custom reference",
+                "reference_language": "en",
+                "controls": {"timbre": "chropowaty", "style": "spokojnie"},
+            },
+        },
+        "voice_samples": {**state["voice_samples"], speaker_id: preserved_samples},
+    })
+
+    response = api_client().delete(f"/api/voices/{speaker_id}/reference", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["voice_reference"]["kind"] == "mod"
+    assert response.json()["voice_reference"]["line_id"] == default["line_id"]
+    assert response.json()["voice_reference"]["controls"]["timbre"] == "chropowaty"
+    assert response.json()["profile_is_custom"] is False
+    assert server.state_snapshot()["voice_samples"][speaker_id] == preserved_samples
+
+
+def test_narrator_cannot_be_reset_to_a_nonexistent_default_voice_reference(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    server.update_state(lambda state: {
+        **state,
+        "voice_profiles": {"narrator": {"kind": "upload", "filename": "narrator.wav", "controls": {}}},
+    })
+
+    response = api_client().delete("/api/voices/narrator/reference", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 409
 
 
 def test_voice_upload_rejects_non_audio_and_oversized_data(monkeypatch, tmp_path):

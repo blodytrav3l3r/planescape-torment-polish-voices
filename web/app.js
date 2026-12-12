@@ -65,6 +65,8 @@ const ui = {
   longResrefOnly: false,
   audioStatus: "",
   audioLibraryPage: 1,
+  voicePatternPage: 1,
+  voicePatternPages: 1,
   audioLibraryPages: 1,
   audioLibraryRequestId: 0,
   audioLibraryProgressTimer: 0,
@@ -108,15 +110,81 @@ const formatDuration = (seconds) => {
 const formatGigabytes = (bytes) => Number.isFinite(bytes) ? (bytes / (1024 ** 3)).toLocaleString(currentLocale(), { maximumFractionDigits: 1 }) + " GB" : "—";
 const formatAudioSize = (bytes) => Number.isFinite(bytes) ? bytes >= 1024 ** 3 ? (bytes / (1024 ** 3)).toLocaleString(currentLocale(), { maximumFractionDigits: 2 }) + " GB" : (bytes / (1024 ** 2)).toLocaleString(currentLocale(), { maximumFractionDigits: 1 }) + " MB" : "—";
 
-async function api(path, options) {
+function requestedPage(input, pageCount, currentPage) {
+  const page = Number(input.value);
+  if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) {
+    input.value = String(currentPage);
+    return null;
+  }
+  return page;
+}
+
+function bindPageJump(inputId, buttonId, getPageCount, getCurrentPage, navigate) {
+  const input = byId(inputId);
+  const goToPage = () => {
+    const page = requestedPage(input, getPageCount(), getCurrentPage());
+    if (page !== null) navigate(page);
+  };
+  byId(buttonId).addEventListener("click", goToPage);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      goToPage();
+    }
+  });
+}
+
+async function api(path, options, onProgress) {
+  onProgress?.(0);
   const response = await fetch(path, options);
+  onProgress?.(35);
   const data = await response.json().catch(() => ({}));
+  onProgress?.(75);
   if (!response.ok) {
     const error = new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
     error.status = response.status;
     throw error;
   }
   return data;
+}
+
+async function apiWithProgressStream(path, onProgress) {
+  const response = await fetch(path);
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
+  }
+  if (!response.body) throw new Error(localizedText("Serwer nie udostępnił strumienia postępu."));
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result;
+  let completed = false;
+  const processEvent = (block) => {
+    const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+    if (!data) return;
+    const event = JSON.parse(data);
+    if (event.type === "progress") {
+      const percent = event.total > 0 ? Math.min(99, Math.floor((event.completed / event.total) * 100)) : 0;
+      onProgress?.(percent);
+    } else if (event.type === "complete") {
+      result = event.result;
+      completed = true;
+    } else if (event.type === "error") {
+      throw new Error(localizedText(event.message || "Nie udało się wczytać danych modułu."));
+    }
+  };
+  while (true) {
+    const chunk = await reader.read();
+    buffer += decoder.decode(chunk.value || new Uint8Array(), { stream: !chunk.done });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() || "";
+    blocks.forEach(processEvent);
+    if (chunk.done) break;
+  }
+  if (buffer.trim()) processEvent(buffer);
+  if (!completed) throw new Error(localizedText("Serwer przerwał przesyłanie postępu przed końcem wczytywania."));
+  return result;
 }
 
 function audioOutputProfileFromForm() {
@@ -242,12 +310,19 @@ async function loadAudioLibrary() {
   try {
     const result = await api(`/api/audio/library?${params}`);
     if (requestId !== ui.audioLibraryRequestId) return;
+    if (ui.audioLibraryPage > result.pages) {
+      ui.audioLibraryPages = result.pages;
+      ui.audioLibraryPage = result.pages;
+      return await loadAudioLibrary();
+    }
     ui.audioLibraryItems = result.items;
     ui.audioLibraryPages = result.pages;
     ui.audioLibraryTotal = result.total;
     pruneAudioVersionSelection(result.items);
     byId("audioLibraryCount").textContent = `${formatNumber(result.total)} plików`;
     byId("audioLibraryPage").textContent = `Strona ${formatNumber(result.page)} z ${formatNumber(result.pages)}`;
+    byId("audioLibraryPageInput").value = String(result.page);
+    byId("audioLibraryPageInput").max = String(result.pages);
     byId("audioLibraryPrevious").disabled = result.page <= 1;
     byId("audioLibraryNext").disabled = result.page >= result.pages;
     renderAudioLibraryRows(result.items);
@@ -847,8 +922,11 @@ function groupLabel(groupId) {
   return labels[groupId] || "WSZYSTKIE GRUPY";
 }
 
-async function refreshSummary() {
-  ui.summary = await api("/api/summary");
+async function refreshSummary(onProgress) {
+  ui.summary = onProgress
+    ? await apiWithProgressStream("/api/summary/progress", (percent) => onProgress(Math.round(percent * 0.9)))
+    : await api("/api/summary");
+  onProgress?.(90);
   const data = ui.summary;
   const percent = data.total ? Math.round((data.completed / data.total) * 100) : 0;
   byId("progressFill").style.width = percent + "%";
@@ -870,6 +948,7 @@ async function refreshSummary() {
   ui.selected = data.selected;
   renderSelectionCount();
   renderBulkReviewControls();
+  onProgress?.(100);
 }
 
 function renderRuntime(data) {
@@ -950,17 +1029,21 @@ function renderRuntime(data) {
   document.querySelector(".runtime-panel").dataset.status = status;
 }
 
-async function refreshRuntime() {
+async function refreshRuntime(onProgress) {
   const requestId = ++ui.runtimeRequestId;
   try {
-    const data = await api("/api/runtime");
-    if (requestId === ui.runtimeRequestId) renderRuntime(data);
+    const data = await api("/api/runtime", undefined, onProgress);
+    if (requestId === ui.runtimeRequestId) {
+      renderRuntime(data);
+      onProgress?.(100);
+    }
   } catch (error) {
     if (requestId === ui.runtimeRequestId) {
       byId("modelStatePill").dataset.status = "error";
       byId("modelStateText").textContent = "Brak statusu modelu";
       byId("modelStateDetail").textContent = error.message;
     }
+    if (onProgress) throw error;
   } finally {
     if (requestId === ui.runtimeRequestId) {
       window.clearTimeout(ui.runtimeTimer);
@@ -969,11 +1052,12 @@ async function refreshRuntime() {
   }
 }
 
-async function refreshProjectVoiceQuality() {
-  const data = await api("/api/voice-settings/quality");
+async function refreshProjectVoiceQuality(onProgress) {
+  const data = await api("/api/voice-settings/quality", undefined, onProgress);
   ui.globalInferenceSteps = data.inference_steps;
   byId("projectVoiceSteps").value = String(data.inference_steps);
   byId("projectVoiceStepsValue").textContent = String(data.inference_steps);
+  onProgress?.(100);
 }
 
 async function applyProjectVoiceQuality() {
@@ -1089,14 +1173,17 @@ function updateClearFiltersButton() {
   byId("clearFiltersButton").hidden = !active;
 }
 
-async function refreshPackageReadiness() {
-  const data = await api("/api/package/readiness");
+async function refreshPackageReadiness(onProgress) {
+  const data = onProgress
+    ? await apiWithProgressStream("/api/package/readiness/progress", onProgress)
+    : await api("/api/package/readiness");
   ui.packageReady = Boolean(data.ready);
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
   byId("packageReadiness").textContent = data.ready
     ? formatNumber(data.included) + " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded) + ". Można zbudować instalator."
     : "Do paczki: " + formatNumber(data.included) + " · cisza: " + formatNumber(data.silent) + " · brak tekstu: " + formatNumber(data.missing_text) + " · brak audio: " + formatNumber(data.missing_audio) + " · wykluczone: " + formatNumber(data.excluded) + ". " + blockerText;
   updatePackageReleaseControls(data.ready);
+  onProgress?.(100);
 }
 
 function updatePackageReleaseControls(ready = ui.packageReady) {
@@ -1183,7 +1270,7 @@ function renderPackageBuildJobs() {
     return;
   }
   const stateLabels = { queued: "Oczekuje", running: "W toku", cancelling: "Anulowanie…", cancelled: "Anulowana", failed: "Nieudana" };
-  const stageLabels = { queued: "Oczekuje na uruchomienie", preparing: "Sprawdzanie gotowości", building: "Przygotowywanie plików", manifest: "Weryfikacja manifestu", archiving: "Archiwizowanie", verifying: "Weryfikacja paczki", publishing: "Publikowanie wydania", cancelled: "Anulowano", failed: "Błąd kompilacji" };
+  const stageLabels = { queued: "Oczekuje na uruchomienie", starting: "Uruchamianie workera i wczytywanie danych", preparing: "Sprawdzanie gotowości", building: "Przygotowywanie plików", manifest: "Weryfikacja manifestu", archiving: "Archiwizowanie", verifying: "Weryfikacja paczki", publishing: "Publikowanie wydania", cancelled: "Anulowano", failed: "Błąd kompilacji" };
   byId("packageBuildJobs").innerHTML = jobs.map((job) => {
     const active = ["queued", "running", "cancelling"].includes(job.state);
     const progress = job.state === "completed" ? 100 : Math.min(99, Math.max(0, Math.round((Number(job.completed || 0) / Math.max(1, Number(job.total || 0))) * 90)));
@@ -1194,10 +1281,14 @@ function renderPackageBuildJobs() {
       : job.current?.strref
         ? `<p>${escapeHtml(localizedText("Aktualnie:"))} STRREF ${escapeHtml(job.current.strref)} · ${escapeHtml(job.current.speaker || "")}</p>`
         : "";
+    const events = Array.isArray(job.events) ? job.events.slice(-12) : [];
+    const log = events.length
+      ? `<details class="package-task-log"><summary>${escapeHtml(localizedText("Logi kompilacji"))} · ${formatNumber(job.event_count || events.length)}</summary><ol>${events.map((event) => `<li class="${event.level === "error" ? "is-error" : ""}"><time>${escapeHtml(event.time || "")}</time><span>${escapeHtml(localizedText(String(event.message || "")))}</span></li>`).join("")}</ol></details>`
+      : "";
     const cancelButton = active
       ? `<button type="button" class="button button-quiet" data-package-cancel="${escapeHtml(job.id)}" ${job.state === "cancelling" || job.stage === "publishing" ? "disabled" : ""}>${escapeHtml(localizedText(job.stage === "publishing" ? "Publikowanie · nie można anulować" : "Anuluj kompilację"))}</button>`
       : `<button type="button" class="button button-danger" data-package-delete="${escapeHtml(job.id)}">${escapeHtml(localizedText("Usuń zadanie i pliki robocze"))}</button>`;
-    return `<article class="package-task-card" data-state="${escapeHtml(job.state)}"><div class="package-task-heading"><div><strong>v${escapeHtml(job.version || "—")}</strong><span>${escapeHtml(job.release_type === "update" ? localizedText("Aktualizacja") : localizedText("Pełne wydanie"))}</span></div><span class="package-task-state">${escapeHtml(localizedText(stateLabels[job.state] || job.state))}</span></div><div class="package-task-meta"><span>${escapeHtml(date)}</span><span>${escapeHtml(localizedText(stage))}</span><span>${formatNumber(job.completed || 0)} / ${formatNumber(job.total || 0)} ${escapeHtml(localizedText("kwestii"))}</span></div><div class="package-task-progress"><span style="width:${progress}%"></span></div>${detail}<div class="package-task-actions">${cancelButton}</div></article>`;
+    return `<article class="package-task-card" data-state="${escapeHtml(job.state)}"><div class="package-task-heading"><div><strong>v${escapeHtml(job.version || "—")}</strong><span>${escapeHtml(job.release_type === "update" ? localizedText("Aktualizacja") : localizedText("Pełne wydanie"))}</span></div><span class="package-task-state">${escapeHtml(localizedText(stateLabels[job.state] || job.state))}</span></div><div class="package-task-meta"><span>${escapeHtml(date)}</span><span>${escapeHtml(localizedText(stage))}</span><span>${formatNumber(job.completed || 0)} / ${formatNumber(job.total || 0)} ${escapeHtml(localizedText("kwestii"))}</span></div><div class="package-task-progress"><span style="width:${progress}%"></span></div>${detail}${log}<div class="package-task-actions">${cancelButton}</div></article>`;
   }).join("");
   byId("packageBuildJobs").querySelectorAll("[data-package-cancel]").forEach((button) => button.addEventListener("click", () => cancelPackageBuild(button.dataset.packageCancel)));
   byId("packageBuildJobs").querySelectorAll("[data-package-delete]").forEach((button) => button.addEventListener("click", () => deletePackageBuild(button.dataset.packageDelete)));
@@ -1245,10 +1336,13 @@ async function initializePackageStudio() {
   await Promise.all([refreshPackageReadiness(), refreshPackageReleases(), refreshPackageBuildJobs()]);
 }
 
-async function refreshCharacters() {
-  ui.characters = await api("/api/characters");
+async function refreshCharacters(onProgress) {
+  ui.characters = onProgress
+    ? await apiWithProgressStream("/api/characters/progress", (percent) => onProgress(Math.round(percent * 0.85)))
+    : await api("/api/characters");
+  onProgress?.(88);
   try {
-    ui.narratorProfile = await api("/api/voices/narrator");
+    ui.narratorProfile = await api("/api/voices/narrator", undefined, onProgress ? (percent) => onProgress(88 + Math.round(percent * 0.1)) : undefined);
   } catch (error) {
     ui.narratorProfile = null;
     showToast("Obsada jest dostępna, ale serwer nie obsługuje jeszcze profilu narratora. Uruchom ponownie pracownię.", true);
@@ -1256,6 +1350,7 @@ async function refreshCharacters() {
   renderCharacters();
   renderVoiceProfile();
   renderVoiceLibrary();
+  onProgress?.(100);
 }
 
 function renderCharacters() {
@@ -1442,7 +1537,8 @@ function renderVoiceProfile() {
   const audit = character.reference_audit || character.voice_reference_audit || { status: "missing", message: "Brak oceny próbki." };
   byId("voiceAvatar").textContent = isNarrator ? "N" : character.speaker_name.slice(0, 1).toLocaleUpperCase("pl-PL");
   byId("voiceName").textContent = isNarrator ? "Narrator" : character.speaker_name;
-  byId("voiceSourceLabel").textContent = profile.kind === "upload" ? "Własna próbka referencyjna" : profile.kind === "missing" ? "Brak próbki referencyjnej" : "Próbka z angielskiego moda";
+  const fromGame = profile.kind === "game_pl";
+  byId("voiceSourceLabel").textContent = fromGame ? localizedText("Polski dubbing z gry") + " · " + profile.game_resref : profile.kind === "upload" ? "Własna próbka referencyjna" : profile.kind === "missing" ? "Brak próbki referencyjnej" : "Próbka z angielskiego moda";
   renderVoiceReferenceAudit(audit, isNarrator, Boolean(profile.kind && profile.kind !== "missing"));
   const optionsPanel = byId("voiceReferenceOptions");
   if (ui.referenceOptionsSpeakerId !== character.speaker_id) {
@@ -1451,8 +1547,8 @@ function renderVoiceProfile() {
   }
   byId("voiceTranscript").value = profile.transcript || "";
   byId("referenceLanguage").value = profile.reference_language || "en";
-  byId("referenceLanguage").disabled = profile.kind === "mod";
-  byId("referenceLanguage").title = profile.kind === "mod" ? "Nagrania z angielskiej wersji moda mają język referencji en." : "Wybierz język, w którym nagrano próbkę referencyjną.";
+  byId("referenceLanguage").disabled = fromGame || profile.kind === "mod";
+  byId("referenceLanguage").title = fromGame ? localizedText("Polski dubbing z gry") : profile.kind === "mod" ? "Nagrania z angielskiej wersji moda mają język referencji en." : "Wybierz język, w którym nagrano próbkę referencyjną.";
   const controls = profile.controls || { mode: "controlled", accent: "polish", pitch: "natural", timbre: "", style: "", inference_steps: ui.globalInferenceSteps, cfg_value: 2, normalize: false, retry_badcase: true, retry_badcase_max_times: 3, retry_badcase_ratio_threshold: 6 };
   byId("voiceMode").value = isNarrator ? "controlled" : (controls.mode || "controlled");
   byId("voiceMode").disabled = isNarrator;
@@ -1494,7 +1590,8 @@ function renderVoiceProfile() {
   audio.src = character.audio_url || "";
   audio.hidden = !character.audio_url;
   if (character.audio_url) audio.load();
-  byId("voiceTrimPanel").hidden = !character.audio_url && !isNarrator;
+  byId("voiceTrimPanel").hidden = fromGame || (!character.audio_url && !isNarrator);
+  if (fromGame) return;
   if (ui.trimSpeakerId !== character.speaker_id) {
     ui.trimSpeakerId = character.speaker_id;
     ui.trimSourceLineId = "";
@@ -1517,6 +1614,7 @@ function renderVoiceProfile() {
 }
 
 function renderVoiceLibrary() {
+  gameVoices.updateTarget();
   const character = activeVoiceProfile();
   const samples = character?.voice_samples || [];
   const globalSamples = [
@@ -1525,21 +1623,25 @@ function renderVoiceLibrary() {
   ].sort((left, right) => String(right.created_at || "").localeCompare(String(left.created_at || "")));
   const activePanel = byId("voiceLibraryActive");
   byId("voiceLibraryCount").textContent = formatNumber(samples.length) + " " + voiceSampleCountLabel(samples.length);
-  byId("voiceSampleLibraryTitle").textContent = character ? "Próbki · " + (character.speaker_name || "Narrator") : "Zarządzaj próbkami";
+  byId("voiceSampleLibraryTitle").textContent = character
+    ? localizedText("Próbki dla") + " " + (character.speaker_name || "Narrator")
+    : localizedText("Próbki wybranej postaci");
   const referenceKind = character?.voice_reference?.kind;
   const sharedOwnerId = character?.voice_reference?.source_sample_speaker_id;
   const sharedOwnerName = sharedOwnerId === "narrator" ? "Narrator" : ui.characters.find((item) => item.speaker_id === sharedOwnerId)?.speaker_name;
-  const referenceLabel = sharedOwnerName
+  const referenceLabel = referenceKind === "game_pl"
+    ? localizedText("Polski dubbing z gry") + " · " + character.voice_reference.game_resref
+    : sharedOwnerName
     ? "Próbka z biblioteki · " + sharedOwnerName
     : character?.voice_reference?.filename
     || (character?.voice_reference?.trim_accepted_by_user ? "Zaakceptowany wycinek" : referenceKind === "upload" ? "Własny plik audio" : referenceKind === "mod" ? "Nagranie z moda" : "Brak przypisanej próbki");
   const hasSavedActiveSample = samples.some((sample) => sample.is_active);
   const activeAudio = character?.audio_url
     ? audioControl(character.audio_url, "Odsłuch aktywnej próbki używanej przez generator")
-      + (!hasSavedActiveSample ? '<button class="button button-quiet" data-save-active-sample="' + escapeHtml(character.speaker_id) + '">Dodaj aktywny głos do listy próbek</button>' : "")
+      + (!hasSavedActiveSample && referenceKind !== "game_pl" ? '<button class="button button-quiet" data-save-active-sample="' + escapeHtml(character.speaker_id) + '">' + escapeHtml(localizedText("Zapisz aktywny głos jako próbkę")) + '</button>' : "")
     : '<span class="voice-library-no-audio">Brak aktywnego nagrania referencyjnego</span>';
   activePanel.innerHTML = character
-    ? '<div class="voice-library-active-copy"><span class="label">AKTYWNY GŁOS GENERATORA</span><strong>' + escapeHtml(character.speaker_name || "Narrator") + '</strong><small>' + escapeHtml(referenceLabel) + '</small></div><div class="voice-library-active-controls">' + activeAudio + '</div>'
+    ? '<div class="voice-library-active-copy"><span class="label">' + escapeHtml(localizedText("GŁOS UŻYWANY PRZY GENEROWANIU")) + '</span><strong>' + escapeHtml(character.speaker_name || "Narrator") + '</strong><small>' + escapeHtml(referenceLabel) + '</small></div><div class="voice-library-active-controls">' + activeAudio + '</div>'
     : '<div class="voice-profile-empty">Wybierz postać z listy albo Narratora, aby zobaczyć przypisane próbki głosu.</div>';
   byId("voiceLibraryCount").hidden = !character;
   byId("voiceSamples").hidden = !samples.length;
@@ -1551,6 +1653,7 @@ function renderVoiceLibrary() {
     || String(sample.filename || "").toLocaleLowerCase(currentLocale()).includes(globalQuery)
     || String(sample.text || "").toLocaleLowerCase(currentLocale()).includes(globalQuery));
   byId("voiceSampleGlobalCount").textContent = formatNumber(visibleGlobalSamples.length) + " " + voiceSampleCountLabel(visibleGlobalSamples.length);
+  byId("voiceSampleTarget").textContent = localizedText("Cel przypisania:") + " " + (character?.speaker_name || localizedText("Najpierw wybierz postać po lewej"));
   byId("voiceSamplesGlobal").hidden = !visibleGlobalSamples.length;
   byId("voiceLibraryGlobalEmpty").hidden = Boolean(visibleGlobalSamples.length);
   byId("voiceLibraryGlobalEmpty").textContent = globalQuery
@@ -1558,6 +1661,97 @@ function renderVoiceLibrary() {
     : "Brak próbek w bibliotece projektu. Dodaj plik lub wygeneruj próbkę dla wybranej postaci.";
   renderVoiceSamples(visibleGlobalSamples, character?.speaker_id || "", { global: true, activeReference: character?.voice_reference });
   activePanel.querySelector("[data-save-active-sample]")?.addEventListener("click", (event) => saveActiveVoiceToLibrary(event.currentTarget.dataset.saveActiveSample, event.currentTarget));
+  renderVoiceReferencePatterns();
+}
+
+function setVoiceLibraryPanel(panelId) {
+  const panels = new Set(["gameVoiceLibrary", "voicePatternLibrary", "voiceSamplesGlobalLibrary", "voiceSampleLibrary"]);
+  if (!panels.has(panelId)) return;
+  if (panelId === "gameVoiceLibrary") gameVoices.load();
+  document.querySelectorAll("[data-voice-library-panel]").forEach((button) => {
+    const active = button.dataset.voiceLibraryPanel === panelId;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  panels.forEach((id) => { byId(id).hidden = id !== panelId; });
+}
+
+function renderVoiceReferencePatterns() {
+  const search = byId("voicePatternSearch").value.trim().toLocaleLowerCase(currentLocale());
+  const groupId = byId("voicePatternGroup").value;
+  const sourceFilter = byId("voicePatternSource").value;
+  const patterns = [
+    ...(ui.narratorProfile ? [{ ...ui.narratorProfile, speaker_id: "narrator", speaker_name: "Narrator", group_id: "", group_name: "Głos narracji", voice_reference_url: ui.narratorProfile.audio_url }] : []),
+    ...ui.characters,
+  ].filter((pattern) => {
+    const profile = pattern.voice_reference || {};
+    const audioUrl = pattern.voice_reference_url || pattern.audio_url;
+    const missing = !profile.kind || profile.kind === "missing" || !audioUrl;
+    const isCustom = pattern.profile_is_custom === true;
+    if (groupId && pattern.group_id !== groupId) return false;
+    if (sourceFilter === "default" && (missing || isCustom || profile.kind !== "mod")) return false;
+    if (sourceFilter === "custom" && (missing || !isCustom)) return false;
+    if (sourceFilter === "missing" && !missing) return false;
+    if (!search) return true;
+    const audit = pattern.voice_reference_audit || pattern.reference_audit || {};
+    return [pattern.speaker_name, pattern.speaker_id, pattern.group_name, profile.filename, profile.transcript, audit.strref, audit.resref]
+      .some((value) => String(value || "").toLocaleLowerCase(currentLocale()).includes(search));
+  }).sort((left, right) => String(left.speaker_name || "").localeCompare(String(right.speaker_name || ""), currentLocale()));
+  const pageSize = 24;
+  const pageCount = Math.max(1, Math.ceil(patterns.length / pageSize));
+  ui.voicePatternPages = pageCount;
+  ui.voicePatternPage = Math.min(Math.max(1, ui.voicePatternPage), pageCount);
+  const pagePatterns = patterns.slice((ui.voicePatternPage - 1) * pageSize, ui.voicePatternPage * pageSize);
+  const list = byId("voiceReferencePatterns");
+  byId("voicePatternCount").textContent = formatNumber(patterns.length) + " " + localizedText("wzorców");
+  byId("voicePatternPageLabel").textContent = currentLocale().startsWith("en")
+    ? "Page " + ui.voicePatternPage + " of " + pageCount
+    : "Strona " + ui.voicePatternPage + " z " + pageCount;
+  byId("voicePatternPageInput").value = String(ui.voicePatternPage);
+  byId("voicePatternPageInput").max = String(pageCount);
+  byId("voicePatternPrevious").disabled = ui.voicePatternPage <= 1;
+  byId("voicePatternNext").disabled = ui.voicePatternPage >= pageCount;
+  byId("voicePatternEmpty").hidden = patterns.length > 0;
+  list.innerHTML = pagePatterns.map((pattern) => {
+    const profile = pattern.voice_reference || {};
+    const audit = pattern.voice_reference_audit || pattern.reference_audit || {};
+    const audioUrl = pattern.voice_reference_url || pattern.audio_url;
+    const missing = !profile.kind || profile.kind === "missing" || !audioUrl;
+    const isCustom = pattern.profile_is_custom === true;
+    const source = missing ? "Brak wzorca" : profile.kind === "game_pl" ? "Polski dubbing z gry" : isCustom ? profile.kind === "mod" ? "Niestandardowy wzorzec z moda" : "Własny plik audio" : "Domyślny wzorzec z moda";
+    const sourceDetail = profile.kind === "game_pl" ? profile.game_resref : audit.strref ? "STRREF " + audit.strref + (audit.resref ? " · " + audit.resref : "") : profile.filename || localizedText(profile.reference_language === "en" ? "Wzorzec EN" : "Wzorzec audio");
+    const transcript = String(profile.transcript || "").trim();
+    const hasLibraryCopy = Boolean(profile.source_sample_id);
+    const isCharacter = pattern.speaker_id !== "narrator";
+    const resetButton = isCustom && isCharacter
+      ? '<button type="button" class="button button-quiet button-danger" data-reset-voice-pattern="' + escapeHtml(pattern.speaker_id) + '">' + escapeHtml(localizedText("Przywróć domyślny")) + '</button>'
+      : "";
+    const saveButton = !missing && !hasLibraryCopy && profile.kind !== "game_pl"
+      ? '<button type="button" class="button button-quiet" data-save-voice-pattern="' + escapeHtml(pattern.speaker_id) + '">' + escapeHtml(localizedText("Zapisz w próbkach tej postaci")) + '</button>'
+      : hasLibraryCopy ? '<span class="voice-pattern-saved">' + escapeHtml(localizedText("W bibliotece próbek")) + '</span>' : "";
+    return '<article class="voice-pattern-card" data-source="' + (missing ? "missing" : isCustom ? "custom" : "default") + '"><div class="voice-pattern-heading"><div><strong>' + escapeHtml(pattern.speaker_name || "—") + '</strong><span>' + escapeHtml(pattern.group_name || "Głos specjalny") + '</span></div><span class="voice-pattern-source">' + escapeHtml(localizedText(source)) + '</span></div><div class="voice-pattern-meta"><span>' + escapeHtml(sourceDetail) + '</span><span>' + escapeHtml(localizedText("Język referencji")) + ': ' + escapeHtml(profile.reference_language || "—") + '</span></div>' + (transcript ? '<p class="voice-pattern-transcript">' + escapeHtml(transcript) + '</p>' : '') + '<div class="voice-pattern-audio">' + audioControl(audioUrl, localizedText("Odsłuch wzorca głosu") + " · " + (pattern.speaker_name || "")) + '</div><div class="voice-pattern-actions"><button type="button" class="button button-quiet" data-edit-voice-pattern="' + escapeHtml(pattern.speaker_id) + '">' + escapeHtml(localizedText("Ustawienia głosu")) + '</button>' + saveButton + resetButton + '</div></article>';
+  }).join("");
+  list.querySelectorAll("[data-edit-voice-pattern]").forEach((button) => button.addEventListener("click", () => openVoicePatternSettings(button.dataset.editVoicePattern)));
+  list.querySelectorAll("[data-save-voice-pattern]").forEach((button) => button.addEventListener("click", () => saveActiveVoiceToLibrary(button.dataset.saveVoicePattern, button)));
+  list.querySelectorAll("[data-reset-voice-pattern]").forEach((button) => button.addEventListener("click", () => resetVoicePatternToDefault(button.dataset.resetVoicePattern)));
+}
+
+function openVoicePatternSettings(speakerId) {
+  if (!speakerId) return;
+  if (ui.profileSpeakerId !== speakerId) resetVoiceSampleImport();
+  ui.profileSpeakerId = speakerId;
+  document.querySelector('[data-studio-tab="voices"]').click();
+}
+
+async function resetVoicePatternToDefault(speakerId) {
+  if (!speakerId || !window.confirm(localizedText("Przywrócić domyślne angielskie nagranie jako wzorzec? Ustawienia głosu i zapisane próbki pozostaną bez zmian."))) return;
+  try {
+    await api("/api/voices/" + encodeURIComponent(speakerId) + "/reference", { method: "DELETE" });
+    await refreshCharacters();
+    showToast("Przywrócono domyślne nagranie moda jako wzorzec.");
+  } catch (error) {
+    showToast(error.message, true);
+  }
 }
 
 async function saveActiveVoiceToLibrary(speakerId, button) {
@@ -1860,6 +2054,7 @@ function renderVoiceReferenceAudit(audit, isNarrator, isSelected) {
     trimmed_accepted: "Wycinek zaakceptowany jako próbka głosu",
     no_character_speech: "Nie wykryto wypowiedzi postaci · próbka niepewna",
     uploaded_unchecked: "Własna próbka · wymaga odsłuchu",
+    game_pl: "Polski dubbing z gry · sprawdź odsłuch",
     narrator_mod_reference: "Głos narratora · źródło z moda",
     missing: "Brak dostępnej próbki audio",
     narrator_unassigned: "Narrator nie ma przypisanej referencji",
@@ -2027,7 +2222,7 @@ function renderVoiceSamples(samples, speakerId, options = {}) {
     const activateAction = activeForTarget || (!global && sample.is_active)
       ? '<button class="button button-quiet" disabled>Używana przez generator</button>'
       : global && ownerSpeakerId !== speakerId
-        ? '<button class="button button-primary" data-assign-sample="' + escapeHtml(sample.id) + '" data-sample-owner="' + escapeHtml(ownerSpeakerId) + '" data-sample-target="' + escapeHtml(speakerId) + '"' + (!speakerId ? " disabled" : "") + '>Użyj dla wybranej postaci</button>'
+        ? '<button class="button button-primary" data-assign-sample="' + escapeHtml(sample.id) + '" data-sample-owner="' + escapeHtml(ownerSpeakerId) + '" data-sample-target="' + escapeHtml(speakerId) + '"' + (!speakerId ? " disabled" : "") + '>' + escapeHtml(localizedText("Ustaw głos dla:")) + ' ' + escapeHtml(speakerId ? activeVoiceProfile()?.speaker_name || "Narrator" : localizedText("wybranej postaci")) + '</button>'
         : '<button class="button button-quiet" data-activate-sample="' + escapeHtml(sample.id) + '" data-sample-speaker="' + escapeHtml(ownerSpeakerId) + '">' + activateLabel + '</button>';
     const ownerLabel = global ? '<small class="voice-sample-owner">Postać źródłowa: ' + escapeHtml(ownerSpeakerName) + '</small>' : "";
     const removeAction = global || sample.is_active ? "" : '<button class="button button-quiet button-danger" data-delete-sample="' + escapeHtml(sample.id) + '" data-sample-speaker="' + escapeHtml(speakerId) + '">Usuń próbkę</button>';
@@ -2163,7 +2358,7 @@ async function importVoiceSample() {
   }
 }
 
-async function refreshDialogues() {
+async function refreshDialogues(onProgress) {
   ui.dialogueRequestController?.abort();
   const requestController = new AbortController();
   ui.dialogueRequestController = requestController;
@@ -2177,16 +2372,21 @@ async function refreshDialogues() {
   if (ui.audioStatus) query.set("audio_status", ui.audioStatus);
   let result;
   try {
-    result = await api("/api/dialogues?" + query.toString(), { signal: requestController.signal });
+    result = await api("/api/dialogues?" + query.toString(), { signal: requestController.signal }, onProgress);
   } catch (error) {
     if (error.name === "AbortError") return;
     throw error;
   }
   if (ui.dialogueRequestController !== requestController) return;
+  if (ui.page > result.pages) {
+    ui.page = result.pages;
+    return refreshDialogues(onProgress);
+  }
   ui.items = result.items;
   ui.pages = result.pages;
   ui.total = result.total;
   renderDialogues();
+  onProgress?.(100);
 }
 
 function audioControl(url, label) {
@@ -2197,6 +2397,8 @@ function audioControl(url, label) {
 function renderDialogues() {
   byId("resultCount").textContent = formatNumber(ui.total) + " kwestii";
   byId("pageLabel").textContent = "Strona " + ui.page + " z " + ui.pages;
+  byId("dialoguePageInput").value = String(ui.page);
+  byId("dialoguePageInput").max = String(ui.pages);
   byId("previousPage").disabled = ui.page <= 1;
   byId("nextPage").disabled = ui.page >= ui.pages;
   byId("selectPageButton").textContent = ui.items.length && ui.items.every((item) => item.selected) ? "Odznacz stronę" : "Zaznacz stronę";
@@ -2369,11 +2571,14 @@ async function saveVoiceTranscript() {
   const character = activeVoiceProfile();
   if (!character || !character.voice_reference) return;
   const profile = character.voice_reference;
-  const payload = profile.kind === "upload"
+  const game = profile.kind === "game_pl";
+  const payload = game
+    ? { id: profile.game_resref, transcript: byId("voiceTranscript").value }
+    : profile.kind === "upload"
     ? { filename: profile.filename, transcript: byId("voiceTranscript").value, reference_language: byId("referenceLanguage").value }
     : { line_id: profile.line_id, transcript: byId("voiceTranscript").value, reference_language: byId("referenceLanguage").value };
   try {
-    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/reference", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    await api("/api/voices/" + encodeURIComponent(character.speaker_id) + (game ? "/game-reference" : "/reference"), { method: game ? "POST" : "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     showToast("Zapisano tekst próbki referencyjnej.");
   } catch (error) { showToast(error.message, true); }
 }
@@ -2445,13 +2650,13 @@ async function startGeneration(ids = null) {
   } catch (error) { showToast(error.message, true); }
 }
 
-async function restoreActiveGeneration() {
+async function restoreActiveGeneration(onProgress) {
   const savedJobId = readActiveGenerationId();
   if (!ui.supportsGenerationRecovery) return restoreGenerationId(savedJobId);
 
   let job;
   try {
-    ({ job } = await api("/api/generation/active"));
+    ({ job } = await api("/api/generation/active", undefined, onProgress));
   } catch (error) {
     if (error.status === 404) return restoreGenerationId(savedJobId);
     throw error;
@@ -2639,11 +2844,23 @@ async function buildPackage() {
   try {
     const releaseType = byId("packageReleaseType").value;
     const payload = {
+      client_request_id: createPackageRequestId(),
       version: byId("packageVersion").value.trim(),
       release_type: releaseType,
       base_release_id: releaseType === "update" ? byId("packageBaseRelease").value : null,
       notes: byId("packageReleaseNotes").value.trim(),
     };
+    byId("packageProgress").hidden = false;
+    byId("packageProgress").dataset.state = "queued";
+    byId("packageStage").textContent = localizedText("Uruchamiam kompilację…");
+    byId("packageCurrent").textContent = localizedText("Przyjmuję zadanie i uruchamiam worker.");
+    byId("packageStatus").textContent = localizedText("Przygotowuję zadanie kompilacji…");
+    byId("packagePercent").textContent = "0%";
+    byId("packageFill").style.width = "0%";
+    byId("packageBuildLog").replaceChildren();
+    ui.packageLogSequence = 0;
+    renderPackageBuildLog({ events: [{ id: 1, time: new Date().toLocaleTimeString(currentLocale()), level: "info", message: "Wysyłam zadanie kompilacji do serwera." }], event_count: 1 });
+    byId("buildPackageButton").disabled = true;
     const result = await api("/api/package/build", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     ui.packageJobId = result.job_id;
     ui.packageLogSequence = 0;
@@ -2656,9 +2873,63 @@ async function buildPackage() {
     byId("packageStatus").textContent = "Wersja " + payload.version + " · pełny zakres projektu";
     byId("packageDownload").hidden = true;
     updatePackageReleaseControls();
-    await refreshPackageBuildJobs();
+    void refreshPackageBuildJobs();
     await pollPackageBuild();
-  } catch (error) { showToast(error.message, true); }
+  } catch (error) {
+    if (!ui.packageJobId) {
+      if (!error.status) {
+        byId("packageProgress").dataset.state = "queued";
+        byId("packageStage").textContent = localizedText("Utracono połączenie z serwerem");
+        byId("packageCurrent").textContent = localizedText("Sprawdzam, czy serwer przyjął zadanie kompilacji…");
+        byId("packageStatus").textContent = localizedText("Oczekuję na odpowiedź serwera; nie uruchamiaj ponownie kompilacji.");
+        renderPackageBuildLog({ events: [{ id: 2, time: new Date().toLocaleTimeString(currentLocale()), level: "warning", message: "Utracono odpowiedź serwera. Sprawdzam, czy kompilacja została przyjęta." }], event_count: 2 });
+        const recoveredJob = await recoverPackageBuildRequest(payload.client_request_id);
+        if (recoveredJob) {
+          ui.packageJobId = recoveredJob.id;
+          ui.packageLogSequence = 0;
+          byId("packageBuildLog").replaceChildren();
+          updatePackageReleaseControls();
+          await pollPackageBuild();
+          return;
+        }
+        byId("packageProgress").dataset.state = "unknown";
+        byId("packageStage").textContent = localizedText("Nie potwierdzono statusu kompilacji");
+        byId("packageCurrent").textContent = error.message;
+        byId("packageStatus").textContent = localizedText("Po przywróceniu serwera sprawdź listę zadań przed ponowną kompilacją.");
+        renderPackageBuildLog({ events: [{ id: 3, time: new Date().toLocaleTimeString(currentLocale()), level: "warning", message: "Nie udało się potwierdzić statusu zadania. Sprawdź listę kompilacji po przywróceniu serwera." }], event_count: 3 });
+      } else {
+        byId("packageProgress").dataset.state = "failed";
+        byId("packageStage").textContent = localizedText("Nie udało się uruchomić kompilacji");
+        byId("packageCurrent").textContent = error.message;
+        byId("packageStatus").textContent = localizedText("Serwer odrzucił żądanie kompilacji.");
+        renderPackageBuildLog({ events: [{ id: 2, time: new Date().toLocaleTimeString(currentLocale()), level: "error", message: error.message }], event_count: 2 });
+      }
+      updatePackageReleaseControls();
+    }
+    showToast(error.message, true);
+  }
+}
+
+function createPackageRequestId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID().replaceAll("-", "");
+  const bytes = new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function recoverPackageBuildRequest(requestId) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      const query = new URLSearchParams({ request_id: requestId });
+      const result = await api("/api/package/jobs?" + query.toString());
+      const job = (result.jobs || []).find((item) => item.client_request_id === requestId);
+      if (job) return job;
+    } catch (error) {
+      if (error.status) return null;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 1000));
+  }
+  return null;
 }
 
 async function pollPackageBuild() {
@@ -2672,7 +2943,7 @@ async function pollPackageBuild() {
     byId("packageProgress").dataset.stage = job.stage || job.state;
     byId("packageFill").style.width = percent + "%";
     byId("packagePercent").textContent = percent + "%";
-    const stageLabels = { queued: "Oczekuję na kompilację…", preparing: "Sprawdzam snapshot wydania…", building: "Przygotowuję audio i pliki WeiDU…", manifest: "Weryfikuję manifest wydania…", archiving: "Archiwizuję pliki…", verifying: "Weryfikuję archiwum…", verified: "Wydanie gotowe" };
+    const stageLabels = { queued: "Oczekuję na kompilację…", starting: "Uruchamiam worker i wczytuję dane projektu…", preparing: "Sprawdzam snapshot wydania…", building: "Przygotowuję audio i pliki WeiDU…", manifest: "Weryfikuję manifest wydania…", archiving: "Archiwizuję pliki…", verifying: "Weryfikuję archiwum…", verified: "Wydanie gotowe" };
     const stageLabel = localizedText(job.state === "cancelling" ? "Anulowanie kompilacji…" : stageLabels[job.stage] || stageLabels[job.state] || "Kompiluję paczkę…");
     byId("packageStage").textContent = stageLabel;
     byId("packageStatus").textContent = formatNumber(job.completed || 0) + " / " + formatNumber(job.total || 0) + " kwestii · v" + escapeHtml(job.version || "");
@@ -2883,6 +3154,13 @@ byId("refreshPackageReleases").addEventListener("click", () => refreshPackageRel
 byId("refreshPackageBuildJobs").addEventListener("click", () => refreshPackageBuildJobs());
 byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.page - 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("nextPage").addEventListener("click", () => { ui.page = Math.min(ui.pages, ui.page + 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
+bindPageJump("dialoguePageInput", "dialoguePageGo", () => ui.pages, () => ui.page, (page) => {
+  window.clearTimeout(ui.searchTimer);
+  ui.search = byId("dialogueSearch").value.trim();
+  ui.page = page;
+  updateClearFiltersButton();
+  refreshDialogues().catch((error) => showToast(error.message, true));
+});
 byId("voiceUpload").addEventListener("change", (event) => uploadVoice(event.target.files[0]));
 byId("voiceSampleImportFile").addEventListener("change", (event) => {
   const selectedFile = event.target.files[0];
@@ -2891,6 +3169,15 @@ byId("voiceSampleImportFile").addEventListener("change", (event) => {
 });
 byId("importVoiceSampleButton").addEventListener("click", importVoiceSample);
 byId("voiceLibrarySearch").addEventListener("input", renderVoiceLibrary);
+document.querySelectorAll("[data-voice-library-panel]").forEach((button) => {
+  button.addEventListener("click", () => setVoiceLibraryPanel(button.dataset.voiceLibraryPanel));
+});
+byId("voicePatternSearch").addEventListener("input", () => { ui.voicePatternPage = 1; renderVoiceReferencePatterns(); });
+byId("voicePatternGroup").addEventListener("change", () => { ui.voicePatternPage = 1; renderVoiceReferencePatterns(); });
+byId("voicePatternSource").addEventListener("change", () => { ui.voicePatternPage = 1; renderVoiceReferencePatterns(); });
+byId("voicePatternPrevious").addEventListener("click", () => { ui.voicePatternPage = Math.max(1, ui.voicePatternPage - 1); renderVoiceReferencePatterns(); });
+byId("voicePatternNext").addEventListener("click", () => { ui.voicePatternPage += 1; renderVoiceReferencePatterns(); });
+bindPageJump("voicePatternPageInput", "voicePatternPageGo", () => ui.voicePatternPages, () => ui.voicePatternPage, (page) => { ui.voicePatternPage = page; renderVoiceReferencePatterns(); });
 byId("showReferenceOptions").addEventListener("click", showVoiceReferenceOptions);
 byId("voiceAudio").addEventListener("loadedmetadata", updateVoiceTrimDuration);
 const voiceTrimAudio = byId("voiceTrimAudio");
@@ -2947,6 +3234,11 @@ byId("audioLibrarySearch").addEventListener("input", () => {
 });
 byId("audioLibraryPrevious").addEventListener("click", () => { ui.audioLibraryPage = Math.max(1, ui.audioLibraryPage - 1); loadAudioLibrary(); });
 byId("audioLibraryNext").addEventListener("click", () => { ui.audioLibraryPage = Math.min(ui.audioLibraryPages, ui.audioLibraryPage + 1); loadAudioLibrary(); });
+bindPageJump("audioLibraryPageInput", "audioLibraryPageGo", () => ui.audioLibraryPages, () => ui.audioLibraryPage, (page) => {
+  window.clearTimeout(ui.audioLibraryTimer);
+  ui.audioLibraryPage = page;
+  loadAudioLibrary();
+});
 byId("audioSelectAll").addEventListener("click", () => selectAllAudioFiles());
 byId("audioSelectExceptFormat").addEventListener("click", () => selectAllAudioFiles(byId("audioSelectionExcludeFormat").value));
 byId("audioSelectPage").addEventListener("click", () => {
@@ -3117,8 +3409,64 @@ async function init() {
   const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const loadingProgress = byId("interfaceLoadingProgress");
   const loadingSpinner = byId("interfaceLoadingSpinner");
+  const interfaceLoadingStages = [
+    { key: "background", label: "zadanie w tle" },
+    { key: "runtime", label: "status silnika" },
+    { key: "dialogues", label: "dialogi" },
+    { key: "voiceQuality", label: "jakość głosu" },
+    { key: "characters", label: "obsada i głosy" },
+    { key: "summary", label: "podsumowanie" },
+    { key: "package", label: "gotowość paczki" },
+    { key: "task", label: "status zadania" },
+  ];
+  const loadingStageItems = new Map(interfaceLoadingStages.map(({ key, label }) => {
+    const item = document.createElement("li");
+    item.dataset.state = "pending";
+    const name = document.createElement("span");
+    name.className = "interface-loading-log-name";
+    name.textContent = localizedText(label);
+    const details = document.createElement("span");
+    details.className = "interface-loading-log-details";
+    const state = document.createElement("span");
+    state.className = "interface-loading-log-state";
+    state.textContent = localizedText("Oczekuje");
+    const percent = document.createElement("span");
+    percent.className = "interface-loading-log-percent";
+    percent.textContent = "0%";
+    const progress = document.createElement("span");
+    progress.className = "interface-loading-log-progress";
+    progress.setAttribute("role", "progressbar");
+    progress.setAttribute("aria-label", localizedText("Postęp modułu") + ": " + localizedText(label));
+    progress.setAttribute("aria-valuemin", "0");
+    progress.setAttribute("aria-valuemax", "100");
+    progress.setAttribute("aria-valuenow", "0");
+    const fill = document.createElement("span");
+    fill.className = "interface-loading-log-progress-fill";
+    progress.append(fill);
+    details.append(state, percent);
+    item.append(name, details, progress);
+    byId("interfaceLoadingLog").append(item);
+    return [key, { item, state, percent, progress, fill }];
+  }));
+  const setInterfaceLoadingLogProgress = (key, completed, total = 1) => {
+    const stage = loadingStageItems.get(key);
+    if (!stage) return;
+    const percent = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+    stage.percent.textContent = percent + "%";
+    stage.progress.setAttribute("aria-valuenow", String(percent));
+    stage.progress.setAttribute("aria-valuetext", percent + "%");
+    stage.fill.style.width = percent + "%";
+  };
+  const setInterfaceLoadingLogState = (key, status) => {
+    const stage = loadingStageItems.get(key);
+    if (!stage) return;
+    const statusLabels = { pending: "Oczekuje", loading: "Wczytywanie…", complete: "Gotowe", error: "Błąd" };
+    stage.item.dataset.state = status;
+    stage.state.textContent = localizedText(statusLabels[status]);
+    if (status === "complete") setInterfaceLoadingLogProgress(key, 1);
+  };
   const setInterfaceLoadingStage = (label) => {
-    byId("interfaceLoadingStage").textContent = label;
+    byId("interfaceLoadingStage").textContent = localizedText(label);
   };
   const updateInterfaceLoadingProgress = (now = performance.now()) => {
     const confirmedPercent = (interfaceLoadStepsCompleted / interfaceLoadStepTotal) * 100;
@@ -3156,20 +3504,39 @@ async function init() {
   };
 
   try {
-    const generationRestore = await Promise.allSettled([restoreActiveGeneration(), restoreActiveAudioVersionDeletion(), restoreActiveAudioVersionSelection()]);
+    setInterfaceLoadingLogState("background", "loading");
+    let restoredBackgroundTasks = 0;
+    const generationRestore = await Promise.allSettled([
+      restoreActiveGeneration(),
+      restoreActiveAudioVersionDeletion(),
+      restoreActiveAudioVersionSelection(),
+    ].map((request) => request.finally(() => {
+      restoredBackgroundTasks += 1;
+      setInterfaceLoadingLogProgress("background", restoredBackgroundTasks, 3);
+    })));
     const hasActiveGeneration = generationRestore[0].status === "fulfilled" && generationRestore[0].value;
+    setInterfaceLoadingLogState("background", generationRestore.every((result) => result.status === "fulfilled") ? "complete" : "error");
     advanceInterfaceLoading("Sprawdzono zadanie w tle");
     const startupTasks = [
-      ["status silnika", refreshRuntime],
-      ["dialogi", refreshDialogues],
-      ["jakość głosu", refreshProjectVoiceQuality],
-      ["obsadę i głosy", refreshCharacters],
-      ["podsumowanie", refreshSummary],
-      ["gotowość paczki", refreshPackageReadiness],
+      ["runtime", "status silnika", refreshRuntime],
+      ["dialogues", "dialogi", refreshDialogues],
+      ["voiceQuality", "jakość głosu", refreshProjectVoiceQuality],
+      ["characters", "obsadę i głosy", refreshCharacters],
+      ["summary", "podsumowanie", refreshSummary],
+      ["package", "gotowość paczki", refreshPackageReadiness],
     ];
-    const startupRequests = await Promise.allSettled(startupTasks.map(async ([label, load]) => {
-      try { return await load(); }
-      finally { advanceInterfaceLoading("Wczytano: " + label); }
+    const startupRequests = await Promise.allSettled(startupTasks.map(async ([key, label, load]) => {
+      setInterfaceLoadingLogState(key, "loading");
+      setInterfaceLoadingLogProgress(key, 0);
+      try { return await load((percent) => setInterfaceLoadingLogProgress(key, percent, 100)); }
+      catch (error) {
+        setInterfaceLoadingLogState(key, "error");
+        throw error;
+      }
+      finally {
+        if (loadingStageItems.get(key)?.item.dataset.state !== "error") setInterfaceLoadingLogState(key, "complete");
+        advanceInterfaceLoading("Wczytano: " + label);
+      }
     }));
     const dialoguesRequest = startupRequests[1];
     const charactersRequest = startupRequests[3];
@@ -3183,10 +3550,15 @@ async function init() {
     if (failedRequest) showToast(failedRequest.reason.message, true);
 
     let activeAfterStartup = false;
+    setInterfaceLoadingLogState("task", "loading");
+    setInterfaceLoadingLogProgress("task", 0);
     setInterfaceLoadingStage("Przywracam status zadania…");
-    try { activeAfterStartup = await restoreActiveGeneration(); }
-    catch (error) { showToast(error.message, true); }
-    finally { advanceInterfaceLoading("Przywrócono status zadania"); }
+    try { activeAfterStartup = await restoreActiveGeneration((percent) => setInterfaceLoadingLogProgress("task", percent, 100)); }
+    catch (error) { setInterfaceLoadingLogState("task", "error"); showToast(error.message, true); }
+    finally {
+      if (loadingStageItems.get("task")?.item.dataset.state !== "error") setInterfaceLoadingLogState("task", "complete");
+      advanceInterfaceLoading("Przywrócono status zadania");
+    }
     if (hasActiveGeneration || activeAfterStartup) await pollJob();
   } catch (error) {
     showToast(error.message, true);

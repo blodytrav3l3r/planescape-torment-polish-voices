@@ -6,9 +6,10 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=32">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=27">
+  <link rel="stylesheet" href="/static/styles.css?v=39">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=28">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
+  <link rel="stylesheet" href="/static/game-voices.css?v=1">
 </head>
 <body>
   <div class="page-loading-bar" id="pageLoadingBar" role="progressbar" aria-label="Wczytywanie pracowni" aria-valuetext="Wczytuję aplikację"><span></span></div>
@@ -20,6 +21,10 @@
       <p id="interfaceLoadingDescription">Wczytuję dialogi, postacie, ustawienia, statystyki i status zadania.</p>
       <div class="interface-loading-progress-copy"><span id="interfaceLoadingStage">Przygotowuję sesję…</span><strong id="interfaceLoadingCount">0 / 8</strong></div>
       <div class="interface-loading-track" id="interfaceLoadingProgress" aria-hidden="true"><span></span></div>
+      <section class="interface-loading-log" aria-labelledby="interfaceLoadingLogTitle">
+        <h2 id="interfaceLoadingLogTitle">Dziennik wczytywania</h2>
+        <ol id="interfaceLoadingLog" aria-live="polite"></ol>
+      </section>
     </div>
   </div>
   <div class="app-shell">
@@ -144,7 +149,7 @@
           </div>
           <div class="selection-bar" id="selectionBar"><span><b id="selectedLabel">0</b> zaznaczonych</span><button id="clearSelectionButton" class="text-button">Wyczyść zaznaczenie</button></div>
           <div class="dialogue-list" id="dialogueList"><div class="loading-card card-surface">Przygotowuję polskie kwestie…</div></div>
-          <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
+          <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony"><label for="dialoguePageInput">Idź do</label><input id="dialoguePageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony dialogów"><button type="button" class="button button-quiet" id="dialoguePageGo">Idź</button></div><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
         </section>
         <section class="mod-build-view card-surface" id="modBuildView" aria-labelledby="modBuildHeading" hidden>
           <header class="mod-build-header"><div><span class="label">WYDAWANIE · WEIDU · HISTORIA</span><h2 id="modBuildHeading">Budowanie moda</h2><p>Przygotuj pełne wydanie albo samodzielną aktualizację moda. Aplikacja tworzy archiwum do pobrania i nie instaluje go w grze.</p></div><span class="count-badge" id="packageReleaseCount">0 wydań</span></header>
@@ -266,30 +271,103 @@
           <div class="voice-profile-empty" id="voiceProfileEmpty" hidden>Wybierz postać z listy albo ustaw próbkę dla narratora.</div>
         </section>
         <section class="voice-library-view card-surface" id="voiceLibraryView" aria-labelledby="voiceLibraryHeading" hidden>
-          <header class="voice-library-header"><div><span class="label">GLOBALNE PRZYPISANIA · PRÓBKI GŁOSU</span><h2 id="voiceLibraryHeading">Biblioteka głosów</h2><p>Wybierz postać lub Narratora, odsłuchaj próbki i ustaw aktywny głos używany przy generowaniu jej kwestii.</p></div><span class="count-badge" id="voiceLibraryCount">0 próbek</span></header>
+          <header class="voice-library-header"><div><span class="label">WYBÓR GŁOSU · POSTAĆ → ODSŁUCH → USTAWIENIE</span><h2 id="voiceLibraryHeading">Biblioteka głosów</h2><p>Wybierz postać po lewej, sprawdź jej obecny głos i ustaw inną próbkę. Zmiana dotyczy kolejnych generowanych kwestii.</p></div><span class="count-badge" id="voiceLibraryCount">0 próbek</span></header>
           <div class="voice-library-active" id="voiceLibraryActive"></div>
-          <section class="voice-sample-library" aria-labelledby="voiceSampleLibraryTitle">
-            <div class="voice-sample-library-heading"><div><span class="label">PRÓBKI WYBRANEJ POSTACI</span><strong id="voiceSampleLibraryTitle">Zarządzaj próbkami</strong><small>Wygeneruj lub dodaj próbkę, odsłuchaj ją, a następnie ustaw jako aktywny głos generatora.</small></div></div>
-            <section class="voice-library-create" aria-labelledby="voiceLibraryCreateTitle">
+          <ol class="voice-library-steps" aria-label="Jak zmienić głos">
+            <li><span>1</span><div><strong>Wybierz postać</strong><small>Lista postaci jest po lewej.</small></div></li>
+            <li><span>2</span><div><strong>Odsłuchaj głosy</strong><small>Wybierz jedną z poniższych list.</small></div></li>
+            <li><span>3</span><div><strong>Ustaw próbkę</strong><small>Nowy głos będzie używany przy kolejnej syntezie.</small></div></li>
+          </ol>
+          <nav class="voice-library-tabs" aria-label="Rodzaj głosów do przeglądania">
+            <button type="button" class="voice-library-tab is-active" data-voice-library-panel="voicePatternLibrary" aria-controls="voicePatternLibrary" aria-pressed="true">Aktywne wzorce postaci</button>
+            <button type="button" class="voice-library-tab" data-voice-library-panel="gameVoiceLibrary" aria-controls="gameVoiceLibrary" aria-pressed="false">Polski dubbing z gry</button>
+            <button type="button" class="voice-library-tab" data-voice-library-panel="voiceSamplesGlobalLibrary" aria-controls="voiceSamplesGlobalLibrary" aria-pressed="false">Wspólne próbki projektu</button>
+            <button type="button" class="voice-library-tab" data-voice-library-panel="voiceSampleLibrary" aria-controls="voiceSampleLibrary" aria-pressed="false">Próbki wybranej postaci</button>
+          </nav>
+          <section class="voice-sample-library" id="gameVoiceLibrary" aria-labelledby="gameVoiceTitle" hidden>
+            <div class="voice-sample-library-heading"><div>
+              <strong id="gameVoiceTitle">Polski dubbing z gry</strong>
+              <small>Pliki postaci i dialogów potwierdzają przypisanie. Podobny kod nagrania daje tylko wskazówkę. Odsłuchaj głos przed wyborem, bo opis może różnić się od nagrania.</small>
+              <small>Wzorzec służy wyłącznie do generowania kwestii. Nagranie pozostaje w grze i nie trafia do paczki moda.</small>
+            </div></div>
+            <strong id="gameVoiceTarget"></strong>
+            <div class="voice-library-tabs" role="group" aria-label="Powiązanie nagrania z postacią">
+              <button type="button" class="voice-library-tab" data-game-scope="confirmed"><span>Potwierdzone</span> <b></b></button>
+              <button type="button" class="voice-library-tab" data-game-scope="probable"><span>Prawdopodobne</span> <b></b></button>
+              <button type="button" class="voice-library-tab" data-game-scope="all"><span>Wszystkie postacie</span> <b></b></button>
+            </div>
+            <div class="game-voice-filters">
+              <label><span>Postać z nagrania</span>
+                <select id="gameVoiceOwner">
+                  <option value="">Wszystkie postacie</option>
+                  <option value="__unknown__">Nieustalona postać</option>
+                </select>
+              </label>
+              <label><span>Źródło przypisania</span>
+                <select id="gameVoiceEvidence">
+                  <option value="">Wszystkie źródła</option>
+                  <option value="cre">Plik postaci (CRE)</option>
+                  <option value="dlg">Dialog (DLG)</option>
+                  <option value="prefix">Kod nagrania</option>
+                  <option value="unknown">Brak przypisania</option>
+                </select>
+              </label>
+              <label><span>Przydatność nagrania</span>
+                <select id="gameVoiceQuality">
+                  <option value="">Wszystkie nagrania</option>
+                  <option value="good">Kandydat na wzorzec</option>
+                  <option value="short">Krótkie nagranie</option>
+                  <option value="reaction">Możliwa reakcja</option>
+                  <option value="unknown">Do sprawdzenia</option>
+                </select>
+              </label>
+              <button type="button" class="button button-quiet" id="gameVoiceClear">Wyczyść filtry</button>
+            </div>
+            <label class="search-field"><span aria-hidden="true">⌕</span><input id="gameVoiceSearch" type="search" maxlength="160" placeholder="Szukaj po kodzie lub treści kwestii" aria-label="Szukaj po kodzie lub treści kwestii" autocomplete="off"></label>
+            <div id="gameVoiceStatus" role="status" class="voice-pattern-meta"></div>
+            <div id="gameVoiceCards" class="voice-reference-patterns"></div>
+            <div class="voice-pattern-pagination">
+              <button type="button" class="button button-quiet" id="gameVoicePrevious" disabled>Poprzednia</button>
+              <div class="pagination-jump" role="group" aria-label="Wybierz stronę wzorców z gry"><label for="gameVoicePageInput">Strona</label><input id="gameVoicePageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony wzorców z gry"><span>z <strong id="gameVoicePageCount">1</strong></span><button type="button" class="button button-quiet" id="gameVoicePageGo">Idź</button></div>
+              <button type="button" class="button button-quiet" id="gameVoiceNext" disabled>Następna</button>
+            </div>
+          </section>
+          <section class="voice-sample-library voice-pattern-library" id="voicePatternLibrary" aria-labelledby="voicePatternLibraryTitle">
+            <div class="voice-sample-library-heading voice-sample-global-heading"><div><strong id="voicePatternLibraryTitle">Aktywne wzorce postaci</strong><small>Tu sprawdzisz, z jakiego nagrania generator korzysta dla każdej postaci.</small></div><span class="count-badge" id="voicePatternCount">— wzorców</span></div>
+            <div class="voice-pattern-filters">
+              <label class="search-field"><span aria-hidden="true">⌕</span><input id="voicePatternSearch" type="search" placeholder="Szukaj postaci, wzorca, StrRef…" autocomplete="off"></label>
+              <label><span class="label">GRUPA</span><select id="voicePatternGroup"><option value="">Wszystkie grupy</option><option value="companions">Towarzysze</option><option value="key_npcs">Ważni NPC</option><option value="side_npcs">NPC poboczni</option><option value="minor_npcs">NPC pomniejsi</option></select></label>
+              <label><span class="label">ŹRÓDŁO WZORCA</span><select id="voicePatternSource"><option value="">Wszystkie wzorce</option><option value="default">Domyślny wzorzec z moda</option><option value="custom">Własny wzorzec</option><option value="missing">Brak wzorca</option></select></label>
+            </div>
+            <div id="voiceReferencePatterns" class="voice-reference-patterns"></div>
+            <div id="voicePatternEmpty" class="voice-library-empty" hidden>Brak wzorców pasujących do filtrów.</div>
+            <div class="voice-pattern-pagination"><button type="button" class="button button-quiet" id="voicePatternPrevious">Poprzednia</button><span id="voicePatternPageLabel">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony wzorców głosu"><label for="voicePatternPageInput">Idź do</label><input id="voicePatternPageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony wzorców głosu"><button type="button" class="button button-quiet" id="voicePatternPageGo">Idź</button></div><button type="button" class="button button-quiet" id="voicePatternNext">Następna</button></div>
+          </section>
+          <section class="voice-sample-library" id="voiceSampleLibrary" aria-labelledby="voiceSampleLibraryTitle" hidden>
+            <div class="voice-sample-library-heading"><div><span class="label">PRÓBKI DLA WYBRANEJ POSTACI</span><strong id="voiceSampleLibraryTitle">Próbki postaci</strong><small>Te próbki należą do wybranej postaci. Odsłuchaj je i ustaw tę, której generator ma używać.</small></div></div>
+            <details class="voice-library-add">
+              <summary>Dodaj lub wygeneruj próbkę</summary>
+              <section class="voice-library-create" aria-labelledby="voiceLibraryCreateTitle">
               <div class="voice-sample-library-heading"><div><span class="label">NOWA PRÓBKA</span><strong id="voiceLibraryCreateTitle">Wygeneruj polski wariant głosu</strong><small>Próbka trafi do biblioteki tej postaci. Ustaw ją jako aktywną, aby używać jej globalnie przy generowaniu.</small></div></div>
               <div class="voice-sample-maker">
                 <label><span class="label">TEKST POLSKIEJ PRÓBKI</span><textarea id="voiceSampleText" maxlength="1200" rows="2" placeholder="Wpisz tekst do próbnego nagrania"></textarea></label>
                 <div class="voice-sample-buttons"><button id="previewVoiceSample" class="button button-quiet">Szybki podgląd · 10 kroków</button><button id="generateVoiceSample" class="button button-primary">Generuj w jakości ustawionej suwakiem</button></div>
               </div>
               <small class="voice-mode-hint">Pełna próbka korzysta z jakości ustawionej w zakładce „Ustawienia głosów”.</small>
-            </section>
-            <div class="voice-sample-import">
+              </section>
+              <div class="voice-sample-import">
               <label class="voice-sample-transcript"><span class="label">TRANSKRYPCJA · OPCJONALNIE</span><input id="voiceSampleImportTranscript" type="text" maxlength="4000" placeholder="Wpisz dokładnie słowa z nagrania; wymagane dla Reverb-TTS"></label>
               <label class="voice-sample-language"><span class="label">JĘZYK PRÓBKI</span><select id="voiceSampleImportLanguage"><option value="en" selected>Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
               <label class="button button-quiet upload-button">Wybierz plik audio<input id="voiceSampleImportFile" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
               <button id="importVoiceSampleButton" type="button" class="button button-primary" disabled>Dodaj do biblioteki</button>
-            </div>
-            <small class="voice-mode-hint">Obsługiwane formaty: WAV, OGG i FLAC do 50 MB.</small>
+              </div>
+              <small class="voice-mode-hint">Obsługiwane formaty: WAV, OGG i FLAC do 50 MB.</small>
+            </details>
             <div id="voiceSamples" class="voice-samples" hidden></div>
             <div id="voiceLibraryEmpty" class="voice-library-empty" hidden>Ta postać nie ma jeszcze wariantów. Wygeneruj próbkę lub dodaj plik audio, a następnie ustaw wybrany głos jako aktywny.</div>
           </section>
-          <section class="voice-sample-library voice-sample-library-global" aria-labelledby="voiceSampleGlobalTitle">
-            <div class="voice-sample-library-heading voice-sample-global-heading"><div><span class="label">WSZYSTKIE POSTACIE · WSPÓLNA BIBLIOTEKA</span><strong id="voiceSampleGlobalTitle">Próbki z całego projektu</strong><small>Odsłuchaj próbkę dowolnej postaci i przypisz ją wybranej postaci bez ponownego wgrywania pliku.</small></div><span class="count-badge" id="voiceSampleGlobalCount">0 próbek</span></div>
+          <section class="voice-sample-library voice-sample-library-global" id="voiceSamplesGlobalLibrary" aria-labelledby="voiceSampleGlobalTitle" hidden>
+            <div class="voice-sample-library-heading voice-sample-global-heading"><div><span class="label">WSZYSTKIE ZAPISANE PRÓBKI</span><strong id="voiceSampleGlobalTitle">Wspólne próbki projektu</strong><small>Odsłuchaj próbkę dowolnej postaci i przypisz ją wybranej postaci bez ponownego wgrywania pliku.</small><small class="voice-library-target" id="voiceSampleTarget">Cel przypisania: —</small></div><span class="count-badge" id="voiceSampleGlobalCount">0 próbek</span></div>
             <label class="search-field voice-library-search"><span aria-hidden="true">⌕</span><input id="voiceLibrarySearch" type="search" placeholder="Szukaj głosu, postaci lub transkrypcji…" autocomplete="off"></label>
             <div id="voiceSamplesGlobal" class="voice-samples" hidden></div>
             <div id="voiceLibraryGlobalEmpty" class="voice-library-empty" hidden>Brak próbek w bibliotece projektu. Dodaj plik lub wygeneruj próbkę dla wybranej postaci.</div>
@@ -312,7 +390,7 @@
           <section class="audio-library-browser" aria-labelledby="audioLibraryHeading">
             <div class="audio-tools-section-heading"><div><span class="label">BIBLIOTEKA PROJEKTU</span><h3 id="audioLibraryHeading">Wygenerowane nagrania</h3></div><button type="button" class="button button-quiet" id="refreshAudioLibrary">Odśwież listę</button></div>
             <div class="audio-library-filters">
-              <label class="search-field"><span aria-hidden="true">⌕</span><input id="audioLibrarySearch" type="search" placeholder="Szukaj postaci, STRREF lub tekstu…" autocomplete="off"></label>
+              <div class="audio-library-search-control"><label class="label" for="audioLibrarySearch">SZUKAJ</label><label class="search-field"><span aria-hidden="true">⌕</span><input id="audioLibrarySearch" type="search" placeholder="Szukaj postaci, STRREF lub tekstu…" autocomplete="off"></label></div>
               <label><span class="label">POSTAĆ</span><select id="audioLibrarySpeaker"><option value="">Wszystkie postacie</option></select></label>
               <label><span class="label">GRUPA</span><select id="audioLibraryGroup"><option value="">Wszystkie grupy</option><option value="companions">Towarzysze</option><option value="key_npcs">Ważni NPC</option><option value="side_npcs">Poboczni</option><option value="minor_npcs">Pomniejsi</option></select></label>
               <label><span class="audio-filter-label"><span class="label">DOSTĘPNY FORMAT</span><span class="audio-filter-tooltip"><button type="button" class="audio-filter-tooltip-trigger" aria-label="Informacja o dostępnych formatach" aria-describedby="audioLibraryFormatTooltip">i</button><span class="audio-filter-tooltip-popover" id="audioLibraryFormatTooltip" role="tooltip">Uwzględnia aktywne i zapisane warianty; konwersja używa aktywnego pliku.</span></span></span><select id="audioLibraryFormat"><option value="">Wszystkie formaty</option><option value="wav">WAV</option><option value="flac">FLAC</option><option value="ogg">OGG</option></select></label>
@@ -372,7 +450,7 @@
               <small id="audioConversionSummary"></small>
             </div>
             <div class="audio-library-list" id="audioLibraryList" aria-live="polite"></div>
-            <div class="audio-library-pagination"><button type="button" class="button button-quiet" id="audioLibraryPrevious">Poprzednia</button><span id="audioLibraryPage">Strona 1 z 1</span><button type="button" class="button button-quiet" id="audioLibraryNext">Następna</button></div>
+            <div class="audio-library-pagination"><button type="button" class="button button-quiet" id="audioLibraryPrevious">Poprzednia</button><span id="audioLibraryPage">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony biblioteki nagrań"><label for="audioLibraryPageInput">Idź do</label><input id="audioLibraryPageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony biblioteki nagrań"><button type="button" class="button button-quiet" id="audioLibraryPageGo">Idź</button></div><button type="button" class="button button-quiet" id="audioLibraryNext">Następna</button></div>
           </section>
         </section>
       </div>
@@ -391,7 +469,8 @@
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/i18n.js?v=13" defer></script>
-  <script src="/static/app.js?v=53" defer></script>
+  <script src="/static/i18n.js?v=23" defer></script>
+  <script src="/static/game-voices.js?v=4" defer></script>
+  <script src="/static/app.js?v=62" defer></script>
 </body>
 </html>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from contextlib import ExitStack, contextmanager, redirect_stderr
 import gc
@@ -27,10 +28,12 @@ from collections import deque
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from queue import Empty, Queue
 from time import perf_counter, sleep, time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
+from app.atomic_files import interprocess_file_lock, replace_file_with_retry
 import soundfile as sf
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from app import game_voices, game_voice_library, game_voice_mapping
@@ -296,6 +299,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         and profile.get("kind") in ("mod", "upload", "missing", "game_pl")
         and (profile["kind"] != "game_pl" or isinstance(profile.get("game_resref"), str))
         and ("trim_accepted_by_user" not in profile or isinstance(profile["trim_accepted_by_user"], bool))
+        and ("uses_default_reference" not in profile or isinstance(profile["uses_default_reference"], bool))
         and ("reference_language" not in profile or (isinstance(profile["reference_language"], str) and profile["reference_language"] in {"en", "pl", "de", "fr", "es", "it", "pt"}))
         and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id", "source_sample_id", "source_sample_speaker_id") if key in profile)
         and ("controls" not in profile or valid_voice_controls_shape(profile["controls"]))
@@ -732,8 +736,22 @@ def valid_voice_profile_id(speaker_id: str) -> bool:
 
 
 def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, Path | None, str | None]:
-    profiles = (state or state_snapshot())["voice_profiles"]
-    profile = profiles.get(speaker_id) or default_reference(speaker_id, state)
+    current_state = state or state_snapshot()
+    profiles = current_state["voice_profiles"]
+    stored_profile = profiles.get(speaker_id)
+    if stored_profile and stored_profile.get("uses_default_reference"):
+        profile = default_reference(speaker_id, current_state)
+        if profile:
+            profile = {
+                **profile,
+                "controls": stored_profile.get("controls", profile.get("controls")),
+                "uses_default_reference": True,
+                **{key: stored_profile[key] for key in ("source_sample_id", "source_sample_speaker_id") if key in stored_profile},
+            }
+        else:
+            profile = stored_profile
+    else:
+        profile = stored_profile or default_reference(speaker_id, current_state)
     if not profile:
         return None, None, None
     profile = {
@@ -1479,40 +1497,8 @@ def package_release_history() -> list[dict[str, Any]]:
 
 @contextmanager
 def package_process_file_lock(lock_path: Path) -> Iterator[None]:
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as handle:
-        acquired = False
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                if os.fstat(handle.fileno()).st_size == 0:
-                    handle.write(b"\0")
-                    handle.flush()
-                while not acquired:
-                    try:
-                        handle.seek(0)
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                        acquired = True
-                    except OSError:
-                        sleep(0.05)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-                acquired = True
-            yield
-        finally:
-            if acquired:
-                handle.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with interprocess_file_lock(lock_path):
+        yield
 
 
 @contextmanager
@@ -1676,19 +1662,24 @@ def check_package_build_cancelled(job_id: str) -> None:
 
 
 def persist_package_job(job: dict[str, Any]) -> None:
-    path = package_job_file_path(str(job["id"]))
+    job_id = str(job["id"])
+    path = package_job_file_path(job_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=path.parent, prefix=f".{job['id']}.", suffix=".tmp", delete=False) as handle:
-            temporary_path = Path(handle.name)
-            json.dump(job, handle, ensure_ascii=False)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary_path, path)
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+    with package_process_file_lock(path.with_suffix(".lock")):
+        job_to_persist = job
+        if package_job_cancel_path(job_id).is_file() and job.get("state") in {"queued", "running"}:
+            job_to_persist = {**job, "state": "cancelling"}
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=path.parent, prefix=f".{job_id}.", suffix=".tmp", delete=False) as handle:
+                temporary_path = Path(handle.name)
+                json.dump(job_to_persist, handle, ensure_ascii=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            replace_file_with_retry(temporary_path, path)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
 
 
 def read_package_job(job_id: str) -> dict[str, Any] | None:
@@ -1794,25 +1785,45 @@ def start_package_worker(job_id: str) -> None:
         LOGGER.warning("Nie udało się uruchomić monitora zadania %s; status będzie odczytywany z pliku zadania: %s", job_id, error)
 
 
-def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
-    state = state or state_snapshot()
+def package_readiness(
+    state: dict[str, Any] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> dict[str, Any]:
+    state = state if state is not None else state_snapshot()
     rows = canonical_package_lines()
     excluded = excluded_strrefs(state)
-    included = [line for line in rows if line["strref"] not in excluded]
-    missing_text = [line for line in included if not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state)]
-    missing_audio = [line for line in included if not is_silent_strref(line, state) and not audio_ready_for_package(line, state)]
+    included = []
+    missing_text = []
+    missing_audio = []
     resref_texts: dict[str, set[tuple[str, bool]]] = {}
-    for line in included:
-        key = package_resref(line)
-        resref_texts.setdefault(key, set()).add((effective_polish_text(line, state), is_silent_strref(line, state)))
     resref_sources: dict[str, set[str]] = {}
     unsupported_resrefs: set[str] = set()
-    for line in included:
+    silent_count = 0
+    total = len(rows)
+    progress_batch = max(1, total // 100)
+    if progress_callback:
+        progress_callback(0, total)
+    for index, line in enumerate(rows, start=1):
+        if line["strref"] in excluded:
+            if progress_callback and (index % progress_batch == 0 or index == total):
+                progress_callback(index, total)
+            continue
+        included.append(line)
+        silent_audio = is_silent_strref(line, state)
+        silent_count += silent_audio
+        effective_text = effective_polish_text(line, state)
+        if not has_polish_text(effective_text) and not silent_audio:
+            missing_text.append(line)
+        if not silent_audio and not audio_ready_for_package(line, state):
+            missing_audio.append(line)
         key = package_resref(line)
+        resref_texts.setdefault(key, set()).add((effective_text, silent_audio))
         resref_sources.setdefault(key, set()).add(str(line["resref"]).upper())
         source_resref = str(line["resref"]).upper()
         if len(source_resref) > 8 and source_resref not in PACKAGE_RESREF_ALIASES:
             unsupported_resrefs.add(source_resref)
+        if progress_callback and (index % progress_batch == 0 or index == total):
+            progress_callback(index, total)
     conflicting_resrefs = sum(len(texts) > 1 for texts in resref_texts.values())
     colliding_resrefs = sum(len(names) > 1 for names in resref_sources.values())
     blockers = []
@@ -1828,7 +1839,7 @@ def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
         blockers.append({"code": "unsupported_resref", "count": len(unsupported_resrefs), "message": "Długie źródłowe ResRefy nie mają zatwierdzonego mapowania do ośmiu znaków."})
     if not WEIDU_EXE.is_file():
         blockers.append({"code": "missing_weidu", "count": 1, "message": "Nie znaleziono lokalnego WeiDU w .tools/weidu-v250."})
-    return {"total": len(rows), "included": len(included), "excluded": len(rows) - len(included), "silent": sum(is_silent_strref(line, state) for line in included), "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
+    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
 
 
 def write_package_scaffold(work_dir: Path, version: str = "0.1") -> tuple[Path, Path, Path, list[str]]:
@@ -2080,7 +2091,7 @@ def build_package_archive(job_id: str) -> None:
                 PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "running"}
             persist_package_job(PACKAGE_JOBS[job_id])
         check_package_build_cancelled(job_id)
-        record_package_job_event(job_id, "Uruchomiono budowanie wydania. Sprawdzam gotowość projektu.", stage="preparing", current={})
+        record_package_job_event(job_id, "Worker gotowy. Wczytuję dane projektu i sprawdzam gotowość wydania.", stage="preparing", current={})
         with GENERATION_LOCK:
             check_package_build_cancelled(job_id)
             state = state_snapshot()
@@ -2089,7 +2100,7 @@ def build_package_archive(job_id: str) -> None:
             if not readiness["ready"]:
                 raise RuntimeError("Paczka nie jest gotowa: " + "; ".join(blocker["message"] for blocker in readiness["blockers"]))
             audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)])
-            record_package_job_event(job_id, f"Kontrola gotowości zakończona: {len(rows)} kwestii do umieszczenia.", current={})
+            record_package_job_event(job_id, f"Dane gotowe: {len(rows)} kwestii, {len(audio_snapshot)} plików audio do sprawdzenia.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
             release = {key: job[key] for key in ("version", "release_type", "base_release_id", "base_version", "notes")}
             record_package_job_event(job_id, "Przygotowuję pliki instalatora WeiDU.", stage="building", current={}, completed=0)
@@ -2924,8 +2935,64 @@ def home() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
 
 
+def _stream_progress_response(
+    request: Request,
+    calculate: Callable[[Callable[[int, int], None]], Any],
+    thread_name: str,
+) -> StreamingResponse:
+    events: Queue = Queue()
+    finished = object()
+    cancelled = threading.Event()
+
+    def report_progress(completed: int, total: int) -> None:
+        if cancelled.is_set():
+            raise InterruptedError("Startup request was cancelled.")
+        events.put({"type": "progress", "completed": completed, "total": total})
+
+    def worker() -> None:
+        try:
+            result = calculate(report_progress)
+            if not cancelled.is_set():
+                events.put({"type": "complete", "result": result})
+        except InterruptedError:
+            pass
+        except Exception:
+            LOGGER.exception("Startup progress task failed: %s", thread_name)
+            if not cancelled.is_set():
+                events.put({"type": "error", "message": "Nie udało się wczytać danych modułu."})
+        finally:
+            events.put(finished)
+
+    threading.Thread(target=worker, name=thread_name, daemon=True).start()
+
+    async def stream_events():
+        try:
+            yield "data: " + json.dumps({"type": "progress", "completed": 0, "total": 1}) + "\n\n"
+            while not await request.is_disconnected():
+                try:
+                    event = await asyncio.to_thread(events.get, True, 0.25)
+                except Empty:
+                    yield ": keep-alive\n\n"
+                    continue
+                if event is finished:
+                    break
+                yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+        finally:
+            cancelled.set()
+
+    return StreamingResponse(
+        stream_events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/api/summary")
 def summary() -> dict[str, Any]:
+    return _summary_data()
+
+
+def _summary_data(progress_callback=None) -> dict[str, Any]:
     state = state_snapshot()
     approved_ids = set(state["approved_ids"])
     profile_signatures = profile_signature_snapshot({NARRATOR_PROFILE_ID, *CHARACTER_BY_ID}, state)
@@ -2937,7 +3004,12 @@ def summary() -> dict[str, Any]:
     completed = 0
     saved_audio_count = 0
     silent_count = 0
-    for line in LINES:
+    package_lines = tuple(canonical_package_lines())
+    progress_total = len(LINES) + len(package_lines)
+    progress_batch = max(1, progress_total // 100)
+    if progress_callback:
+        progress_callback(0, progress_total)
+    for line_index, line in enumerate(LINES, start=1):
         saved = has_saved_generated_audio(line, state)
         current = current_generated_audio(line, state, profile_signatures)
         ready = current or (saved and line["id"] in approved_ids)
@@ -2956,16 +3028,22 @@ def summary() -> dict[str, Any]:
             counts["generated"] += ready
             counts["approved"] += is_approved
             counts["to_review"] += is_pending
+        progress_done = line_index
+        if progress_callback and (progress_done % progress_batch == 0 or progress_done == progress_total):
+            progress_callback(progress_done, progress_total)
     queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
     group_stats = [{"id": group_id, "name": group_name, **group_counts[group_id]} for group_id, group_name in group_names]
     excluded = excluded_strrefs(state)
-    missing_strrefs = {
-        line["strref"]
-        for line in canonical_package_lines()
-        if line["strref"] not in excluded and not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state)
-    }
-    long_resref_count = sum(len(str(line.get("resref") or "")) > 8 for line in canonical_package_lines())
-    return {
+    missing_strrefs = set()
+    long_resref_count = 0
+    for package_index, line in enumerate(package_lines, start=1):
+        if line["strref"] not in excluded and not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state):
+            missing_strrefs.add(line["strref"])
+        long_resref_count += len(str(line.get("resref") or "")) > 8
+        progress_done = len(LINES) + package_index
+        if progress_callback and (progress_done % progress_batch == 0 or progress_done == progress_total):
+            progress_callback(progress_done, progress_total)
+    result = {
         "total": len(LINES),
         "characters": len(CHARACTER_BY_ID),
         "generated": generated,
@@ -2981,6 +3059,14 @@ def summary() -> dict[str, Any]:
         "silent": silent_count,
         "long_resref_count": long_resref_count,
     }
+    if progress_callback:
+        progress_callback(progress_total, progress_total)
+    return result
+
+
+@app.get("/api/summary/progress")
+async def summary_with_progress(request: Request) -> StreamingResponse:
+    return _stream_progress_response(request, _summary_data, "startup-summary")
 
 
 @app.get("/api/report")
@@ -2996,6 +3082,15 @@ def get_package_readiness() -> dict[str, Any]:
     return package_readiness()
 
 
+@app.get("/api/package/readiness/progress")
+async def package_readiness_with_progress(request: Request) -> StreamingResponse:
+    return _stream_progress_response(
+        request,
+        lambda progress: package_readiness(progress_callback=progress),
+        "startup-package-readiness",
+    )
+
+
 @app.get("/api/package/releases")
 def get_package_releases() -> dict[str, Any]:
     with PACKAGE_RELEASE_LOCK, package_release_process_lock():
@@ -3004,21 +3099,31 @@ def get_package_releases() -> dict[str, Any]:
 
 
 @app.get("/api/package/jobs")
-def get_package_build_jobs() -> dict[str, Any]:
+def get_package_build_jobs(since: float | None = None, version: str | None = None, request_id: str | None = None) -> dict[str, Any]:
     with JOB_LOCK:
         refresh_package_jobs()
         states = {"queued", "running", "cancelling", "failed", "cancelled"}
+        if since is not None or request_id is not None:
+            states.add("completed")
         jobs = [copy.deepcopy(job) for job in PACKAGE_JOBS.values() if job.get("state") in states]
+        if since is not None:
+            jobs = [job for job in jobs if float(job.get("queued_at", 0)) >= since]
+        if version:
+            jobs = [job for job in jobs if job.get("version") == version]
+        if request_id:
+            jobs = [job for job in jobs if job.get("client_request_id") == request_id]
     jobs.sort(key=lambda job: float(job.get("queued_at", 0)), reverse=True)
     return {"jobs": jobs}
 
 
 @app.post("/api/package/build")
 def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-    readiness = package_readiness()
-    if not readiness["ready"]:
-        raise HTTPException(status_code=409, detail={"message": "Paczka nie jest jeszcze gotowa.", "readiness": readiness})
+    client_request_id = payload.get("client_request_id")
+    if client_request_id is not None and (not isinstance(client_request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", client_request_id)):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator żądania kompilacji.")
     release = validate_package_release(payload)
+    startup_state = state_snapshot()
+    included_total = sum(line["strref"] not in excluded_strrefs(startup_state) for line in canonical_package_lines())
     with JOB_LOCK:
         if project_jobs_active():
             raise HTTPException(status_code=409, detail="Generowanie, konwersja lub kompilacja już trwa.")
@@ -3028,10 +3133,16 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
             "state": "queued",
             "stage": "queued",
             "queued_at": time(),
-            "total": readiness["included"],
+            "client_request_id": client_request_id,
+            "total": included_total,
             "completed": 0,
-            "event_count": 0,
-            "events": [],
+            "event_count": 1,
+            "events": [{
+                "id": 1,
+                "time": datetime.now().astimezone().strftime("%H:%M:%S"),
+                "level": "info",
+                "message": "Zadanie przyjęte; uruchamiam proces kompilacji.",
+            }],
             **release,
         }
         try:
@@ -3041,11 +3152,12 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
             PACKAGE_JOBS.pop(job_id, None)
             try:
                 package_job_file_path(job_id).unlink(missing_ok=True)
+                package_job_file_path(job_id).with_suffix(".lock").unlink(missing_ok=True)
             except OSError:
                 LOGGER.warning("Nie udało się usunąć niedokończonego wpisu zadania %s", job_id, exc_info=True)
             LOGGER.exception("Nie udało się uruchomić kompilacji paczki %s", job_id)
             raise HTTPException(status_code=503, detail="Nie udało się uruchomić zadania budowania moda.") from error
-    return {"job_id": job_id, "total": readiness["included"]}
+    return {"job_id": job_id, "total": included_total}
 
 
 @app.get("/api/package/build/{job_id}")
@@ -3111,6 +3223,7 @@ def delete_package_build_job(job_id: str) -> dict[str, Any]:
             if work_dir.is_dir():
                 shutil.rmtree(work_dir)
             package_job_file_path(job_id).unlink(missing_ok=True)
+            package_job_file_path(job_id).with_suffix(".lock").unlink(missing_ok=True)
             (package_jobs_directory() / f"{job_id}.log").unlink(missing_ok=True)
             package_job_cancel_path(job_id).unlink(missing_ok=True)
             package_job_publish_lock_path(job_id).unlink(missing_ok=True)
@@ -3132,12 +3245,19 @@ def download_package(filename: str) -> FileResponse:
 
 @app.get("/api/characters")
 def characters() -> list[dict[str, Any]]:
+    return _characters_data()
+
+
+def _characters_data(progress_callback: Callable[[int, int], None] | None = None) -> list[dict[str, Any]]:
     result = []
     state = state_snapshot()
     profile_signatures = profile_signature_snapshot({NARRATOR_PROFILE_ID, *CHARACTER_BY_ID}, state)
     excluded = excluded_strrefs(state)
     selected_ids = set(state["selected_ids"])
-    for character in MANIFEST["characters"]:
+    total = len(MANIFEST["characters"])
+    if progress_callback:
+        progress_callback(0, total)
+    for index, character in enumerate(MANIFEST["characters"], start=1):
         speaker_id = character["speaker_id"]
         lines = LINES_BY_CHARACTER[speaker_id]
         package_lines = canonical_character_lines(speaker_id)
@@ -3156,12 +3276,19 @@ def characters() -> list[dict[str, Any]]:
                 "voice_reference": {**profile, "controls": normalized_voice_controls({}, profile.get("controls"))} if profile else None,
                 "voice_reference_url": f"/api/media/voice/{speaker_id}" if profile_path else None,
                 "voice_reference_audit": roster_audit,
-                "profile_is_custom": speaker_id in state["voice_profiles"],
+                "profile_is_custom": speaker_id in state["voice_profiles"] and not state["voice_profiles"][speaker_id].get("uses_default_reference"),
                 "voice_samples": samples_for_character(speaker_id, state),
                 "suggested_sample_text": suggested_voice_sample_text(speaker_id, lines),
             }
         )
+        if progress_callback:
+            progress_callback(index, total)
     return result
+
+
+@app.get("/api/characters/progress")
+async def characters_with_progress(request: Request) -> StreamingResponse:
+    return _stream_progress_response(request, _characters_data, "startup-characters")
 
 
 @app.get("/api/dialogues")
@@ -3488,6 +3615,30 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
 
     update_state(transform)
+    return voice_profile_view(speaker_id)
+
+
+@app.delete("/api/voices/{speaker_id}/reference")
+def reset_voice_reference(speaker_id: str) -> dict[str, Any]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    state = state_snapshot()
+    default_profile = default_reference(speaker_id, state)
+    if not default_profile:
+        raise HTTPException(status_code=409, detail="Ta postać nie ma domyślnego wzorca, do którego można wrócić.")
+
+    def restore_default(current: dict[str, Any]) -> dict[str, Any]:
+        latest_profile = current["voice_profiles"].get(speaker_id)
+        if not latest_profile or latest_profile.get("uses_default_reference"):
+            return current
+        latest_default = default_reference(speaker_id, current)
+        if not latest_default:
+            raise HTTPException(status_code=409, detail="Ta postać nie ma domyślnego wzorca, do którego można wrócić.")
+        controls = voice_controls_for_speaker(speaker_id, latest_profile.get("controls", latest_default.get("controls")))
+        restored_profile = {**latest_default, "controls": controls, "uses_default_reference": True}
+        return {**current, "voice_profiles": {**current["voice_profiles"], speaker_id: restored_profile}}
+
+    update_state(restore_default)
     return voice_profile_view(speaker_id)
 
 
@@ -3881,6 +4032,7 @@ def voice_profile_view(speaker_id: str) -> dict[str, Any]:
         "reference_audit": reference_audit(speaker_id, profile, path),
         "transcript": transcript or "",
         "reference_language": profile.get("reference_language", "en") if profile else "en",
+        "profile_is_custom": bool(profile and not profile.get("uses_default_reference")),
         "suggested_sample_text": suggested_voice_sample_text(speaker_id, LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER[speaker_id]),
         "audio_url": f"/api/media/voice/{speaker_id}" if path else None,
         "voice_samples": samples_for_character(speaker_id),
