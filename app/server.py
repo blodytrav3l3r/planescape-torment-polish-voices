@@ -33,7 +33,7 @@ from urllib.parse import urlsplit
 
 import soundfile as sf
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from app import game_voices
+from app import game_voices, game_voice_library, game_voice_mapping
 from fastapi.responses import Response, FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -3382,14 +3382,20 @@ def game_audio_errors() -> Iterator[None]:
 
 
 @app.get("/api/game-voices")
-def list_game_voices(query: str = "", offset: int = 0, limit: int = 60) -> dict[str, Any]:
+def list_game_voices(query: str = "", offset: int = 0, limit: int = 60,
+                     speaker_id: str = "", scope: str = "all") -> dict[str, Any]:
     if not 1 <= limit <= 200 or offset < 0 or len(query) > 500:
         raise HTTPException(400, "Nieprawidłowy zakres wyszukiwania.")
-    term = query.strip().casefold()
+    if scope not in ("all", "confirmed", "probable") or (scope != "all" and not speaker_id):
+        raise HTTPException(400, "Wybierz postać i rodzaj nagrań.")
+    if speaker_id and not valid_voice_profile_id(speaker_id):
+        raise HTTPException(404, "Nie znaleziono postaci.")
     with game_audio_errors():
-        items = [item for item in game_voices.catalog(GAME_ROOT_AT_START)
-                 if term in item["id"].casefold() or term in item["text"].casefold()]
-    return {"items": items[offset:offset + limit], "total": len(items)}
+        root = GAME_ROOT_AT_START
+        items = game_voices.catalog(root)
+        owners = game_voice_mapping.assignments(root, list(CHARACTER_BY_ID.values()))
+        lengths = game_voice_library.durations(root)
+        return game_voice_library.page(items, owners, lengths, speaker_id, scope, query, offset, limit)
 
 
 @app.get("/api/game-voices/{resref}/audio")

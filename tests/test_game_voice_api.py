@@ -13,6 +13,8 @@ def test_game_voice_only_materializes_during_synthesis(tmp_path, monkeypatch):
     monkeypatch.setattr(server.game_voices, "catalog", lambda root: [{"id": "DAK205", "text": "Wola"}])
     monkeypatch.setattr(server.game_voices, "wav", lambda root, key: b"RIFFtest")
 
+    monkeypatch.setattr(server.game_voice_mapping, "assignments", lambda root, characters: {})
+    monkeypatch.setattr(server.game_voice_library, "durations", lambda root: {"DAK205": 4.2})
     assert server.list_game_voices("wola")["total"] == 1
     with pytest.raises(server.HTTPException):
         server.activate_game_voice(speaker, {"id": "../fake"})

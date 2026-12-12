@@ -74,3 +74,12 @@ def test_retries_incomplete_acm_block_with_padding(game, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", decode)
     assert game_voices.wav(game, "TEST1").endswith(b"abcd")
+
+def test_duration_uses_wavc_header_without_decoding(game):
+    from app.game_voice_library import durations
+
+    assert durations(game) == {"TEST1": 0.0}
+    path = game / "lang/pl_PL/data/voice.bif"
+    blob = path.read_bytes()
+    path.write_bytes(blob[:44] + pack("<I", 44100 * 5) + blob[48:] + b"x")
+    assert durations(game) == {"TEST1": 5.0}
