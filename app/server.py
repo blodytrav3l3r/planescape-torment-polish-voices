@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from contextlib import contextmanager, redirect_stderr
+from contextlib import ExitStack, contextmanager, redirect_stderr
 import gc
 import hashlib
 import ipaddress
@@ -33,7 +33,8 @@ from urllib.parse import urlsplit
 
 import soundfile as sf
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from app import game_voices
+from fastapi.responses import Response, FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config, read_tlk
@@ -292,7 +293,8 @@ def valid_persisted_state_shape(state: Any) -> bool:
         isinstance(speaker_id, str)
         and isinstance(profile, dict)
         and isinstance(profile.get("kind"), str)
-        and profile.get("kind") in ("mod", "upload", "missing")
+        and profile.get("kind") in ("mod", "upload", "missing", "game_pl")
+        and (profile["kind"] != "game_pl" or isinstance(profile.get("game_resref"), str))
         and ("trim_accepted_by_user" not in profile or isinstance(profile["trim_accepted_by_user"], bool))
         and ("reference_language" not in profile or (isinstance(profile["reference_language"], str) and profile["reference_language"] in {"en", "pl", "de", "fr", "es", "it", "pt"}))
         and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id", "source_sample_id", "source_sample_speaker_id") if key in profile)
@@ -708,6 +710,13 @@ def engine_generation_options(engine_id: str, model: Any, text: str, profile: di
     }
 
 
+def segment_token_text(engine_id: str, model: Any, segment: dict[str, Any], state: dict[str, Any]) -> str:
+    if engine_id == "reverb":
+        return clean_target_tts_text(segment["text"])
+    profile, path, _ = profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), state)
+    return engine_generation_options(engine_id, model, segment["text"], profile or {}, path)["text"]
+
+
 def samples_for_character(speaker_id: str, state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     current_state = state if state is not None else state_snapshot()
     samples = current_state["voice_samples"].get(speaker_id, [])
@@ -732,6 +741,9 @@ def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> t
         "reference_language": profile.get("reference_language", "en"),
         "controls": voice_controls_for_speaker(speaker_id, profile.get("controls")),
     }
+    if profile.get("kind") == "game_pl":
+        archive = GAME_ROOT_AT_START / "lang/pl_PL/data/voice.bif"
+        return profile, archive if archive.is_file() else None, profile.get("transcript", "")
     if profile.get("kind") == "upload":
         source_sample_speaker_id = profile.get("source_sample_speaker_id")
         if source_sample_speaker_id:
@@ -992,6 +1004,10 @@ def recommended_reference_line(speaker_id: str) -> dict[str, Any] | None:
 
 
 def reference_audit(speaker_id: str, profile: dict[str, Any] | None, path: Path | None) -> dict[str, Any]:
+    if profile and profile.get("kind") == "game_pl":
+        if not path:
+            return {"status": "missing", "message": "Brak polskiego archiwum voice.bif w folderze gry."}
+        return {"status": "game_pl", "message": "Polskie nagranie z gry · " + profile["game_resref"]}
     if speaker_id == NARRATOR_PROFILE_ID:
         if not profile or not path:
             return {"status": "narrator_unassigned", "message": "Narrator wymaga osobnego, czystego nagrania referencyjnego."}
@@ -1209,6 +1225,7 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
         return None
     signature: dict[str, Any] = {
         "kind": profile.get("kind"),
+        **({"game_resref": profile["game_resref"]} if profile.get("kind") == "game_pl" else {}),
         "line_id": profile.get("line_id"),
         "filename": profile.get("filename"),
         "transcript": profile.get("transcript", ""),
@@ -3352,6 +3369,75 @@ def clear_selection() -> dict[str, int]:
     return {"selected": len(updated["selected_ids"])}
 
 
+@contextmanager
+def game_audio_errors() -> Iterator[None]:
+    try:
+        yield
+    except OSError as error:
+        raise HTTPException(503, "Sprawdź folder gry, polskie archiwum voice.bif i dostępność FFmpeg.") from error
+    except ValueError as error:
+        raise HTTPException(400, "Nieprawidłowe nagranie lub archiwum gry.") from error
+    except RuntimeError as error:
+        raise HTTPException(503, "Nie udało się odczytać nagrania. Sprawdź FFmpeg.") from error
+
+
+@app.get("/api/game-voices")
+def list_game_voices(query: str = "", offset: int = 0, limit: int = 60) -> dict[str, Any]:
+    if not 1 <= limit <= 200 or offset < 0 or len(query) > 500:
+        raise HTTPException(400, "Nieprawidłowy zakres wyszukiwania.")
+    term = query.strip().casefold()
+    with game_audio_errors():
+        items = [item for item in game_voices.catalog(GAME_ROOT_AT_START)
+                 if term in item["id"].casefold() or term in item["text"].casefold()]
+    return {"items": items[offset:offset + limit], "total": len(items)}
+
+
+@app.get("/api/game-voices/{resref}/audio")
+def game_voice_audio(resref: str) -> Response:
+    with game_audio_errors():
+        audio = game_voices.wav(GAME_ROOT_AT_START, resref)
+    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/voices/{speaker_id}/game-reference")
+def activate_game_voice(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, bool]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(404, "Nie znaleziono postaci.")
+    key = payload.get("id")
+    transcript = payload.get("transcript", "")
+    if not isinstance(transcript, str) or len(transcript) > 4000 or not isinstance(key, str):
+        raise HTTPException(400, "Sprawdź identyfikator i transkrypcję nagrania.")
+    with game_audio_errors():
+        if not any(item["id"] == key for item in game_voices.catalog(GAME_ROOT_AT_START)):
+            raise HTTPException(404, "Brak nagrania w polskim archiwum gry.")
+        game_voices.wav(GAME_ROOT_AT_START, key)
+
+    def transform(state: dict[str, Any]) -> dict[str, Any]:
+        current = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id, state) or {}
+        profile = {
+            "kind": "game_pl", "source": "game_pl", "game_resref": key, "label": key,
+            "reference_language": "pl", "transcript": transcript.strip(),
+            "controls": voice_controls_for_speaker(speaker_id, current.get("controls")),
+        }
+        return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
+
+    update_state(transform)
+    return {"ok": True}
+
+
+@contextmanager
+def synthesis_reference(profile: dict[str, Any], path: Path) -> Iterator[Path]:
+    if profile.get("kind") != "game_pl":
+        yield path
+        return
+    with tempfile.TemporaryDirectory(prefix="pst-reference-") as directory:
+        target = Path(directory).resolve() / "reference.wav"
+        if target.is_relative_to(ROOT.resolve()):
+            raise RuntimeError("Katalog tymczasowy musi znajdować się poza projektem.")
+        target.write_bytes(game_voices.wav(GAME_ROOT_AT_START, profile["game_resref"]))
+        yield target
+
+
 @app.put("/api/voices/{speaker_id}/reference")
 def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
@@ -3563,6 +3649,8 @@ def save_active_voice_sample(speaker_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
     state = state_snapshot()
     profile, source_path, transcript = profile_reference(speaker_id, state)
+    if profile and profile.get("kind") == "game_pl":
+        raise HTTPException(400, "Nagrania z gry służą wyłącznie jako wzorce do syntezy.")
     if not profile or not source_path or not source_path.is_file():
         raise HTTPException(status_code=400, detail="Ta postać nie ma aktywnego nagrania, które można dodać do biblioteki.")
     active_sample_id = profile.get("source_sample_id")
@@ -3650,6 +3738,8 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
     current = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
     profile, active_path, _ = profile_reference(speaker_id, state)
     source_line_id = payload.get("source_line_id")
+    if not source_line_id and profile and profile.get("kind") == "game_pl":
+        raise HTTPException(400, "Nagrania z gry służą wyłącznie jako wzorce do syntezy.")
     if not current and speaker_id == NARRATOR_PROFILE_ID and source_line_id:
         current = {"kind": "missing", "controls": project_default_voice_controls(speaker_id)}
     if not current or (not source_line_id and (not profile or not active_path)):
@@ -3858,8 +3948,9 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
         try:
             model = load_selected_engine()
             current_profile = {**profile, "controls": controls}
-            options = engine_generation_options(model.engine_id, model, text, current_profile, reference_path, preview=preview)
-            audio = finish_generated_audio(tracked_generate(model, "sample", options), model.sample_rate)
+            with synthesis_reference(current_profile, reference_path) as wav_path:
+                options = engine_generation_options(model.engine_id, model, text, current_profile, wav_path, preview=preview)
+                audio = finish_generated_audio(tracked_generate(model, "sample", options), model.sample_rate)
         except HTTPException:
             raise
         except Exception as error:
@@ -4514,7 +4605,12 @@ def run_generation(
     try:
         if cancel_event.is_set():
             raise GenerationCancelled()
-        with GENERATION_LOCK:
+        with GENERATION_LOCK, ExitStack() as references:
+            @lru_cache(maxsize=None)
+            def game_reference(key: str, archive: Path) -> Path:
+                source = {"kind": "game_pl", "game_resref": key}
+                return references.enter_context(synthesis_reference(source, archive))
+
             LOGGER.info("Generowanie %s: ładowanie silnika %s.", job_id, engine_id)
             model = load_selected_engine()
             if cancel_event.is_set():
@@ -4527,13 +4623,7 @@ def run_generation(
                 if cancel_event.is_set():
                     raise GenerationCancelled()
                 tokens_by_line[line["id"]] = sum(
-                    model.count_tokens(engine_generation_options(
-                        engine_id,
-                        model,
-                        segment["text"],
-                        profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), generation_state)[0] or {},
-                        profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), generation_state)[1],
-                    )["text"])
+                    model.count_tokens(segment_token_text(engine_id, model, segment, generation_state))
                     for segment in line_synthesis_segments(line, line["polish_text"], engine_id)
                 )
             with JOB_LOCK:
@@ -4568,6 +4658,8 @@ def run_generation(
                         profile, reference_path, _ = profile_reference(segment_speaker, generation_state)
                         if not reference_path:
                             raise RuntimeError("Brak próbki głosu dla " + ("narratora." if segment_speaker == NARRATOR_PROFILE_ID else "postaci."))
+                        if profile and profile.get("kind") == "game_pl":
+                            reference_path = game_reference(profile["game_resref"], reference_path)
                         options = engine_generation_options(engine_id, model, segment["text"], profile or {}, reference_path)
                         rendered = tracked_generate(model, "dialogue", options, job_id)
                         rendered_audio = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)
@@ -4777,10 +4869,12 @@ def generated_audio(line_id: str, request: Request) -> StreamingResponse:
 
 
 @app.get("/api/media/voice/{speaker_id}")
-def voice_audio(speaker_id: str, request: Request) -> StreamingResponse:
+def voice_audio(speaker_id: str, request: Request) -> Response:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    _, path, _ = profile_reference(speaker_id)
+    profile, path, _ = profile_reference(speaker_id)
+    if profile and profile.get("kind") == "game_pl":
+        return game_voice_audio(profile["game_resref"])
     if not path:
         message = "Narrator nie ma próbki referencyjnej." if speaker_id == NARRATOR_PROFILE_ID else "Postać nie ma próbki referencyjnej."
         raise HTTPException(status_code=404, detail=message)
