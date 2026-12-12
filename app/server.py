@@ -3383,9 +3383,14 @@ def game_audio_errors() -> Iterator[None]:
 
 @app.get("/api/game-voices")
 def list_game_voices(query: str = "", offset: int = 0, limit: int = 60,
-                     speaker_id: str = "", scope: str = "all") -> dict[str, Any]:
-    if not 1 <= limit <= 200 or offset < 0 or len(query) > 500:
+                     speaker_id: str = "", scope: str = "all", owner: str = "",
+                     evidence: str = "", quality: str = "") -> dict[str, Any]:
+    if not 1 <= limit <= 200 or offset < 0 or len(query) > 500 or len(owner) > 500:
         raise HTTPException(400, "Nieprawidłowy zakres wyszukiwania.")
+    if evidence and evidence not in game_voice_library.EVIDENCE_ORDER:
+        raise HTTPException(400, "Nieprawidłowe źródło przypisania.")
+    if quality and quality not in game_voice_library.QUALITY_ORDER:
+        raise HTTPException(400, "Nieprawidłowa ocena nagrania.")
     if scope not in ("all", "confirmed", "probable") or (scope != "all" and not speaker_id):
         raise HTTPException(400, "Wybierz postać i rodzaj nagrań.")
     if speaker_id and not valid_voice_profile_id(speaker_id):
@@ -3395,7 +3400,8 @@ def list_game_voices(query: str = "", offset: int = 0, limit: int = 60,
         items = game_voices.catalog(root)
         owners = game_voice_mapping.assignments(root, list(CHARACTER_BY_ID.values()))
         lengths = game_voice_library.durations(root)
-        return game_voice_library.page(items, owners, lengths, speaker_id, scope, query, offset, limit)
+        return game_voice_library.page(items, owners, lengths, speaker_id, scope, query, offset, limit,
+                                       owner_name=owner, source=evidence, rating=quality)
 
 
 @app.get("/api/game-voices/{resref}/audio")

@@ -61,3 +61,26 @@ def test_no_wrong_alias_for_nameless_one(game):
 def test_missing_optional_archives(game):
     (game / "data/crefiles.bif").unlink()
     assert assignments(game, []) == {}
+
+
+def test_two_letter_suffix_matches_established_voice_family(game):
+    key = game / "chitin.key"
+    key.write_bytes(key.read_bytes().replace(b"MRT003\0\0", b"MRT003AL"))
+    assert assignments(game, [])["MRT003AL"]["evidence"] == "prefix"
+
+
+@pytest.mark.parametrize("replacement,expected", [(b"MO0003V", True), (b"MO0002V", False), (b"CUSTOM", False)])
+def test_restore_only_mod_sound_for_same_strref(game, replacement, expected):
+    pl = game / "lang/pl_PL/dialog.tlk"
+    en = game / "lang/en_US/dialog.tlk"
+    en.parent.mkdir()
+    original = pl.read_bytes()
+    pl.write_bytes(original.replace(b"MRT002\0\0", replacement.ljust(8, b"\0")))
+    assert "MRT002" not in assignments(game, [])
+    en.write_bytes(original.replace(b"Morte", b"Other").replace(b"MRT001", b"MRTX04"))
+    result = assignments(game, [{"speaker_id": "morte"}])
+    assert result["MRT001"]["speaker_name"] == "Morte"
+    assert "MRTX04" not in result
+    assert ("MRT002" in result) == expected
+    en.write_bytes(original.replace(b"MRT002", b"BADREF"))
+    assert "MRT002" not in assignments(game, [])

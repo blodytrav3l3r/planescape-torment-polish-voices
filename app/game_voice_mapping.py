@@ -11,11 +11,12 @@ CRE = 1009
 DLG = 1011
 CRE_FILE = Path("data/crefiles.bif")
 DLG_FILE = Path("data/DLGFiles.bif")
+EN_TLK = Path("lang/en_US/dialog.tlk")
 # Project speaker IDs come from the English mod. Its "noname" is a zombie.
 PROJECT_IDS = {
     "Anna": "annah", "Dak'kon": "dakkon", "Nie-Sława": "grace", "Vhailor": "vhail",
     "Ravela": "ravel", "Fhjull Rozdwojony Język": "fhjull", "Strahan Runeshadow": "strahan",
-    "Istota Wiekuista": "trans",
+    "Istota Wiekuista": "trans", "Deionarra": "deion",
 }
 
 
@@ -61,6 +62,26 @@ def _dialogue_links(root: Path, names: dict, dialogues: dict, sounds: dict):
                     yield sounds[ref], actor, "dlg"
 
 
+def _restored_dialogue_sounds(root: Path, talk: bytes, count: int, voices: set[str]) -> dict[int, str]:
+    # The voice mod substitutes a code containing the exact StrRef, e.g. DE0706V.
+    # Consult only the original sound identifier, never the English text or audio.
+    if not (root / EN_TLK).is_file():
+        return {}
+    source = (root / EN_TLK).read_bytes()
+    if len(source) < 18 or source[:8] != b"TLK V1  ":
+        return {}
+    entries, base = struct.unpack_from("<II", source, 10)
+    if entries != count or not 18 + count * 26 <= base <= len(source):
+        return {}
+    return {
+        i: original for i, (flags, raw) in enumerate(_records(source, 18, count, "<H8s16x"))
+        if flags & 2 and (original := _resref(raw)) in voices
+        and (talk[18 + i * 26] & 2)
+        and (local := _resref(talk[20 + i * 26:28 + i * 26])) not in voices
+        and re.fullmatch(r"[A-Z]{2}", local[:2]) and local[2:] == f"{i:04d}V"
+    }
+
+
 def _links(root: Path, voices: set[str]):
     talk = (root / LANG / "dialog.tlk").read_bytes()
     if len(talk) < 18 or talk[:8] != b"TLK V1  ":
@@ -87,11 +108,12 @@ def _links(root: Path, voices: set[str]):
             if sound in sounds:
                 yield sounds[sound], actor, "cre"
     if (root / DLG_FILE).is_file():
-        yield from _dialogue_links(root, names, dialogues, sounds)
+        restored = _restored_dialogue_sounds(root, talk, count, voices)
+        yield from _dialogue_links(root, names, dialogues, {**restored, **sounds})
 
 
 def _prefix(voice: str) -> str:
-    match = re.fullmatch(r"([A-Z]{3})[0-9]{3}[A-Z]?", voice)
+    match = re.fullmatch(r"([A-Z]{3})[0-9]{3}[A-Z]{0,2}", voice)
     return match[1] if match else ""
 
 
@@ -121,7 +143,7 @@ def assignments(root: Path, characters: list[dict]) -> dict[str, dict]:
     """Keep Polish game names even if the project has no corresponding speaker."""
     if not (root / CRE_FILE).is_file():
         return {}
-    files = (root / "chitin.key", root / LANG / "dialog.tlk", root / CRE_FILE, root / DLG_FILE)
+    files = (root / "chitin.key", root / LANG / "dialog.tlk", root / CRE_FILE, root / DLG_FILE, root / EN_TLK)
     revision = tuple((stat.st_mtime_ns, stat.st_size) for file in files if file.is_file() for stat in [file.stat()])
     ids = {c["speaker_id"] for c in characters}
     return {

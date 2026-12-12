@@ -11,6 +11,7 @@ REACTION = re.compile(
     r"\b(krzyk|krzycz|jęk|jęcz|śmier|umier|ran[nay]|obraże|atak|walka|bojow|bitew|"
     r"rzuca czar|rzucanie czar|śmiech|kaszel|kaszl|westchn|stęk|warcz|ból|okrzyk|płacz|wrzask)", re.I)
 QUALITY_ORDER = {"good": 0, "unknown": 1, "short": 2, "reaction": 3}
+EVIDENCE_ORDER = {"cre": 0, "dlg": 0, "prefix": 1, "unknown": 2}
 
 
 def durations(root: Path) -> dict[str, float]:
@@ -61,29 +62,42 @@ def rank(item: dict[str, Any]) -> tuple:
     return (QUALITY_ORDER[item["quality"]], not quoted, abs(item["duration_seconds"] - 6), item["id"])
 
 
+def source_order(item: dict) -> tuple:
+    return (EVIDENCE_ORDER[item["evidence"] or "unknown"],
+            (item["speaker_name"] or "").casefold(), item["id"])
+
+
 def page(items: list[dict], owners: dict, lengths: dict, speaker: str, scope: str,
-         query: str, offset: int, limit: int) -> dict:
+         query: str, offset: int, limit: int, owner_name: str = "", source: str = "",
+         rating: str = "") -> dict:
     def describe(item: dict) -> dict:
         owner = owners.get(item["id"], {})
         seconds = lengths.get(item["id"], 0)
-        return {**item, "speaker_name": owner.get("speaker_name"), "evidence": owner.get("evidence"),
+        return {**item, "speaker_id": owner.get("speaker_id"),
+                "speaker_name": owner.get("speaker_name"), "evidence": owner.get("evidence"),
                 "duration_seconds": seconds, "quality": quality(item["text"], seconds)}
 
     def belongs(item: dict, evidence: tuple) -> bool:
-        return bool(speaker and item["evidence"] in evidence
-                    and owners[item["id"]]["speaker_id"] == speaker)
+        return bool(speaker and item["evidence"] in evidence and item["speaker_id"] == speaker)
 
     rows = [describe(item) for item in items]
+    names = sorted({row["speaker_name"] for row in rows if row["speaker_name"]}, key=str.casefold)
     confirmed = sorted((row for row in rows if belongs(row, ("cre", "dlg"))), key=rank)
     probable = sorted((row for row in rows if belongs(row, ("prefix",))), key=rank)
     best = confirmed[0] if confirmed and confirmed[0]["quality"] == "good" else None
     term = query.strip().casefold()
 
     def matches(row: dict) -> bool:
+        if owner_name and (row["speaker_name"] or "__unknown__") != owner_name:
+            return False
+        if source and (row["evidence"] or "unknown") != source:
+            return False
+        if rating and row["quality"] != rating:
+            return False
         return any(term in (row[field] or "").casefold() for field in ("id", "text", "speaker_name"))
 
     groups = {"all": rows, "confirmed": confirmed, "probable": probable}
     filtered = {key: [row for row in group if matches(row)] for key, group in groups.items()}
-    result = filtered[scope]
-    return {"total": len(result), "counts": {key: len(group) for key, group in filtered.items()},
+    result = sorted(filtered[scope], key=source_order) if scope == "all" else filtered[scope]
+    return {"total": len(result), "owners": names, "counts": {key: len(group) for key, group in filtered.items()},
             "items": [{**row, "recommended": row is best} for row in result[offset:offset + limit]]}
