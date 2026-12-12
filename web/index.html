@@ -7,7 +7,7 @@
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
   <link rel="stylesheet" href="/static/styles.css?v=32">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=26">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=27">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
 </head>
 <body>
@@ -273,6 +273,12 @@
               <label class="search-field"><span aria-hidden="true">⌕</span><input id="audioLibrarySearch" type="search" placeholder="Szukaj postaci, STRREF lub tekstu…" autocomplete="off"></label>
               <label><span class="label">POSTAĆ</span><select id="audioLibrarySpeaker"><option value="">Wszystkie postacie</option></select></label>
               <label><span class="label">GRUPA</span><select id="audioLibraryGroup"><option value="">Wszystkie grupy</option><option value="companions">Towarzysze</option><option value="key_npcs">Ważni NPC</option><option value="side_npcs">Poboczni</option><option value="minor_npcs">Pomniejsi</option></select></label>
+              <label><span class="label">FORMAT PLIKU</span><select id="audioLibraryFormat"><option value="">Wszystkie formaty</option><option value="wav">WAV</option><option value="flac">FLAC</option><option value="ogg">OGG</option></select></label>
+              <label><span class="label">SORTUJ</span><select id="audioLibrarySort"><option value="default">Domyślnie</option><option value="format_asc">Format A–Z</option><option value="format_desc">Format Z–A</option></select></label>
+            </div>
+            <div class="audio-library-loading" id="audioLibraryLoading" role="status" aria-live="polite" hidden>
+              <span id="audioLibraryLoadingLabel">Wczytuję listę nagrań…</span>
+              <span class="audio-library-loading-track" id="audioLibraryLoadingTrack" data-mode="indeterminate" role="progressbar" aria-label="Postęp wczytywania listy nagrań"><span id="audioLibraryLoadingFill"></span></span>
             </div>
             <div class="audio-batch-controls">
               <section class="audio-batch-group" aria-labelledby="audioSelectionHeading">
@@ -281,6 +287,10 @@
                   <button type="button" class="button button-quiet" id="audioSelectAll" title="Zaznacza pliki pasujące do bieżących filtrów i wyszukiwania">Zaznacz wszystkie pliki</button>
                   <button type="button" class="button button-quiet" id="audioSelectPage">Zaznacz stronę</button>
                   <button type="button" class="button button-quiet" id="audioClearSelection">Wyczyść wybór</button>
+                </div>
+                <div class="audio-exclude-format-controls">
+                  <label><span class="label">ZAZNACZ BEZ FORMATU</span><select id="audioSelectionExcludeFormat"><option value="wav">WAV</option><option value="flac">FLAC</option><option value="ogg">OGG</option></select></label>
+                  <button type="button" class="button button-quiet" id="audioSelectExceptFormat" title="Zaznacza pliki pasujące do postaci, grupy i wyszukiwania, z pominięciem wybranego rozszerzenia.">Zaznacz pozostałe formaty</button>
                 </div>
                 <div class="audio-selection-progress" id="audioSelectionProgress" hidden role="status" aria-live="polite">
                   <div class="audio-selection-progress-heading"><strong id="audioSelectionProgressStatus">Pobieram listę plików…</strong><span aria-hidden="true">•••</span></div>

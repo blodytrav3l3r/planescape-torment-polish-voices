@@ -59,6 +59,8 @@ const ui = {
   audioStatus: "",
   audioLibraryPage: 1,
   audioLibraryPages: 1,
+  audioLibraryRequestId: 0,
+  audioLibraryProgressTimer: 0,
   audioLibraryItems: [],
   audioLibraryTotal: 0,
   audioLibrarySelected: new Set(),
@@ -188,11 +190,51 @@ function pruneAudioVersionSelection(items) {
 }
 
 async function loadAudioLibrary() {
+  const requestId = ++ui.audioLibraryRequestId;
+  const scanId = crypto.randomUUID().replaceAll("-", "");
   const params = new URLSearchParams({ page: String(ui.audioLibraryPage), page_size: "50", q: byId("audioLibrarySearch").value });
+  params.set("scan_id", scanId);
+  if (byId("audioLibraryFormat").value) params.set("format", byId("audioLibraryFormat").value);
+  if (byId("audioLibrarySort").value) params.set("sort", byId("audioLibrarySort").value);
   if (byId("audioLibrarySpeaker").value) params.set("speaker_id", byId("audioLibrarySpeaker").value);
   if (byId("audioLibraryGroup").value) params.set("group_id", byId("audioLibraryGroup").value);
+  const loading = byId("audioLibraryLoading");
+  const list = byId("audioLibraryList");
+  const progressLabel = byId("audioLibraryLoadingLabel");
+  loading.hidden = false;
+  progressLabel.textContent = localizedText("Wczytuję listę nagrań…");
+  list.setAttribute("aria-busy", "true");
+  byId("audioLibraryLoadingTrack").dataset.mode = "indeterminate";
+  byId("audioLibraryLoadingFill").style.width = "";
+  window.clearInterval(ui.audioLibraryProgressTimer);
+  let progressRequestActive = false;
+  const updateLoadingProgress = async () => {
+    if (progressRequestActive || requestId !== ui.audioLibraryRequestId) return;
+    progressRequestActive = true;
+    try {
+      const progress = await api(`/api/audio/library/progress/${scanId}`);
+      if (requestId !== ui.audioLibraryRequestId) return;
+      const scanned = Math.min(progress.scanned || 0, progress.total || 0);
+      const total = progress.total || 0;
+      const fill = byId("audioLibraryLoadingFill");
+      const track = byId("audioLibraryLoadingTrack");
+      progressLabel.textContent = `${localizedText("Wczytuję listę nagrań…")} ${formatNumber(scanned)} / ${formatNumber(total)} ${localizedText("kwestii przeskanowanych")}`;
+      fill.style.width = `${total ? (scanned / total) * 100 : 0}%`;
+      track.dataset.mode = "determinate";
+      track.setAttribute("aria-valuemin", "0");
+      track.setAttribute("aria-valuemax", String(total));
+      track.setAttribute("aria-valuenow", String(scanned));
+    } catch (error) {
+      if (error.status !== 404) progressLabel.textContent = localizedText("Wczytuję listę nagrań…");
+    } finally {
+      progressRequestActive = false;
+    }
+  };
+  void updateLoadingProgress();
+  ui.audioLibraryProgressTimer = window.setInterval(updateLoadingProgress, 250);
   try {
     const result = await api(`/api/audio/library?${params}`);
+    if (requestId !== ui.audioLibraryRequestId) return;
     ui.audioLibraryItems = result.items;
     ui.audioLibraryPages = result.pages;
     ui.audioLibraryTotal = result.total;
@@ -204,14 +246,21 @@ async function loadAudioLibrary() {
     renderAudioLibraryRows(result.items);
     updateAudioSelectionCount();
   } catch (error) {
-    byId("audioLibraryList").innerHTML = `<div class="audio-library-empty">${escapeHtml(error.message)}</div>`;
+    if (requestId === ui.audioLibraryRequestId) list.innerHTML = `<div class="audio-library-empty">${escapeHtml(error.message)}</div>`;
+  } finally {
+    if (requestId === ui.audioLibraryRequestId) {
+      window.clearInterval(ui.audioLibraryProgressTimer);
+      loading.hidden = true;
+      list.removeAttribute("aria-busy");
+    }
   }
 }
 
-function audioLibraryFilterParams() {
+function audioLibraryFilterParams(includeFormat = true) {
   const params = new URLSearchParams({ q: byId("audioLibrarySearch").value });
   if (byId("audioLibrarySpeaker").value) params.set("speaker_id", byId("audioLibrarySpeaker").value);
   if (byId("audioLibraryGroup").value) params.set("group_id", byId("audioLibraryGroup").value);
+  if (includeFormat && byId("audioLibraryFormat").value) params.set("format", byId("audioLibraryFormat").value);
   return params;
 }
 
@@ -236,7 +285,7 @@ function renderAudioSelectionProgress(message, state) {
   byId("audioSelectionProgressStatus").textContent = localizedText(message);
 }
 
-async function selectAllAudioFiles() {
+async function selectAllAudioFiles(excludeFormat = "") {
   if (ui.audioSelectionInProgress || ui.audioConversionJobId || ui.audioVersionDeletionInProgress || ui.audioVersionDeletionJobId) return;
   ui.audioSelectionInProgress = true;
   const button = byId("audioSelectAll");
@@ -244,14 +293,17 @@ async function selectAllAudioFiles() {
   renderAudioSelectionProgress("Pobieram listę plików…", "loading");
   updateAudioSelectionCount();
   try {
-    const ids = await fetchAudioLibraryIds(audioLibraryFilterParams(), button);
+    const filters = audioLibraryFilterParams(!excludeFormat);
+    if (excludeFormat) filters.set("exclude_format", excludeFormat);
+    const ids = await fetchAudioLibraryIds(filters, button);
     const previousCount = ui.audioLibrarySelected.size;
     ids.forEach((id) => ui.audioLibrarySelected.add(id));
     const addedCount = ui.audioLibrarySelected.size - previousCount;
     renderAudioSelectionProgress("Zaznaczanie plików zakończone.", "complete");
     renderAudioLibraryRows(ui.audioLibraryItems);
     updateAudioSelectionCount();
-    showToast(`Dodano ${formatNumber(addedCount)} nowych plików do zaznaczenia.`);
+    const selectionScope = excludeFormat ? ` (bez ${excludeFormat.toUpperCase()})` : "";
+    showToast(`Dodano ${formatNumber(addedCount)} nowych plików do zaznaczenia${selectionScope}.`);
   } catch (error) {
     renderAudioSelectionProgress(error.message, "error");
     showToast(error.message, true);
@@ -267,6 +319,8 @@ function updateAudioSelectionCount() {
   const projectBusy = ui.audioVersionDeletionInProgress || Boolean(ui.audioVersionDeletionJobId) || ui.audioVersionSelectionInProgress || Boolean(ui.audioVersionSelectionJobId);
   document.querySelectorAll('[data-audio-convert-scope="selected"]').forEach((button) => { button.disabled = !ui.audioLibrarySelected.size || Boolean(ui.audioConversionJobId) || projectBusy; });
   byId("audioSelectAll").disabled = ui.audioSelectionInProgress || Boolean(ui.audioConversionJobId) || projectBusy;
+  byId("audioSelectExceptFormat").disabled = ui.audioSelectionInProgress || Boolean(ui.audioConversionJobId) || projectBusy;
+  byId("audioSelectionExcludeFormat").disabled = ui.audioSelectionInProgress || Boolean(ui.audioConversionJobId) || projectBusy;
   document.querySelectorAll('[data-audio-convert-scope]:not([data-audio-convert-scope="selected"])').forEach((button) => { button.disabled = Boolean(ui.audioConversionJobId) || projectBusy; });
   updateAudioVersionSelectionControls();
 }
@@ -410,13 +464,37 @@ async function selectInactiveAudioVersionsInProject() {
   }
 }
 
-async function pollAudioVersionDeletion(jobId) {
+function updateAudioLibraryAfterVersionDeletion(items) {
+  ui.audioLibraryRequestId += 1;
+  window.clearInterval(ui.audioLibraryProgressTimer);
+  ui.audioLibraryProgressTimer = 0;
+  byId("audioLibraryLoading").hidden = true;
+  byId("audioLibraryList").removeAttribute("aria-busy");
+  const deletedByLine = new Map();
+  items.forEach(({ line_id, filename }) => {
+    const filenames = deletedByLine.get(line_id) || new Set();
+    filenames.add(filename);
+    deletedByLine.set(line_id, filenames);
+  });
+  ui.audioLibraryItems = ui.audioLibraryItems.map((item) => {
+    const deletedFilenames = deletedByLine.get(item.id);
+    return deletedFilenames
+      ? { ...item, variants: (item.variants || []).filter((variant) => !deletedFilenames.has(variant.filename)) }
+      : item;
+  });
+  const deletedKeys = new Set(items.map(({ line_id, filename }) => audioVersionSelectionKey(line_id, filename)));
+  ui.audioVersionSelected = new Map([...ui.audioVersionSelected].filter(([key]) => !deletedKeys.has(key)));
+  renderAudioLibraryRows(ui.audioLibraryItems);
+  updateAudioSelectionCount();
+}
+
+async function pollAudioVersionDeletion(jobId, requestedItems = null) {
   window.clearTimeout(ui.audioVersionDeletionTimer);
   try {
     const job = await api(`/api/audio/versions/deletions/${encodeURIComponent(jobId)}`);
     renderAudioVersionDeletionProgress(job);
     if (["queued", "running"].includes(job.state)) {
-      ui.audioVersionDeletionTimer = window.setTimeout(() => pollAudioVersionDeletion(jobId), 500);
+      ui.audioVersionDeletionTimer = window.setTimeout(() => pollAudioVersionDeletion(jobId, requestedItems), 500);
       return;
     }
     ui.audioVersionDeletionJobId = "";
@@ -430,13 +508,17 @@ async function pollAudioVersionDeletion(jobId) {
       } else ui.audioVersionSelected = new Map();
     }
     ui.audioVersionDeletionClearSelection = false;
-    await loadAudioLibrary();
+    if (requestedItems && !job.failed && job.deleted === requestedItems.length) {
+      updateAudioLibraryAfterVersionDeletion(requestedItems);
+    } else {
+      await loadAudioLibrary();
+    }
     updateAudioSelectionCount();
     showToast(`${formatNumber(job.deleted || 0)} wersji usunięto · odzyskano ${formatAudioSize(job.bytes_removed || 0)}${job.failed ? ` · ${formatNumber(job.failed)} błędów` : ""}`, Boolean(job.failed));
   } catch (error) {
     if (error.status !== 404) {
       byId("audioVersionProgressStatus").textContent = localizedText("Połączenie przerwane — ponawiam odczyt postępu…");
-      ui.audioVersionDeletionTimer = window.setTimeout(() => pollAudioVersionDeletion(jobId), 1500);
+      ui.audioVersionDeletionTimer = window.setTimeout(() => pollAudioVersionDeletion(jobId, requestedItems), 1500);
       return;
     }
     ui.audioVersionDeletionJobId = "";
@@ -479,7 +561,7 @@ async function startAudioVersionDeletion(items, clearSelection) {
     ui.audioVersionDeletionJobId = result.job_id;
     ui.audioVersionDeletionInProgress = false;
     updateAudioSelectionCount();
-    await pollAudioVersionDeletion(result.job_id);
+    await pollAudioVersionDeletion(result.job_id, uniqueItems);
   } catch (error) {
     ui.audioVersionDeletionInProgress = false;
     if (error.status === 409) ui.audioVersionDeletionClearSelection = false;
@@ -2620,13 +2702,16 @@ byId("refreshAudioLibrary").addEventListener("click", () => loadAudioLibrary());
 window.addEventListener("localechange", () => renderAudioLibraryRows(ui.audioLibraryItems));
 byId("audioLibrarySpeaker").addEventListener("change", () => { ui.audioLibraryPage = 1; loadAudioLibrary(); });
 byId("audioLibraryGroup").addEventListener("change", () => { ui.audioLibraryPage = 1; loadAudioLibrary(); });
+byId("audioLibraryFormat").addEventListener("change", () => { ui.audioLibraryPage = 1; loadAudioLibrary(); });
+byId("audioLibrarySort").addEventListener("change", () => { ui.audioLibraryPage = 1; loadAudioLibrary(); });
 byId("audioLibrarySearch").addEventListener("input", () => {
   window.clearTimeout(ui.audioLibraryTimer);
   ui.audioLibraryTimer = window.setTimeout(() => { ui.audioLibraryPage = 1; loadAudioLibrary(); }, 220);
 });
 byId("audioLibraryPrevious").addEventListener("click", () => { ui.audioLibraryPage = Math.max(1, ui.audioLibraryPage - 1); loadAudioLibrary(); });
 byId("audioLibraryNext").addEventListener("click", () => { ui.audioLibraryPage = Math.min(ui.audioLibraryPages, ui.audioLibraryPage + 1); loadAudioLibrary(); });
-byId("audioSelectAll").addEventListener("click", selectAllAudioFiles);
+byId("audioSelectAll").addEventListener("click", () => selectAllAudioFiles());
+byId("audioSelectExceptFormat").addEventListener("click", () => selectAllAudioFiles(byId("audioSelectionExcludeFormat").value));
 byId("audioSelectPage").addEventListener("click", () => {
   ui.audioLibraryItems.forEach((item) => ui.audioLibrarySelected.add(item.id));
   renderAudioLibraryRows(ui.audioLibraryItems);

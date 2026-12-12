@@ -418,6 +418,8 @@ CANCEL_EVENTS: dict[str, threading.Event] = {}
 AUDIO_CONVERSION_JOBS: dict[str, dict[str, Any]] = {}
 AUDIO_CONVERSION_CANCEL_EVENTS: dict[str, threading.Event] = {}
 AUDIO_CONVERSION_LOCK = threading.RLock()
+AUDIO_LIBRARY_PROGRESS_LOCK = threading.RLock()
+AUDIO_LIBRARY_PROGRESS: dict[str, dict[str, Any]] = {}
 PACKAGE_JOBS: dict[str, dict[str, Any]] = {}
 AUDIO_VERSION_DELETION_JOBS: dict[str, dict[str, Any]] = {}
 AUDIO_VERSION_SELECTION_JOBS: dict[str, dict[str, Any]] = {}
@@ -1789,8 +1791,8 @@ def update_audio_output_settings(payload: dict[str, Any] = Body(...)) -> dict[st
     return set_audio_output_settings(payload)
 
 
-def audio_library_entry(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any] | None:
-    marker = read_audio_marker(line)
+def audio_library_entry(line: dict[str, Any], state: dict[str, Any], marker: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    marker = marker if marker is not None else read_audio_marker(line)
     audio = active_generated_path(line, marker)
     if not audio.is_file():
         return None
@@ -1810,6 +1812,24 @@ def audio_library_entry(line: dict[str, Any], state: dict[str, Any]) -> dict[str
     }
 
 
+def validate_audio_library_formats(file_format: str | None, exclude_format: str | None = None) -> None:
+    supported = {"wav", "flac", "ogg"}
+    if file_format and file_format not in supported:
+        raise HTTPException(status_code=400, detail="Nieobsługiwany format pliku audio.")
+    if exclude_format and exclude_format not in supported:
+        raise HTTPException(status_code=400, detail="Nieobsługiwany format pliku audio do pominięcia.")
+    if file_format and exclude_format:
+        raise HTTPException(status_code=400, detail="Nie można jednocześnie uwzględnić i wykluczyć formatu audio.")
+
+
+def sort_audio_library_entries(entries: list[dict[str, Any]], sort_by: str) -> list[dict[str, Any]]:
+    if sort_by == "format_asc":
+        return sorted(entries, key=lambda item: (item["format"], item["speaker_name"].casefold(), str(item["strref"]).casefold()))
+    if sort_by == "format_desc":
+        return sorted(entries, key=lambda item: (item["format"], item["speaker_name"].casefold(), str(item["strref"]).casefold()), reverse=True)
+    return entries
+
+
 @app.get("/api/audio/library")
 def audio_library(
     page: int = Query(default=1, ge=1),
@@ -1817,7 +1837,15 @@ def audio_library(
     speaker_id: str | None = None,
     group_id: str | None = None,
     q: str = Query(default="", max_length=160),
+    file_format: str | None = Query(default=None, alias="format", max_length=4),
+    sort_by: str = Query(default="default", alias="sort", max_length=16),
+    scan_id: str | None = Query(default=None, min_length=32, max_length=32),
 ) -> dict[str, Any]:
+    validate_audio_library_formats(file_format)
+    if sort_by not in {"default", "format_asc", "format_desc"}:
+        raise HTTPException(status_code=400, detail="Nieobsługiwany sposób sortowania biblioteki audio.")
+    if scan_id and not re.fullmatch(r"[0-9a-f]{32}", scan_id):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator skanowania biblioteki.")
     if speaker_id and speaker_id != NARRATOR_PROFILE_ID and speaker_id not in CHARACTER_BY_ID:
         raise HTTPException(status_code=400, detail="Nieznany identyfikator postaci.")
     if group_id and group_id not in LINES_BY_GROUP:
@@ -1825,19 +1853,69 @@ def audio_library(
     query = q.strip().casefold()
     state = state_snapshot()
     matching = []
-    for line in LINES:
-        if speaker_id and line["speaker_id"] != speaker_id:
-            continue
-        if group_id and line["group_id"] != group_id:
-            continue
-        if query and query not in f"{line['speaker_name']} {line['strref']} {line['english_text']} {effective_polish_text(line, state)}".casefold():
-            continue
-        entry = audio_library_entry(line, state)
-        if entry:
-            matching.append(entry)
+    if scan_id:
+        with AUDIO_LIBRARY_PROGRESS_LOCK:
+            now = time()
+            for key, value in list(AUDIO_LIBRARY_PROGRESS.items()):
+                if value.get("state") == "running":
+                    AUDIO_LIBRARY_PROGRESS[key] = {**value, "state": "cancelled", "updated_at": now}
+            expired = [key for key, value in AUDIO_LIBRARY_PROGRESS.items() if value.get("state") != "running" and now - value.get("updated_at", now) > 60]
+            for key in expired:
+                AUDIO_LIBRARY_PROGRESS.pop(key, None)
+            AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "running", "scanned": 0, "total": len(LINES), "matched": 0, "updated_at": now}
+    scan_cancelled = False
+    try:
+        for scanned, line in enumerate(LINES, start=1):
+            if scan_id and scanned % 100 == 1:
+                with AUDIO_LIBRARY_PROGRESS_LOCK:
+                    scan_cancelled = AUDIO_LIBRARY_PROGRESS.get(scan_id, {}).get("state") == "cancelled"
+                if scan_cancelled:
+                    break
+            try:
+                matches_filters = not (
+                    (speaker_id and line["speaker_id"] != speaker_id)
+                    or (group_id and line["group_id"] != group_id)
+                    or (query and query not in f"{line['speaker_name']} {line['strref']} {line['english_text']} {effective_polish_text(line, state)}".casefold())
+                )
+                if matches_filters:
+                    marker = read_audio_marker(line)
+                    active_audio = active_generated_path(line, marker)
+                    if not file_format or active_audio.suffix.lower().lstrip(".") == file_format:
+                        entry = audio_library_entry(line, state, marker)
+                        if entry:
+                            matching.append(entry)
+            finally:
+                if scan_id and (scanned % 100 == 0 or scanned == len(LINES)):
+                    with AUDIO_LIBRARY_PROGRESS_LOCK:
+                        current_progress = AUDIO_LIBRARY_PROGRESS.get(scan_id, {})
+                        scan_cancelled = current_progress.get("state") == "cancelled"
+                        if not scan_cancelled:
+                            AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "running", "scanned": scanned, "total": len(LINES), "matched": len(matching), "updated_at": time()}
+        if scan_cancelled:
+            raise HTTPException(status_code=409, detail="Wczytywanie listy zostało zastąpione nowszym filtrowaniem.")
+    except Exception:
+        if scan_id and not scan_cancelled:
+            with AUDIO_LIBRARY_PROGRESS_LOCK:
+                AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "failed", "scanned": 0, "total": len(LINES), "matched": 0, "updated_at": time()}
+        raise
     total = len(matching)
+    matching = sort_audio_library_entries(matching, sort_by)
     start = (page - 1) * page_size
+    if scan_id:
+        with AUDIO_LIBRARY_PROGRESS_LOCK:
+            AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "completed", "scanned": len(LINES), "total": len(LINES), "matched": total, "updated_at": time()}
     return {"items": matching[start:start + page_size], "page": page, "page_size": page_size, "total": total, "pages": max(1, math.ceil(total / page_size))}
+
+
+@app.get("/api/audio/library/progress/{scan_id}")
+def audio_library_progress(scan_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", scan_id):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator skanowania biblioteki.")
+    with AUDIO_LIBRARY_PROGRESS_LOCK:
+        progress = AUDIO_LIBRARY_PROGRESS.get(scan_id)
+        if not progress:
+            raise HTTPException(status_code=404, detail="Nie znaleziono postępu wczytywania biblioteki.")
+        return {key: value for key, value in progress.items() if key != "updated_at"}
 
 
 @app.get("/api/audio/library/selection")
@@ -1845,7 +1923,10 @@ def audio_library_selection(
     speaker_id: str | None = None,
     group_id: str | None = None,
     q: str = Query(default="", max_length=160),
+    file_format: str | None = Query(default=None, alias="format", max_length=4),
+    exclude_format: str | None = Query(default=None, max_length=4),
 ) -> dict[str, Any]:
+    validate_audio_library_formats(file_format, exclude_format)
     if speaker_id and speaker_id != NARRATOR_PROFILE_ID and speaker_id not in CHARACTER_BY_ID:
         raise HTTPException(status_code=400, detail="Nieznany identyfikator postaci.")
     if group_id and group_id not in LINES_BY_GROUP:
@@ -1861,8 +1942,15 @@ def audio_library_selection(
         if query and query not in f"{line['speaker_name']} {line['strref']} {line['english_text']} {effective_polish_text(line, state)}".casefold():
             continue
         marker = read_audio_marker(line)
-        if active_generated_path(line, marker).is_file():
-            ids.append(line["id"])
+        audio_path = active_generated_path(line, marker)
+        if not audio_path.is_file():
+            continue
+        active_format = audio_path.suffix.lower().lstrip(".")
+        if file_format and active_format != file_format:
+            continue
+        if exclude_format and active_format == exclude_format:
+            continue
+        ids.append(line["id"])
     if len(ids) > 20000:
         raise HTTPException(status_code=413, detail="Zakres zawiera zbyt wiele plików do jednego zaznaczenia.")
     return {"ids": ids, "total": len(ids)}

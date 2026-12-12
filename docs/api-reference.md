@@ -82,8 +82,9 @@ Przykład zapisu referencji z kwestii moda:
 
 | Metoda i ścieżka | Parametry / treść | Zastosowanie |
 | --- | --- | --- |
-| `GET /api/audio/library` | `page`, `page_size` (1–200), opcjonalnie `speaker_id`, `group_id`, `q` | Stronicuje wygenerowane kwestie wraz z aktywnym plikiem, wariantami, rozmiarem i stanem zatwierdzenia. |
-| `GET /api/audio/library/selection` | Opcjonalnie `speaker_id`, `group_id`, `q` | Zwraca identyfikatory wszystkich istniejących plików audio pasujących do filtrów, do zaznaczenia zbiorczego. |
+| `GET /api/audio/library` | `page`, `page_size` (1–200), opcjonalnie `speaker_id`, `group_id`, `q`, `format` (`wav`, `flac`, `ogg`), `sort` (`default`, `format_asc`, `format_desc`), `scan_id` | Stronicuje wygenerowane kwestie wraz z aktywnym plikiem, wariantami, rozmiarem i stanem zatwierdzenia. `format` ogranicza wynik do typu aktywnego pliku; `sort` grupuje formaty rosnąco lub malejąco. `scan_id` umożliwia odczyt bieżącego postępu skanowania. |
+| `GET /api/audio/library/progress/{scan_id}` | Identyfikator z `GET /api/audio/library` | Zwraca liczbę przeskanowanych kwestii względem całości. |
+| `GET /api/audio/library/selection` | Opcjonalnie `speaker_id`, `group_id`, `q`, `format`, `exclude_format` | Zwraca identyfikatory istniejących plików pasujących do filtrów; `exclude_format` pomija wskazany format i służy do zaznaczania plików bez danego rozszerzenia. |
 | `POST /api/audio/{line_id}/active` | `{"filename":"<zapisany-wariant>"}` | Ustawia jeden z zapisanych wariantów kwestii jako aktywny. Akceptuje wyłącznie nazwy z biblioteki tej kwestii, nigdy ścieżki systemowe. |
 | `POST /api/audio/versions/deletions` | `{"items":[{"line_id":"...","filename":"..."}]}`; 1–20 000 pozycji | Uruchamia asynchroniczne usuwanie wybranych, nieaktywnych wariantów. Aktywnych plików nie można usunąć. W odpowiedzi zwraca `job_id` i `total`. |
 | `GET /api/audio/versions/deletions/active` | — | Zwraca aktywne zadanie usuwania wersji do wznowienia monitorowania po odświeżeniu interfejsu albo `null`. |
