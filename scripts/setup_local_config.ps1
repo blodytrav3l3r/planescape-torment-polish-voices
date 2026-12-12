@@ -1,9 +1,25 @@
 ﻿param([Parameter(Mandatory = $true)][string]$ProjectRoot)
 
 $ErrorActionPreference = "Stop"
+$currentApartment = [System.Threading.Thread]::CurrentThread.GetApartmentState()
+if ($currentApartment -ne [System.Threading.ApartmentState]::STA) {
+    $shellName = if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" }
+    $shellPath = Join-Path $PSHOME $shellName
+    try {
+        $global:LASTEXITCODE = $null
+        & $shellPath -NoLogo -NoProfile -ExecutionPolicy Bypass -STA -File $PSCommandPath -ProjectRoot $ProjectRoot
+        if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+            throw "Proces konfiguracji zakończył się kodem ${LASTEXITCODE}."
+        }
+    } catch {
+        throw "Nie udało się uruchomić konfiguracji w trybie STA: $($_.Exception.Message)"
+    }
+    return
+}
 $configDirectory = Join-Path $ProjectRoot "config"
 $configPath = Join-Path $configDirectory "local.toml"
-$existingConfig = if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+$hasExistingConfig = Test-Path -LiteralPath $configPath -PathType Leaf
+$existingConfig = if ($hasExistingConfig) {
     Get-Content -LiteralPath $configPath -Raw -Encoding UTF8
 } else {
     ""
@@ -69,9 +85,42 @@ function Resolve-ConfiguredPath([string]$RawPath, [string]$ProjectRoot, [string]
     return $null
 }
 
-function Read-ValidPath([string]$Prompt, [scriptblock]$Validator, [string]$Expected) {
+function Select-GameFolder([string]$Description) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $picker = [System.Windows.Forms.FolderBrowserDialog]::new()
+    $picker.Description = $Description
+    $picker.ShowNewFolderButton = $false
+    $picker.RootFolder = [System.Environment+SpecialFolder]::MyComputer
+    try {
+        if ($picker.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            return $picker.SelectedPath
+        }
+        return $null
+    } finally {
+        $picker.Dispose()
+    }
+}
+
+function Show-GamePathWarning([string]$Message) {
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.MessageBox]::Show(
+        $Message,
+        "Planescape: Torment Voice Studio",
+        [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Warning
+    ) | Out-Null
+}
+
+function Read-ValidPath([string]$Prompt, [scriptblock]$Validator, [string]$Expected, [switch]$UseFolderPicker) {
     while ($true) {
-        $providedPath = (Read-Host $Prompt).Trim().Trim('"')
+        $providedPath = if ($UseFolderPicker) {
+            Select-GameFolder $Prompt
+        } else {
+            (Read-Host $Prompt).Trim().Trim('"')
+        }
+        if ([string]::IsNullOrWhiteSpace($providedPath)) {
+            throw "Nie wybrano katalogu gry. Uruchom launcher ponownie, aby wskazać lokalizację."
+        }
         try {
             $candidate = (Resolve-Path -LiteralPath $providedPath -ErrorAction Stop).Path
             if ((Test-Path -LiteralPath $candidate -PathType Container) -and (& $Validator $candidate)) {
@@ -80,20 +129,33 @@ function Read-ValidPath([string]$Prompt, [scriptblock]$Validator, [string]$Expec
         } catch {
             # Show the same actionable hint for missing paths and invalid folder layouts.
         }
-        Write-Warning "Nie znaleziono oczekiwanych plików: $Expected. Wprowadź pełną ścieżkę do właściwego katalogu."
+        if ($UseFolderPicker) {
+            Show-GamePathWarning "Nie znaleziono wymaganych plików: $Expected.`r`nWybierz katalog główny gry, a nie folder lang."
+        } else {
+            Write-Warning "Nie znaleziono oczekiwanych plików: $Expected. Wprowadź pełną ścieżkę do właściwego katalogu."
+        }
     }
 }
 
 $language = Get-ConfigValue $existingConfig "game" "language"
 if ([string]::IsNullOrWhiteSpace($language)) { $language = "pl_PL" }
 $gameTlkRelativePath = "lang\$language\dialog.tlk"
-$gameRootValidator = { param([string]$Path) Test-Path -LiteralPath (Join-Path $Path $gameTlkRelativePath) -PathType Leaf }.GetNewClosure()
+$gameExpectedFiles = "$gameTlkRelativePath oraz chitin.key"
+$gameRootValidator = {
+    param([string]$Path)
+    (Test-Path -LiteralPath (Join-Path $Path $gameTlkRelativePath) -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $Path "chitin.key") -PathType Leaf)
+}.GetNewClosure()
 $configuredGameRoot = Get-ConfigValue $existingConfig "game" "root"
 $gameRoot = Resolve-ConfiguredPath $configuredGameRoot $ProjectRoot $configDirectory $gameRootValidator
 $updateGameRoot = -not $gameRoot
 if (-not $gameRoot) {
-    Write-Host "Wskaż katalog instalacji Planescape: Torment Enhanced Edition."
-    $gameRoot = Read-ValidPath "Ścieżka do katalogu gry" $gameRootValidator $gameTlkRelativePath
+    if ($hasExistingConfig) {
+        Show-GamePathWarning "Zapisany katalog gry jest niedostępny albo nie zawiera plików: $gameExpectedFiles.`r`nWskaż nową lokalizację w następnym oknie."
+    } else {
+        Write-Host "Przygotuj katalog instalacji Planescape: Torment Enhanced Edition."
+    }
+    $gameRoot = Read-ValidPath "Wybierz katalog instalacji Planescape: Torment Enhanced Edition" $gameRootValidator $gameExpectedFiles -UseFolderPicker
 }
 
 $englishModRootValidator = {

@@ -7,6 +7,7 @@
 /.venv/
 /.venv-chatterbox/
 /.venv-voices/
+/.venv-tests/
 /.tools/
 /models/
 /audio/
@@ -23,6 +24,8 @@
 *.wav
 *.WAV
 *.ogg
+!/promo-site/assets/audio/
+!/promo-site/assets/audio/*.wav
 *.onnx
 *.onnx.json
 *.safetensors
@@ -42,3 +45,7 @@ config/local.toml
 .env
 .env.*
 !.env.example
+
+# Local browser profiles used while capturing promotional screenshots.
+/promo-site/.edge-temp-profile*/
+/promo-site/.voice-studio-capture-profile/

@@ -28,7 +28,7 @@ if not exist ".venv-voices\Scripts\python.exe" (
     exit /b 1
 )
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\run_voice_studio.ps1" -Port 8765
+powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "%~dp0scripts\run_voice_studio.ps1" -Port 8765
 set "EXIT_CODE=%ERRORLEVEL%"
 
 if not "%EXIT_CODE%"=="0" (

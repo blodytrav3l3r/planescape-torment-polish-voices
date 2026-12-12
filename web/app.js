@@ -9,6 +9,7 @@ const ui = {
   groupId: "",
   referenceReviewOnly: false,
   search: "",
+  dialogueRequestController: null,
   characterSearch: "",
   page: 1,
   pages: 1,
@@ -56,10 +57,33 @@ const ui = {
   hidePolishAudio: false,
   longResrefOnly: false,
   audioStatus: "",
+  audioLibraryPage: 1,
+  audioLibraryPages: 1,
+  audioLibraryItems: [],
+  audioLibraryTotal: 0,
+  audioLibrarySelected: new Set(),
+  audioVersionSelected: new Map(),
+  audioActiveSwitching: new Set(),
+  audioVersionDeletionJobId: "",
+  audioVersionDeletionInProgress: false,
+  audioVersionDeletionTimer: 0,
+  audioVersionDeletionClearSelection: false,
+  audioVersionSelectionJobId: "",
+  audioVersionSelectionInProgress: false,
+  audioVersionSelectionTimer: 0,
+  audioSelectionInProgress: false,
+  audioConversionJobId: "",
+  audioConversionTimer: 0,
+  audioLibraryTimer: 0,
+  audioSettingsLoaded: false,
 };
 
 const byId = (id) => document.getElementById(id);
 const ACTIVE_GENERATION_STORAGE_KEY = "planescape-active-generation-id";
+let validatedGameLocation = "";
+let gameLocationTasksActive = false;
+const localizedText = (value) => window.StudioI18n?.t(value) ?? value;
+const audioVersionSelectionKey = (lineId, filename) => JSON.stringify([lineId, filename]);
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
 const currentLocale = () => window.StudioI18n?.locale === "en" ? "en-US" : "pl-PL";
 const formatNumber = (value) => new Intl.NumberFormat(currentLocale()).format(value || 0);
@@ -73,6 +97,7 @@ const formatDuration = (seconds) => {
   return hours ? `${hours} godz. ${minutes} min` : minutes ? `${minutes} min ${remainder} s` : `${remainder} s`;
 };
 const formatGigabytes = (bytes) => Number.isFinite(bytes) ? (bytes / (1024 ** 3)).toLocaleString(currentLocale(), { maximumFractionDigits: 1 }) + " GB" : "—";
+const formatAudioSize = (bytes) => Number.isFinite(bytes) ? bytes >= 1024 ** 3 ? (bytes / (1024 ** 3)).toLocaleString(currentLocale(), { maximumFractionDigits: 2 }) + " GB" : (bytes / (1024 ** 2)).toLocaleString(currentLocale(), { maximumFractionDigits: 1 }) + " MB" : "—";
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -83,6 +108,482 @@ async function api(path, options) {
     throw error;
   }
   return data;
+}
+
+function audioOutputProfileFromForm() {
+  return {
+    format: byId("audioFormat").value,
+    quality: byId("audioQuality").value,
+    sample_rate: byId("audioSampleRate").value,
+  };
+}
+
+function renderAudioLibraryRow(item) {
+  const variants = Array.isArray(item.variants) ? item.variants : [];
+  const activeSwitchDisabled = ui.audioActiveSwitching.has(item.id);
+  const variantCards = variants.map((variant) => {
+    const selected = ui.audioVersionSelected.has(audioVersionSelectionKey(item.id, variant.filename));
+    const versionActionsDisabled = ui.audioVersionDeletionJobId || ui.audioVersionDeletionInProgress || ui.audioVersionSelectionJobId || ui.audioVersionSelectionInProgress || activeSwitchDisabled;
+    const activeLabel = variant.active ? '<span class="audio-variant-protected">AKTYWNA · CHRONIONA</span>' : `<label class="audio-variant-select"><input type="checkbox" data-audio-version-select data-line-id="${escapeHtml(item.id)}" data-filename="${escapeHtml(variant.filename)}" aria-label="Zaznacz wersję ${escapeHtml(variant.format.toUpperCase())} dla STRREF ${escapeHtml(item.strref)}" ${selected ? "checked" : ""} ${versionActionsDisabled ? "disabled" : ""}><span>Zaznacz</span></label>`;
+    const actions = variant.active
+      ? '<span class="audio-variant-active-note">Aktywnego pliku nie można usunąć.</span>'
+      : `<div class="audio-variant-card-actions"><button type="button" class="button button-quiet" data-audio-set-active="${escapeHtml(item.id)}" data-audio-filename="${escapeHtml(variant.filename)}" ${activeSwitchDisabled ? "disabled" : ""}>Ustaw aktywną</button><button type="button" class="button button-danger" data-audio-version-delete data-line-id="${escapeHtml(item.id)}" data-filename="${escapeHtml(variant.filename)}" ${versionActionsDisabled || activeSwitchDisabled ? "disabled" : ""}>Usuń wersję</button></div>`;
+    return `<article class="audio-variant-card${variant.active ? " is-active" : ""}${selected ? " is-selected" : ""}"><div class="audio-variant-card-heading"><strong>${escapeHtml(variant.format.toUpperCase())}</strong>${activeLabel}</div><span class="audio-variant-card-size">${formatAudioSize(variant.size_bytes)}</span><small><span class="label">UTWORZONO</span> ${formatAudioCreatedAt(variant.created_at)}${variant.recovered ? " · odnaleziona na dysku" : ""}</small>${actions}</article>`;
+  }).join("");
+  const audio = `<audio controls preload="none" src="/api/media/generated/${encodeURIComponent(item.id)}?v=${encodeURIComponent(item.active_file || "")}"></audio>`;
+  const tags = `<span class="audio-file-tag">STRREF ${escapeHtml(item.strref)}</span><span class="audio-file-tag">${escapeHtml(item.group_name)}</span><span class="audio-file-tag">${item.approved ? "ZATWIERDZONE" : "NIEZATWIERDZONE"}</span>`;
+  return `<article class="audio-library-row" data-audio-library-row="${escapeHtml(item.id)}"><label class="audio-library-row-check"><input type="checkbox" data-audio-select="${escapeHtml(item.id)}" aria-label="Zaznacz STRREF ${escapeHtml(item.strref)}" ${ui.audioLibrarySelected.has(item.id) ? "checked" : ""}></label><div class="audio-library-row-main"><div class="audio-library-row-heading"><strong>${escapeHtml(item.speaker_name)}</strong>${tags}</div><small>STRREF ${escapeHtml(item.strref)} · ${escapeHtml(item.format.toUpperCase())} · ${formatAudioSize(item.size_bytes)} · ${variants.length} wersji</small>${audio}<div class="audio-variant-grid" aria-label="Warianty pliku audio">${variantCards}</div></div></article>`;
+}
+
+function renderAudioLibraryRows(items) {
+  const list = byId("audioLibraryList");
+  if (!items.length) {
+    list.innerHTML = '<div class="audio-library-empty">Brak wygenerowanych plików w tym widoku.</div>';
+    updateAudioVersionSelectionControls();
+    return;
+  }
+  list.innerHTML = items.map(renderAudioLibraryRow).join("");
+  updateAudioVersionSelectionControls();
+}
+
+function updateActiveAudioVariant(lineId, filename, result) {
+  const updatedItems = ui.audioLibraryItems.map((item) => {
+    if (item.id !== lineId) return item;
+    const variants = (item.variants || []).map((variant) => ({ ...variant, active: variant.filename === filename }));
+    const activeVariant = variants.find((variant) => variant.active);
+    return activeVariant
+      ? { ...item, active_file: result.active_file, format: result.format, size_bytes: activeVariant.size_bytes, variants }
+      : item;
+  });
+  ui.audioLibraryItems = updatedItems;
+  pruneAudioVersionSelection(updatedItems);
+  const updatedItem = updatedItems.find((item) => item.id === lineId);
+  const currentRow = [...byId("audioLibraryList").querySelectorAll("[data-audio-library-row]")].find((row) => row.dataset.audioLibraryRow === lineId);
+  if (updatedItem && currentRow) currentRow.outerHTML = renderAudioLibraryRow(updatedItem);
+  updateAudioVersionSelectionControls();
+}
+
+function renderAudioLibraryRowInPlace(lineId) {
+  const item = ui.audioLibraryItems.find((entry) => entry.id === lineId);
+  const row = [...byId("audioLibraryList").querySelectorAll("[data-audio-library-row]")].find((entry) => entry.dataset.audioLibraryRow === lineId);
+  if (item && row) row.outerHTML = renderAudioLibraryRow(item);
+}
+
+function formatAudioCreatedAt(value) {
+  const timestamp = typeof value === "number" ? value * 1000 : Date.parse(value || "");
+  if (!Number.isFinite(timestamp)) return "Data nieznana";
+  const locale = window.StudioI18n?.locale === "en" ? "en-GB" : "pl-PL";
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(timestamp));
+}
+
+function pruneAudioVersionSelection(items) {
+  const visible = new Map(items.map((item) => [item.id, new Map((item.variants || []).map((variant) => [variant.filename, variant]))]));
+  const nextSelection = new Map([...ui.audioVersionSelected].filter(([key, selected]) => {
+    const variants = visible.get(selected.line_id);
+    if (!variants) return true;
+    const variant = variants.get(selected.filename);
+    return Boolean(variant && !variant.active);
+  }));
+  ui.audioVersionSelected = nextSelection;
+}
+
+async function loadAudioLibrary() {
+  const params = new URLSearchParams({ page: String(ui.audioLibraryPage), page_size: "50", q: byId("audioLibrarySearch").value });
+  if (byId("audioLibrarySpeaker").value) params.set("speaker_id", byId("audioLibrarySpeaker").value);
+  if (byId("audioLibraryGroup").value) params.set("group_id", byId("audioLibraryGroup").value);
+  try {
+    const result = await api(`/api/audio/library?${params}`);
+    ui.audioLibraryItems = result.items;
+    ui.audioLibraryPages = result.pages;
+    ui.audioLibraryTotal = result.total;
+    pruneAudioVersionSelection(result.items);
+    byId("audioLibraryCount").textContent = `${formatNumber(result.total)} plików`;
+    byId("audioLibraryPage").textContent = `Strona ${formatNumber(result.page)} z ${formatNumber(result.pages)}`;
+    byId("audioLibraryPrevious").disabled = result.page <= 1;
+    byId("audioLibraryNext").disabled = result.page >= result.pages;
+    renderAudioLibraryRows(result.items);
+    updateAudioSelectionCount();
+  } catch (error) {
+    byId("audioLibraryList").innerHTML = `<div class="audio-library-empty">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function audioLibraryFilterParams() {
+  const params = new URLSearchParams({ q: byId("audioLibrarySearch").value });
+  if (byId("audioLibrarySpeaker").value) params.set("speaker_id", byId("audioLibrarySpeaker").value);
+  if (byId("audioLibraryGroup").value) params.set("group_id", byId("audioLibraryGroup").value);
+  return params;
+}
+
+async function fetchAudioLibraryIds(filters, button) {
+  button.textContent = localizedText("Pobieram listę plików…");
+  try {
+    const result = await api(`/api/audio/library/selection?${filters}`);
+    if (!Array.isArray(result.ids)) throw new Error("Serwer zwrócił nieprawidłową listę plików.");
+    return result.ids;
+  } catch (error) {
+    if (error.status === 404) {
+      throw new Error(localizedText("Serwer aplikacji jest nieaktualny i nie obsługuje szybkiego zaznaczania. Zamknij i uruchom ponownie Voice Studio."));
+    }
+    throw error;
+  }
+}
+
+function renderAudioSelectionProgress(message, state) {
+  const progress = byId("audioSelectionProgress");
+  progress.hidden = false;
+  progress.dataset.state = state;
+  byId("audioSelectionProgressStatus").textContent = localizedText(message);
+}
+
+async function selectAllAudioFiles() {
+  if (ui.audioSelectionInProgress || ui.audioConversionJobId || ui.audioVersionDeletionInProgress || ui.audioVersionDeletionJobId) return;
+  ui.audioSelectionInProgress = true;
+  const button = byId("audioSelectAll");
+  button.textContent = localizedText("Wybieram pliki…");
+  renderAudioSelectionProgress("Pobieram listę plików…", "loading");
+  updateAudioSelectionCount();
+  try {
+    const ids = await fetchAudioLibraryIds(audioLibraryFilterParams(), button);
+    const previousCount = ui.audioLibrarySelected.size;
+    ids.forEach((id) => ui.audioLibrarySelected.add(id));
+    const addedCount = ui.audioLibrarySelected.size - previousCount;
+    renderAudioSelectionProgress("Zaznaczanie plików zakończone.", "complete");
+    renderAudioLibraryRows(ui.audioLibraryItems);
+    updateAudioSelectionCount();
+    showToast(`Dodano ${formatNumber(addedCount)} nowych plików do zaznaczenia.`);
+  } catch (error) {
+    renderAudioSelectionProgress(error.message, "error");
+    showToast(error.message, true);
+  } finally {
+    ui.audioSelectionInProgress = false;
+    button.textContent = localizedText("Zaznacz wszystkie pliki");
+    updateAudioSelectionCount();
+  }
+}
+
+function updateAudioSelectionCount() {
+  byId("audioSelectionCount").textContent = `${formatNumber(ui.audioLibrarySelected.size)} zaznaczonych`;
+  const projectBusy = ui.audioVersionDeletionInProgress || Boolean(ui.audioVersionDeletionJobId) || ui.audioVersionSelectionInProgress || Boolean(ui.audioVersionSelectionJobId);
+  document.querySelectorAll('[data-audio-convert-scope="selected"]').forEach((button) => { button.disabled = !ui.audioLibrarySelected.size || Boolean(ui.audioConversionJobId) || projectBusy; });
+  byId("audioSelectAll").disabled = ui.audioSelectionInProgress || Boolean(ui.audioConversionJobId) || projectBusy;
+  document.querySelectorAll('[data-audio-convert-scope]:not([data-audio-convert-scope="selected"])').forEach((button) => { button.disabled = Boolean(ui.audioConversionJobId) || projectBusy; });
+  updateAudioVersionSelectionControls();
+}
+
+function updateAudioVersionSelectionControls() {
+  const deletionActive = ui.audioVersionDeletionInProgress || Boolean(ui.audioVersionDeletionJobId);
+  const selectionActive = ui.audioVersionSelectionInProgress || Boolean(ui.audioVersionSelectionJobId);
+  const projectOperationActive = Boolean(ui.jobId || ui.packageJobId || ui.audioConversionJobId);
+  const versionsBusy = deletionActive || selectionActive || projectOperationActive;
+  byId("audioVersionSelectionCount").textContent = `${localizedText("Zaznaczone wersje:")} ${formatNumber(ui.audioVersionSelected.size)}`;
+  byId("audioVersionDeleteSelected").disabled = !ui.audioVersionSelected.size || versionsBusy;
+  byId("audioVersionClearSelection").disabled = !ui.audioVersionSelected.size || deletionActive || selectionActive;
+  byId("audioVersionSelectInactive").disabled = deletionActive || selectionActive || !ui.audioLibraryItems.some((item) => (item.variants || []).some((variant) => !variant.active));
+  byId("audioVersionSelectProjectInactive").disabled = versionsBusy;
+}
+
+function selectInactiveAudioVersionsOnPage() {
+  if (ui.audioVersionDeletionInProgress || ui.audioVersionDeletionJobId || ui.audioVersionSelectionInProgress || ui.audioVersionSelectionJobId) return;
+  const selected = new Map(ui.audioVersionSelected);
+  ui.audioLibraryItems.forEach((item) => (item.variants || []).filter((variant) => !variant.active).forEach((variant) => {
+    selected.set(audioVersionSelectionKey(item.id, variant.filename), { line_id: item.id, filename: variant.filename, size_bytes: variant.size_bytes });
+  }));
+  ui.audioVersionSelected = selected;
+  renderAudioLibraryRows(ui.audioLibraryItems);
+}
+
+function clearAudioVersionSelection() {
+  if (ui.audioVersionDeletionInProgress || ui.audioVersionDeletionJobId || ui.audioVersionSelectionInProgress || ui.audioVersionSelectionJobId) return;
+  ui.audioVersionSelected = new Map();
+  renderAudioLibraryRows(ui.audioLibraryItems);
+}
+
+function renderAudioVersionDeletionProgress(job) {
+  const progress = byId("audioVersionProgress");
+  const percent = job.total ? Math.floor((job.completed / job.total) * 100) : 0;
+  const active = ["queued", "running"].includes(job.state);
+  progress.hidden = false;
+  progress.dataset.state = job.state;
+  byId("audioVersionProgressBar").parentElement.setAttribute("aria-label", localizedText("Postęp usuwania wersji"));
+  byId("audioVersionProgressStatus").textContent = active
+    ? job.state === "queued" ? "Oczekuję na bezpieczne usunięcie…" : `Usuwam wersje audio · ${formatNumber(job.completed)} / ${formatNumber(job.total)}`
+    : job.state === "completed" ? "Usuwanie zakończone." : job.state === "completed_with_errors" ? "Usuwanie zakończone z błędami." : `Błąd usuwania: ${job.error || "sprawdź log serwera"}`;
+  byId("audioVersionProgressPercent").textContent = `${percent}%`;
+  const progressBar = byId("audioVersionProgressBar");
+  progressBar.style.width = `${percent}%`;
+  progressBar.parentElement.setAttribute("aria-valuenow", String(percent));
+  progressBar.parentElement.setAttribute("aria-valuetext", `${percent}%`);
+  const recentErrors = (job.errors || []).slice(-3).map((error) => `${error.filename}: ${error.message}`).join(" · ");
+  byId("audioVersionProgressSummary").textContent = `${formatNumber(job.deleted || 0)} usuniętych · ${formatAudioSize(job.bytes_removed || 0)} odzyskano · ${formatNumber(job.failed || 0)} błędów${recentErrors ? ` · ${recentErrors}` : ""}`;
+}
+
+function renderAudioVersionSelectionProgress(job) {
+  const progress = byId("audioVersionProgress");
+  const percent = job.total ? Math.floor((job.completed / job.total) * 100) : 0;
+  const active = ["queued", "running"].includes(job.state);
+  progress.hidden = false;
+  progress.dataset.state = active ? "selecting" : job.state;
+  byId("audioVersionProgressBar").parentElement.setAttribute("aria-label", localizedText("Postęp skanowania wersji"));
+  byId("audioVersionProgressStatus").textContent = active
+    ? job.state === "queued" ? "Przygotowuję skan całego projektu…" : `Skanuję nieaktywne wersje · ${formatNumber(job.completed)} / ${formatNumber(job.total)} kwestii`
+    : job.state === "completed" ? "Zaznaczanie nieaktywnych wersji zakończone." : `Błąd skanowania: ${job.error || "sprawdź log serwera"}`;
+  byId("audioVersionProgressPercent").textContent = `${percent}%`;
+  const progressBar = byId("audioVersionProgressBar");
+  progressBar.style.width = `${percent}%`;
+  progressBar.parentElement.setAttribute("aria-valuenow", String(percent));
+  progressBar.parentElement.setAttribute("aria-valuetext", `${percent}%`);
+  byId("audioVersionProgressSummary").textContent = `${formatNumber(job.selected || 0)} nieaktywnych wersji · ${formatAudioSize(job.bytes_selected || 0)}`;
+}
+
+async function pollAudioVersionSelection(jobId) {
+  window.clearTimeout(ui.audioVersionSelectionTimer);
+  try {
+    const job = await api(`/api/audio/versions/selections/${encodeURIComponent(jobId)}`);
+    renderAudioVersionSelectionProgress(job);
+    if (["queued", "running"].includes(job.state)) {
+      ui.audioVersionSelectionTimer = window.setTimeout(() => pollAudioVersionSelection(jobId), 500);
+      return;
+    }
+    ui.audioVersionSelectionJobId = "";
+    ui.audioVersionSelectionInProgress = false;
+    if (job.state === "completed") {
+      const nextSelection = new Map(ui.audioVersionSelected);
+      (job.items || []).forEach((item) => nextSelection.set(audioVersionSelectionKey(item.line_id, item.filename), item));
+      ui.audioVersionSelected = nextSelection;
+      showToast(`${formatNumber(job.selected || 0)} nieaktywnych wersji zaznaczono w projekcie.`);
+    } else {
+      showToast(job.error || "Nie udało się przeskanować wersji audio.", true);
+    }
+    updateAudioSelectionCount();
+    renderAudioLibraryRows(ui.audioLibraryItems);
+  } catch (error) {
+    if (error.status !== 404) {
+      byId("audioVersionProgressStatus").textContent = localizedText("Połączenie przerwane — ponawiam odczyt postępu…");
+      ui.audioVersionSelectionTimer = window.setTimeout(() => pollAudioVersionSelection(jobId), 1500);
+      return;
+    }
+    ui.audioVersionSelectionJobId = "";
+    ui.audioVersionSelectionInProgress = false;
+    renderAudioVersionSelectionProgress({ state: "failed", error: error.message, total: 0, completed: 0, selected: 0 });
+    updateAudioSelectionCount();
+    showToast(error.message, true);
+  }
+}
+
+async function restoreActiveAudioVersionSelection() {
+  try {
+    const job = await api("/api/audio/versions/selections/active");
+    if (!job || !["queued", "running"].includes(job.state)) return false;
+    document.querySelector('[data-studio-tab="audio-tools"]')?.click();
+    ui.audioVersionSelectionJobId = job.id;
+    ui.audioVersionSelectionInProgress = false;
+    renderAudioVersionSelectionProgress(job);
+    updateAudioSelectionCount();
+    ui.audioVersionSelectionTimer = window.setTimeout(() => pollAudioVersionSelection(job.id), 350);
+    return true;
+  } catch (error) {
+    if (error.status !== 404) showToast(error.message, true);
+    return false;
+  }
+}
+
+async function selectInactiveAudioVersionsInProject() {
+  if (ui.audioVersionDeletionInProgress || ui.audioVersionDeletionJobId || ui.audioVersionSelectionInProgress || ui.audioVersionSelectionJobId || ui.jobId || ui.packageJobId || ui.audioConversionJobId) return;
+  ui.audioVersionSelectionInProgress = true;
+  renderAudioVersionSelectionProgress({ state: "queued", total: 1, completed: 0, selected: 0, bytes_selected: 0 });
+  updateAudioSelectionCount();
+  renderAudioLibraryRows(ui.audioLibraryItems);
+  try {
+    const result = await api("/api/audio/versions/selections", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    ui.audioVersionSelectionJobId = result.job_id;
+    ui.audioVersionSelectionInProgress = false;
+    updateAudioSelectionCount();
+    await pollAudioVersionSelection(result.job_id);
+  } catch (error) {
+    ui.audioVersionSelectionInProgress = false;
+    if (await restoreActiveAudioVersionSelection()) return;
+    renderAudioVersionSelectionProgress({ state: "failed", error: error.message, total: 1, completed: 0, selected: 0 });
+    updateAudioSelectionCount();
+    renderAudioLibraryRows(ui.audioLibraryItems);
+    showToast(error.message, true);
+  }
+}
+
+async function pollAudioVersionDeletion(jobId) {
+  window.clearTimeout(ui.audioVersionDeletionTimer);
+  try {
+    const job = await api(`/api/audio/versions/deletions/${encodeURIComponent(jobId)}`);
+    renderAudioVersionDeletionProgress(job);
+    if (["queued", "running"].includes(job.state)) {
+      ui.audioVersionDeletionTimer = window.setTimeout(() => pollAudioVersionDeletion(jobId), 500);
+      return;
+    }
+    ui.audioVersionDeletionJobId = "";
+    if (ui.audioVersionDeletionClearSelection) {
+      if (!job.failed) ui.audioVersionSelected = new Map();
+      else if (job.failed === (job.errors || []).length) {
+        ui.audioVersionSelected = new Map(job.errors.map((error) => {
+          const key = audioVersionSelectionKey(error.line_id, error.filename);
+          return [key, { line_id: error.line_id, filename: error.filename, size_bytes: ui.audioVersionSelected.get(key)?.size_bytes ?? 0 }];
+        }));
+      } else ui.audioVersionSelected = new Map();
+    }
+    ui.audioVersionDeletionClearSelection = false;
+    await loadAudioLibrary();
+    updateAudioSelectionCount();
+    showToast(`${formatNumber(job.deleted || 0)} wersji usunięto · odzyskano ${formatAudioSize(job.bytes_removed || 0)}${job.failed ? ` · ${formatNumber(job.failed)} błędów` : ""}`, Boolean(job.failed));
+  } catch (error) {
+    if (error.status !== 404) {
+      byId("audioVersionProgressStatus").textContent = localizedText("Połączenie przerwane — ponawiam odczyt postępu…");
+      ui.audioVersionDeletionTimer = window.setTimeout(() => pollAudioVersionDeletion(jobId), 1500);
+      return;
+    }
+    ui.audioVersionDeletionJobId = "";
+    renderAudioVersionDeletionProgress({ state: "failed", error: error.message, total: 0, completed: 0, failed: 1 });
+    updateAudioSelectionCount();
+    showToast(error.message, true);
+  }
+}
+
+async function restoreActiveAudioVersionDeletion() {
+  try {
+    const job = await api("/api/audio/versions/deletions/active");
+    if (!job || !["queued", "running"].includes(job.state)) return false;
+    document.querySelector('[data-studio-tab="audio-tools"]')?.click();
+    ui.audioVersionDeletionJobId = job.id;
+    ui.audioVersionDeletionInProgress = false;
+    renderAudioVersionDeletionProgress(job);
+    updateAudioSelectionCount();
+    ui.audioVersionDeletionTimer = window.setTimeout(() => pollAudioVersionDeletion(job.id), 350);
+    return true;
+  } catch (error) {
+    if (error.status !== 404) showToast(error.message, true);
+    return false;
+  }
+}
+
+async function startAudioVersionDeletion(items, clearSelection) {
+  if (!items.length || ui.audioVersionDeletionInProgress || ui.audioVersionDeletionJobId || ui.audioVersionSelectionInProgress || ui.audioVersionSelectionJobId || ui.jobId || ui.packageJobId || ui.audioConversionJobId) return;
+  const uniqueItems = [...new Map(items.map((item) => [audioVersionSelectionKey(item.line_id, item.filename), item])).values()];
+  const bytes = uniqueItems.reduce((sum, item) => sum + (Number.isFinite(item.size_bytes) ? item.size_bytes : 0), 0);
+  const confirmation = `${localizedText("Liczba wersji do usunięcia:")} ${formatNumber(uniqueItems.length)} · ${localizedText("rozmiar:")} ${formatAudioSize(bytes)}. ${localizedText("Aktywne wersje pozostaną bez zmian.")}\n\n${localizedText("Kontynuować?")}`;
+  if (!window.confirm(confirmation)) return;
+  ui.audioVersionDeletionInProgress = true;
+  ui.audioVersionDeletionClearSelection = clearSelection;
+  renderAudioVersionDeletionProgress({ state: "queued", total: uniqueItems.length, completed: 0, deleted: 0, failed: 0, bytes_removed: 0 });
+  updateAudioSelectionCount();
+  renderAudioLibraryRows(ui.audioLibraryItems);
+  try {
+    const result = await api("/api/audio/versions/deletions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: uniqueItems.map(({ line_id, filename }) => ({ line_id, filename })) }) });
+    ui.audioVersionDeletionJobId = result.job_id;
+    ui.audioVersionDeletionInProgress = false;
+    updateAudioSelectionCount();
+    await pollAudioVersionDeletion(result.job_id);
+  } catch (error) {
+    ui.audioVersionDeletionInProgress = false;
+    if (error.status === 409) ui.audioVersionDeletionClearSelection = false;
+    if (await restoreActiveAudioVersionDeletion()) return;
+    ui.audioVersionDeletionClearSelection = false;
+    renderAudioVersionDeletionProgress({ state: "failed", error: error.message, total: uniqueItems.length, completed: 0, failed: 1 });
+    updateAudioSelectionCount();
+    renderAudioLibraryRows(ui.audioLibraryItems);
+    showToast(error.message, true);
+  }
+}
+
+async function loadAudioOutputSettings() {
+  try {
+    const settings = await api("/api/audio/settings");
+    byId("audioFormat").value = settings.format;
+    byId("audioQuality").value = settings.quality;
+    byId("audioSampleRate").value = settings.sample_rate;
+    ui.audioSettingsLoaded = true;
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function initializeAudioTools() {
+  if (!ui.audioSettingsLoaded) await loadAudioOutputSettings();
+  const speaker = byId("audioLibrarySpeaker");
+  if (speaker.options.length <= 1 && Array.isArray(ui.characters)) {
+    const options = ui.characters.map((character) => `<option value="${escapeHtml(character.speaker_id)}">${escapeHtml(character.speaker_name)}</option>`).join("");
+    speaker.insertAdjacentHTML("beforeend", options);
+  }
+  await loadAudioLibrary();
+}
+
+function renderAudioConversionProgress(job) {
+  const progress = byId("audioConversionProgress");
+  const active = ["queued", "running", "cancelling"].includes(job.state);
+  const percent = job.total ? Math.round((job.completed / job.total) * 100) : 0;
+  progress.hidden = false;
+  byId("audioConversionStatus").textContent = active ? `${job.state === "queued" ? "Oczekuje na konwersję" : job.state === "cancelling" ? "Kończę bieżący plik" : job.stage === "scanning" ? "Sprawdzam dostępne nagrania" : "Konwertuję pliki audio"} · ${formatNumber(job.completed)} / ${formatNumber(job.total)}` : `Konwersja ${job.state === "completed" ? "zakończona" : job.state === "cancelled" ? "przerwana" : "zakończona z błędami"}`;
+  byId("audioConversionPercent").textContent = `${percent}%`;
+  byId("audioConversionBar").style.width = `${percent}%`;
+  const errorSummary = (job.errors || []).slice(0, 3).map((error) => `${error.line_id || "Audio"}: ${error.message}`).join(" · ");
+  byId("audioConversionSummary").textContent = `Pominięte: ${formatNumber(job.skipped)} · błędy: ${formatNumber(job.failed)} · ${formatAudioSize(job.bytes_before)} → ${formatAudioSize(job.bytes_after)}${errorSummary ? ` · ${errorSummary}` : ""}`;
+  byId("cancelAudioConversion").hidden = !active;
+  document.querySelectorAll("[data-audio-convert-scope]").forEach((button) => { button.disabled = active; });
+  if (!active) {
+    ui.audioConversionJobId = "";
+    updateAudioSelectionCount();
+    if (job.completed) loadAudioLibrary();
+  }
+}
+
+async function pollAudioConversion(jobId) {
+  window.clearTimeout(ui.audioConversionTimer);
+  try {
+    const job = await api(`/api/audio/conversions/${encodeURIComponent(jobId)}`);
+    renderAudioConversionProgress(job);
+    if (["queued", "running", "cancelling"].includes(job.state)) {
+      ui.audioConversionTimer = window.setTimeout(() => pollAudioConversion(jobId), 700);
+      return;
+    }
+    if (job.errors?.length) showToast(`${formatNumber(job.failed)} plików nie udało się przekonwertować.`, true);
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function startAudioConversion(scope) {
+  if (ui.audioConversionJobId || ui.audioVersionDeletionInProgress || ui.audioVersionDeletionJobId) return;
+  const payload = { scope, profile: audioOutputProfileFromForm(), mode: byId("audioConversionMode").value };
+  if (scope === "selected") payload.ids = [...ui.audioLibrarySelected];
+  if (scope === "speaker") payload.speaker_id = byId("audioLibrarySpeaker").value;
+  if (scope === "group") payload.group_id = byId("audioLibraryGroup").value;
+  if (scope !== "selected" && scope !== "project" && !payload[scope === "speaker" ? "speaker_id" : "group_id"]) {
+    showToast(scope === "speaker" ? "Wybierz postać na liście." : "Wybierz grupę na liście.", true);
+    return;
+  }
+  if (payload.mode === "replace" && !window.confirm("Aktywny plik zostanie podmieniony. Poprzednie nagranie pozostanie dostępne jako wariant do przywrócenia. Kontynuować?")) return;
+  if (scope === "project" && !window.confirm("Konwertować wszystkie dostępne wygenerowane pliki audio w całym projekcie?")) return;
+  try {
+    const result = await api("/api/audio/conversions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    ui.audioConversionJobId = result.job_id;
+    updateAudioSelectionCount();
+    await pollAudioConversion(result.job_id);
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function saveAudioOutputSettings() {
+  try {
+    await api("/api/audio/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(audioOutputProfileFromForm()) });
+    showToast("Ustawienia jakości zapisane.", false);
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+function applySourceAudioProfile() {
+  byId("audioFormat").value = "ogg";
+  byId("audioQuality").value = "compact";
+  byId("audioSampleRate").value = "22050";
+  showToast("Profil ustawiono. Zapisz ustawienia, aby używać go w przyszłych nagraniach.");
 }
 
 function saveActiveGenerationId(jobId) {
@@ -109,6 +610,117 @@ function showToast(message, isError) {
   toast.classList.add("visible");
   window.clearTimeout(showToast.timer);
   showToast.timer = window.setTimeout(() => toast.classList.remove("visible"), 3500);
+}
+
+function setGameLocationStatus(message, state = "") {
+  const status = byId("gameLocationStatus");
+  status.textContent = message;
+  status.classList.remove("is-success", "is-error", "is-pending");
+  if (state) status.classList.add("is-" + state);
+}
+
+async function showGameLocationControlIfSupported() {
+  try {
+    await api("/api/config/game");
+    byId("openGameLocation").hidden = false;
+  } catch (error) {
+    byId("openGameLocation").hidden = error.status === 404;
+  }
+}
+
+async function openGameLocationDialog() {
+  const dialog = byId("gameLocationDialog");
+  const input = byId("gameLocationPath");
+  validatedGameLocation = "";
+  byId("saveGameLocation").disabled = true;
+  setGameLocationStatus("Wczytuję lokalną konfigurację…");
+  dialog.showModal();
+  try {
+    const config = await api("/api/config/game");
+    gameLocationTasksActive = config.tasks_active;
+    input.value = config.game_root;
+    byId("gameLocationExpected").textContent = "Wymagany plik: lang/" + config.language + "/dialog.tlk oraz chitin.key.";
+    if (config.tasks_active) {
+      setGameLocationStatus("Trwa generowanie lub kompilacja paczki. Możesz sprawdzić ścieżkę, ale zapis będzie dostępny po zakończeniu zadania.", "pending");
+    } else if (config.restart_required) {
+      setGameLocationStatus("W lokalnej konfiguracji oczekuje inna ścieżka. Zmiana wymaga ponownego uruchomienia pracowni.", "pending");
+    } else {
+      setGameLocationStatus("Obecna ścieżka jest przechowywana wyłącznie w lokalnej konfiguracji.");
+    }
+    input.focus();
+    input.select();
+  } catch (error) {
+    setGameLocationStatus(error.message || "Nie można sprawdzić folderu gry.", "error");
+  }
+}
+
+async function validateGameLocation() {
+  const input = byId("gameLocationPath");
+  const requestedPath = input.value.trim();
+  validatedGameLocation = "";
+  byId("saveGameLocation").disabled = true;
+  if (!requestedPath) {
+    setGameLocationStatus("Podaj pełną ścieżkę do katalogu gry.", "error");
+    input.focus();
+    return;
+  }
+  const button = byId("validateGameLocation");
+  button.disabled = true;
+  input.disabled = true;
+  setGameLocationStatus("Sprawdzam katalog…", "pending");
+  try {
+    const result = await api("/api/config/game/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_root: requestedPath }),
+    });
+    gameLocationTasksActive = result.tasks_active;
+    input.value = result.game_root;
+    validatedGameLocation = result.game_root;
+    byId("saveGameLocation").disabled = gameLocationTasksActive;
+    if (gameLocationTasksActive) {
+      setGameLocationStatus(result.message + " Zapis będzie dostępny po zakończeniu generowania lub kompilacji.", "pending");
+    } else {
+      setGameLocationStatus(result.message + " Wybierz „Zapisz ścieżkę”, aby zachować zmianę.", "success");
+    }
+  } catch (error) {
+    setGameLocationStatus(error.message || "Nie można sprawdzić folderu gry.", "error");
+  } finally {
+    button.disabled = false;
+    input.disabled = false;
+  }
+}
+
+async function saveGameLocation() {
+  if (!validatedGameLocation || byId("gameLocationPath").value.trim() !== validatedGameLocation) {
+    setGameLocationStatus("Najpierw sprawdź poprawność katalogu gry.", "error");
+    byId("saveGameLocation").disabled = true;
+    return;
+  }
+  const button = byId("saveGameLocation");
+  const input = byId("gameLocationPath");
+  button.disabled = true;
+  byId("validateGameLocation").disabled = true;
+  input.disabled = true;
+  setGameLocationStatus("Zapisuję lokalną konfigurację…", "pending");
+  try {
+    const result = await api("/api/config/game", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_root: validatedGameLocation }),
+    });
+    input.value = result.game_root;
+    validatedGameLocation = "";
+    setGameLocationStatus(result.restart_required
+      ? "Ścieżka zapisana. Uruchom ponownie pracownię po zakończeniu bieżących zadań, aby przebudować manifest."
+      : "Ta ścieżka jest już aktywna. Nie trzeba restartować pracowni.", "success");
+  } catch (error) {
+    setGameLocationStatus(error.message || "Nie można zapisać lokalizacji gry.", "error");
+    button.disabled = false;
+  } finally {
+    byId("validateGameLocation").disabled = false;
+    input.disabled = false;
+  }
 }
 
 async function runWithProgress(message, operation) {
@@ -142,6 +754,7 @@ function activeVoiceProfile() {
 
 function groupLabel(groupId) {
   const labels = { companions: "TOWARZYSZE", key_npcs: "WAŻNI NPC", side_npcs: "NPC POBOCZNI", minor_npcs: "NPC POMNIEJSI" };
+  if (groupId === "silent") return "CISZA";
   return labels[groupId] || "WSZYSTKIE GRUPY";
 }
 
@@ -154,6 +767,7 @@ async function refreshSummary() {
   byId("progressPercent").textContent = percent + "%";
   byId("approvedCount").textContent = formatNumber(data.approved);
   byId("generatedCount").textContent = formatNumber(data.generated);
+  byId("silentCount").textContent = formatNumber(data.silent || 0);
   byId("totalCount").textContent = formatNumber(data.total);
   byId("metricLines").textContent = formatNumber(data.total);
   byId("metricCharacters").textContent = formatNumber(data.characters);
@@ -412,7 +1026,9 @@ function renderCharacters() {
   const query = ui.characterSearch.trim().toLocaleLowerCase("pl-PL");
   updateReferenceReviewFilter();
   const visible = ui.characters.filter((character) => {
-    const matchesGroup = !ui.groupId || character.group_id === ui.groupId;
+    const matchesGroup = ui.groupId === "silent"
+      ? character.silent_total > 0
+      : !ui.groupId || character.group_id === ui.groupId;
     const matchesQuery = !query || character.speaker_name.toLocaleLowerCase("pl-PL").includes(query) || character.speaker_id.includes(query);
     const matchesReferenceReview = !ui.referenceReviewOnly || requiresVoiceReferenceReview(character.voice_reference_audit);
     return matchesGroup && matchesQuery && matchesReferenceReview;
@@ -422,13 +1038,14 @@ function renderCharacters() {
   const profileViewActive = ui.activeTab === "voices" || ui.activeTab === "voice-library";
   const narratorActive = profileViewActive && ui.profileSpeakerId === "narrator";
   const narratorNeedsReview = !ui.narratorProfile || requiresVoiceReferenceReview(ui.narratorProfile.reference_audit);
-  const narratorEntry = narratorMatchesSearch && (!ui.referenceReviewOnly || narratorNeedsReview)
+  const narratorEntry = ui.groupId !== "silent" && narratorMatchesSearch && (!ui.referenceReviewOnly || narratorNeedsReview)
     ? '<div class="roster-special-category"><span class="label">GŁOS SPECJALNY</span><button type="button" class="character-row-main roster-narrator-entry' + (narratorActive ? " active" : "") + '" data-narrator-profile aria-label="Otwórz ustawienia głosu Narratora"><span><span class="character-name">Narrator</span><small class="character-sub">Głos narracji</small></span><span class="character-count">N</span></button></div>'
     : "";
   const characterEntries = visible.length ? visible.map((character) => {
     const active = character.speaker_id === (profileViewActive ? ui.profileSpeakerId : ui.speakerId) ? " active" : "";
-    const savedAudioCount = (character.to_review || 0) + (character.approved || 0);
-    const generatedValue = character.current_generated ?? character.generated ?? 0;
+    const savedAudioCount = character.saved_audio ?? ((character.to_review || 0) + (character.approved || 0));
+    const currentGeneratedValue = character.current_generated ?? character.generated ?? 0;
+    const generatedValue = character.saved_audio ?? character.generated ?? 0;
     const generationTarget = character.generation_target ?? character.total ?? 0;
     const generatedCount = formatNumber(generatedValue);
     const generationTargetCount = formatNumber(generationTarget);
@@ -437,22 +1054,33 @@ function renderCharacters() {
     const hasGeneratedAudio = generatedValue > 0;
     const allAudioGenerated = generationTarget > 0 && generatedValue >= generationTarget;
     const allAudioApproved = allAudioGenerated && approvedValue >= generationTarget;
-    const hasOnlyStaleAudio = !hasGeneratedAudio && savedAudioCount > 0;
+    const staleAudioCount = character.stale_audio ?? Math.max(0, savedAudioCount - currentGeneratedValue);
+    const approvedStaleCount = character.approved_stale || 0;
+    const staleReviewCount = character.stale_to_review || 0;
+    const hasOnlyStaleAudio = currentGeneratedValue === 0 && savedAudioCount > 0;
     const audioStateClass = allAudioApproved
       ? " all-audio-approved"
       : allAudioGenerated
         ? " all-audio-generated"
-        : hasGeneratedAudio
+        : hasOnlyStaleAudio
+          ? " has-stale-audio"
+          : hasGeneratedAudio
           ? " has-generated-audio"
-          : hasOnlyStaleAudio ? " has-stale-audio" : "";
+          : "";
     const audioStateTitle = allAudioApproved
-      ? "Wszystkie kwalifikujące się kwestie (" + generationTargetCount + ") mają audio i są zaakceptowane."
+      ? "Wszystkie kwalifikujące się kwestie (" + generationTargetCount + ") mają zapisane audio i są zaakceptowane. Zgodne z bieżącym podpisem generowania: " + formatNumber(currentGeneratedValue) + "."
       : allAudioGenerated
-        ? "Wygenerowano audio dla wszystkich " + generationTargetCount + " kwalifikujących się kwestii."
+        ? "Zapisano audio dla wszystkich " + generationTargetCount + " kwalifikujących się kwestii. Zgodne z bieżącym podpisem generowania: " + formatNumber(currentGeneratedValue) + "."
         : hasGeneratedAudio
-          ? "Wygenerowano " + generatedCount + " z " + generationTargetCount + " kwalifikujących się kwestii."
-          : hasOnlyStaleAudio ? "Zapisane audio jest nieaktualne i nie liczy się jako gotowe do paczki." : "";
-    const audioCounts = '<small class="character-audio-counts" aria-label="Wygenerowane kwestie: ' + generatedCount + ' z ' + generationTargetCount + '. Zaakceptowane kwestie: ' + approvedCount + '"><span>Wygenerowane <b>' + generatedCount + ' / ' + generationTargetCount + '</b></span><span>Zaakceptowane <b>' + approvedCount + '</b></span></small>';
+          ? "Zapisano audio dla " + generatedCount + " spośród " + generationTargetCount + " kwalifikujących się kwestii. Zgodne z bieżącym podpisem generowania: " + formatNumber(currentGeneratedValue) + "."
+          : hasOnlyStaleAudio ? "Zapisane audio nie odpowiada bieżącemu podpisowi generowania." : "";
+    const audioStateTitleWithApprovedOlder = approvedStaleCount > 0
+      ? audioStateTitle + " Zatwierdzone starsze nagrania traktujemy jako poprawne i gotowe do paczki."
+      : audioStateTitle;
+    const freshnessCount = (staleAudioCount > 0 ? '<span class="character-audio-freshness">Zgodne z podpisem <b>' + formatNumber(currentGeneratedValue) + '</b></span>' : '')
+      + (approvedStaleCount > 0 ? '<span class="character-audio-approved-legacy">Starsze, zatwierdzone <b>' + formatNumber(approvedStaleCount) + '</b></span>' : '')
+      + (staleReviewCount > 0 ? '<span class="character-audio-stale-review">Starsze do odsłuchu <b>' + formatNumber(staleReviewCount) + '</b></span>' : '');
+    const audioCounts = '<small class="character-audio-counts" aria-label="Zapisane audio: ' + generatedCount + ' spośród ' + generationTargetCount + '. Zgodne z podpisem: ' + formatNumber(currentGeneratedValue) + '. Zaakceptowane kwestie: ' + approvedCount + '"><span>Wygenerowane <b>' + generatedCount + ' / ' + generationTargetCount + '</b></span>' + freshnessCount + '<span>Zaakceptowane <b>' + approvedCount + '</b></span></small>';
     const selectable = character.package_selectable || 0;
     const selected = character.package_selected || 0;
     const selectedAll = selectable > 0 && selected >= selectable;
@@ -470,7 +1098,7 @@ function renderCharacters() {
     const indicatorClass = missing ? "missing" : trimmed ? "accepted" : clean ? "" : "needs-review";
     const indicatorText = clean ? "czysty dialog" : trimmed ? "zaakceptowany wycinek głosu" : missing ? "brak audio" : "sprawdź próbkę";
     const indicator = '<small class="reference-indicator ' + indicatorClass + '" title="' + escapeHtml(audit.message || "Brak oceny referencji") + '">' + indicatorText + '</small>';
-    return '<div class="character-row' + active + audioStateClass + '"><button class="character-row-main" data-speaker="' + escapeHtml(character.speaker_id) + '"' + (audioStateTitle ? ' title="' + escapeHtml(audioStateTitle) + '"' : "") + '><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + '</small>' + audioCounts + indicator + '</span><span class="character-count">' + formatNumber(character.total) + '</span></button><button class="character-select-toggle' + (selectedAll || deselectOnly ? " selected" : "") + '" data-select-speaker="' + escapeHtml(character.speaker_id) + '" aria-label="' + escapeHtml(selectionLabel) + '" title="' + escapeHtml(selectionLabel) + '" aria-pressed="' + String(selectedAll || deselectOnly) + '"' + (selectionDisabled ? " disabled" : "") + '>' + selectionIcon + '</button></div>';
+    return '<div class="character-row' + active + audioStateClass + '"><button class="character-row-main" data-speaker="' + escapeHtml(character.speaker_id) + '"' + (audioStateTitleWithApprovedOlder ? ' title="' + escapeHtml(audioStateTitleWithApprovedOlder) + '"' : "") + '><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + '</small>' + audioCounts + indicator + '</span><span class="character-count">' + formatNumber(character.total) + '</span></button><button class="character-select-toggle' + (selectedAll || deselectOnly ? " selected" : "") + '" data-select-speaker="' + escapeHtml(character.speaker_id) + '" aria-label="' + escapeHtml(selectionLabel) + '" title="' + escapeHtml(selectionLabel) + '" aria-pressed="' + String(selectedAll || deselectOnly) + '"' + (selectionDisabled ? " disabled" : "") + '>' + selectionIcon + '</button></div>';
   }).join("") : '<div class="loading-state">Nie znaleziono postaci.</div>';
   byId("characterList").innerHTML = narratorEntry + characterEntries;
   updateClearFiltersButton();
@@ -526,7 +1154,13 @@ function renderCharacters() {
   });
   byId("activeGroupLabel").textContent = ui.audioStatus === "review" ? "DO ODSŁUCHU" : ui.audioStatus === "approved" ? "ZATWIERDZONE" : groupLabel(ui.groupId);
   const character = activeCharacter();
-  byId("activeTitle").textContent = character ? character.speaker_name : (ui.groupId ? ui.characters.find((item) => item.group_id === ui.groupId)?.group_name || "Kwestie" : "Wszystkie kwestie");
+  byId("activeTitle").textContent = character
+    ? character.speaker_name
+    : ui.groupId === "silent"
+      ? "Kwestie oznaczone jako cisza"
+      : ui.groupId
+        ? ui.characters.find((item) => item.group_id === ui.groupId)?.group_name || "Kwestie"
+        : "Wszystkie kwestie";
   renderCharacterSelectionButton();
   renderBulkReviewControls();
 }
@@ -1294,6 +1928,9 @@ async function importVoiceSample() {
 }
 
 async function refreshDialogues() {
+  ui.dialogueRequestController?.abort();
+  const requestController = new AbortController();
+  ui.dialogueRequestController = requestController;
   const query = new URLSearchParams({ page: String(ui.page), page_size: "35" });
   if (ui.speakerId) query.set("speaker_id", ui.speakerId);
   if (ui.groupId) query.set("group_id", ui.groupId);
@@ -1302,7 +1939,14 @@ async function refreshDialogues() {
   if (ui.hidePolishAudio) query.set("hide_polish_audio", "true");
   if (ui.longResrefOnly) query.set("long_resref_only", "true");
   if (ui.audioStatus) query.set("audio_status", ui.audioStatus);
-  const result = await api("/api/dialogues?" + query.toString());
+  let result;
+  try {
+    result = await api("/api/dialogues?" + query.toString(), { signal: requestController.signal });
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    throw error;
+  }
+  if (ui.dialogueRequestController !== requestController) return;
   ui.items = result.items;
   ui.pages = result.pages;
   ui.total = result.total;
@@ -1970,14 +2614,114 @@ byId("voiceTrimStart").addEventListener("input", () => { stopVoiceTrimPreview();
 byId("voiceTrimEnd").addEventListener("input", () => { stopVoiceTrimPreview(); syncTrimRanges("fields"); });
 byId("previewVoiceTrim").addEventListener("click", () => previewVoiceTrim());
 byId("saveVoiceTrim").addEventListener("click", () => saveVoiceTrim());
+byId("saveAudioSettings").addEventListener("click", saveAudioOutputSettings);
+byId("applySourceAudioProfile").addEventListener("click", applySourceAudioProfile);
+byId("refreshAudioLibrary").addEventListener("click", () => loadAudioLibrary());
+window.addEventListener("localechange", () => renderAudioLibraryRows(ui.audioLibraryItems));
+byId("audioLibrarySpeaker").addEventListener("change", () => { ui.audioLibraryPage = 1; loadAudioLibrary(); });
+byId("audioLibraryGroup").addEventListener("change", () => { ui.audioLibraryPage = 1; loadAudioLibrary(); });
+byId("audioLibrarySearch").addEventListener("input", () => {
+  window.clearTimeout(ui.audioLibraryTimer);
+  ui.audioLibraryTimer = window.setTimeout(() => { ui.audioLibraryPage = 1; loadAudioLibrary(); }, 220);
+});
+byId("audioLibraryPrevious").addEventListener("click", () => { ui.audioLibraryPage = Math.max(1, ui.audioLibraryPage - 1); loadAudioLibrary(); });
+byId("audioLibraryNext").addEventListener("click", () => { ui.audioLibraryPage = Math.min(ui.audioLibraryPages, ui.audioLibraryPage + 1); loadAudioLibrary(); });
+byId("audioSelectAll").addEventListener("click", selectAllAudioFiles);
+byId("audioSelectPage").addEventListener("click", () => {
+  ui.audioLibraryItems.forEach((item) => ui.audioLibrarySelected.add(item.id));
+  renderAudioLibraryRows(ui.audioLibraryItems);
+  updateAudioSelectionCount();
+});
+byId("audioClearSelection").addEventListener("click", () => {
+  ui.audioLibrarySelected.clear();
+  renderAudioLibraryRows(ui.audioLibraryItems);
+  updateAudioSelectionCount();
+});
+byId("audioLibraryList").addEventListener("change", (event) => {
+  const versionCheckbox = event.target.closest("[data-audio-version-select]");
+  if (versionCheckbox) {
+    const key = audioVersionSelectionKey(versionCheckbox.dataset.lineId, versionCheckbox.dataset.filename);
+    const nextSelection = new Map(ui.audioVersionSelected);
+    if (versionCheckbox.checked) {
+      const line = ui.audioLibraryItems.find((item) => item.id === versionCheckbox.dataset.lineId);
+      const variant = line?.variants?.find((item) => item.filename === versionCheckbox.dataset.filename);
+      if (variant && !variant.active) nextSelection.set(key, { line_id: line.id, filename: variant.filename, size_bytes: variant.size_bytes });
+    } else {
+      nextSelection.delete(key);
+    }
+    ui.audioVersionSelected = nextSelection;
+    versionCheckbox.closest(".audio-variant-card")?.classList.toggle("is-selected", versionCheckbox.checked);
+    updateAudioVersionSelectionControls();
+    return;
+  }
+  const checkbox = event.target.closest("[data-audio-select]");
+  if (!checkbox) return;
+  if (checkbox.checked) ui.audioLibrarySelected.add(checkbox.dataset.audioSelect);
+  else ui.audioLibrarySelected.delete(checkbox.dataset.audioSelect);
+  updateAudioSelectionCount();
+});
+byId("audioLibraryList").addEventListener("click", async (event) => {
+  const deleteVersionButton = event.target.closest("[data-audio-version-delete]");
+  if (deleteVersionButton) {
+    const { lineId, filename } = deleteVersionButton.dataset;
+    const line = ui.audioLibraryItems.find((item) => item.id === lineId);
+    const variant = line?.variants?.find((item) => item.filename === filename);
+    if (variant && !variant.active) await startAudioVersionDeletion([{ line_id: lineId, filename, size_bytes: variant.size_bytes }], false);
+    return;
+  }
+  const button = event.target.closest("[data-audio-set-active]");
+  if (!button) return;
+  if (button.getAttribute("aria-pressed") === "true") return;
+  const lineId = button.dataset.audioSetActive;
+  const filename = button.dataset.audioFilename;
+  if (!filename || ui.audioActiveSwitching.has(lineId)) return;
+  const previousItem = ui.audioLibraryItems.find((item) => item.id === lineId);
+  const selectedVariant = previousItem?.variants?.find((variant) => variant.filename === filename);
+  if (!previousItem || !selectedVariant || selectedVariant.active) return;
+  const previousLineSelections = [...ui.audioVersionSelected].filter(([, selected]) => selected.line_id === lineId);
+  ui.audioActiveSwitching.add(lineId);
+  updateActiveAudioVariant(lineId, filename, { active_file: filename, format: selectedVariant.format });
+  renderAudioLibraryRowInPlace(lineId);
+  try {
+    const result = await api(`/api/audio/${encodeURIComponent(lineId)}/active`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename }) });
+    updateActiveAudioVariant(lineId, filename, result);
+    showToast("Ustawiono aktywny wariant audio.");
+  } catch (error) {
+    ui.audioLibraryItems = ui.audioLibraryItems.map((item) => item.id === lineId ? previousItem : item);
+    const restoredSelection = new Map([...ui.audioVersionSelected].filter(([, selected]) => selected.line_id !== lineId));
+    previousLineSelections.forEach(([key, selected]) => restoredSelection.set(key, selected));
+    ui.audioVersionSelected = restoredSelection;
+    updateAudioVersionSelectionControls();
+    showToast(error.message, true);
+  } finally {
+    ui.audioActiveSwitching.delete(lineId);
+    renderAudioLibraryRowInPlace(lineId);
+  }
+});
+byId("audioVersionSelectInactive").addEventListener("click", selectInactiveAudioVersionsOnPage);
+byId("audioVersionSelectProjectInactive").addEventListener("click", selectInactiveAudioVersionsInProject);
+byId("audioVersionClearSelection").addEventListener("click", clearAudioVersionSelection);
+byId("audioVersionDeleteSelected").addEventListener("click", () => startAudioVersionDeletion([...ui.audioVersionSelected.values()], true));
+document.querySelectorAll("[data-audio-convert-scope]").forEach((button) => button.addEventListener("click", () => startAudioConversion(button.dataset.audioConvertScope)));
+byId("cancelAudioConversion").addEventListener("click", async () => {
+  if (!ui.audioConversionJobId) return;
+  try {
+    await api(`/api/audio/conversions/${encodeURIComponent(ui.audioConversionJobId)}/cancel`, { method: "POST" });
+    pollAudioConversion(ui.audioConversionJobId);
+  } catch (error) {
+    showToast(error.message, true);
+  }
+});
 document.querySelectorAll("[data-studio-tab]").forEach((button) => {
   button.addEventListener("click", () => {
     ui.activeTab = button.dataset.studioTab;
     const voicesActive = ui.activeTab === "voices";
     const libraryActive = ui.activeTab === "voice-library";
-    byId("dialogueArea").hidden = voicesActive || libraryActive;
+    const audioToolsActive = ui.activeTab === "audio-tools";
+    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive;
     byId("voiceSettingsView").hidden = !voicesActive;
     byId("voiceLibraryView").hidden = !libraryActive;
+    byId("audioToolsView").hidden = !audioToolsActive;
     document.querySelectorAll("[data-studio-tab]").forEach((tab) => {
       const active = tab === button;
       tab.classList.toggle("active", active);
@@ -1987,6 +2731,7 @@ document.querySelectorAll("[data-studio-tab]").forEach((button) => {
     renderCharacters();
     renderVoiceProfile();
     renderVoiceLibrary();
+    if (audioToolsActive) initializeAudioTools();
   });
 });
 byId("voiceTranscript").addEventListener("change", saveVoiceTranscript);
@@ -2025,6 +2770,18 @@ byId("serverLogPreview").addEventListener("toggle", (event) => {
   }
 });
 byId("refreshServerLogs").addEventListener("click", () => refreshServerLogs());
+byId("openGameLocation").addEventListener("click", openGameLocationDialog);
+byId("closeGameLocation").addEventListener("click", () => byId("gameLocationDialog").close());
+byId("validateGameLocation").addEventListener("click", validateGameLocation);
+byId("saveGameLocation").addEventListener("click", saveGameLocation);
+byId("gameLocationPath").addEventListener("input", () => {
+  validatedGameLocation = "";
+  byId("saveGameLocation").disabled = true;
+  setGameLocationStatus("Zmień ścieżkę, a następnie sprawdź katalog przed zapisaniem.");
+});
+byId("gameLocationDialog").addEventListener("click", (event) => {
+  if (event.target === byId("gameLocationDialog")) byId("gameLocationDialog").close();
+});
 
 async function init() {
   const interfaceLoadStepTotal = 8;
@@ -2074,7 +2831,7 @@ async function init() {
   };
 
   try {
-    const generationRestore = await Promise.allSettled([restoreActiveGeneration()]);
+    const generationRestore = await Promise.allSettled([restoreActiveGeneration(), restoreActiveAudioVersionDeletion(), restoreActiveAudioVersionSelection()]);
     const hasActiveGeneration = generationRestore[0].status === "fulfilled" && generationRestore[0].value;
     advanceInterfaceLoading("Sprawdzono zadanie w tle");
     const startupTasks = [
@@ -2135,3 +2892,4 @@ window.addEventListener("pageshow", (event) => {
 });
 
 init();
+showGameLocationControlIfSupported();

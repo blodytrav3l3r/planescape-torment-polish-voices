@@ -70,7 +70,7 @@ Wersje zależności TTS są przypięte w `requirements-lock.txt`. Testowe zależ
 
 ## Konfiguracja
 
-Konfiguracja lokalna znajduje się w ignorowanym przez Git `config/local.toml`. Przy pierwszym uruchomieniu `scripts/run_voice_studio.ps1` kreator poprosi o katalog gry i źródłowy katalog angielskiego moda. Sprawdzi plik gry `lang/pl_PL/dialog.tlk` oraz obecność `setup-PST_AI_Voices.tp2` i `PST_AI_Voices/tra/en_US` w katalogu moda. Przy każdym uruchomieniu waliduje zapisane foldery; jeśli ścieżka jest nieprawidłowa lub katalog został przeniesiony, ponownie poprosi o poprawną lokalizację. Ścieżki są zapisywane lokalnie i nigdy nie trafiają do szablonu ani do Gita.
+Konfiguracja lokalna znajduje się w ignorowanym przez Git `config/local.toml`. Przy pierwszym uruchomieniu `scripts/run_voice_studio.ps1` launcher otworzy okno wyboru katalogu gry i poprosi o źródłowy katalog angielskiego moda. Sprawdzi pliki gry `lang/pl_PL/dialog.tlk` i `chitin.key` oraz obecność `setup-PST_AI_Voices.tp2` i `PST_AI_Voices/tra/en_US` w katalogu moda. Przy każdym starcie sprawdza zapisaną lokalizację gry; jeśli katalog jest niedostępny albo brakuje TLK, otworzy okno, by wskazać prawidłowy folder. Można ją też zmienić w oknie „Lokalizacja gry” podczas pracy aplikacji; po zapisie należy zakończyć bieżące zadania i uruchomić pracownię ponownie, aby launcher przebudował manifest. Ścieżki są przechowywane lokalnie i nie trafiają do szablonu ani do Gita.
 
 Możesz też utworzyć konfigurację ręcznie z szablonu:
 
@@ -154,11 +154,12 @@ Kopie `config/local.toml`, `manifests/generated/`, `models/voices/`, `generated/
 
 ## Praca w interfejsie
 
-Interfejs ma trzy główne widoki:
+Interfejs ma cztery główne widoki:
 
 1. **Kwestie** — wyszukiwarka dialogów, filtry, wybór postaci/grupy, zaznaczanie do paczki, generowanie, odsłuch, poprawa tekstu i zatwierdzanie.
 2. **Ustawienia głosu** — referencja dla postaci lub Narratora, regulacja wymowy i stylu, generowanie próbnych wypowiedzi oraz wycinanie fragmentów audio.
 3. **Biblioteka głosów** — importowane i wygenerowane warianty przypisane do postaci; można je odsłuchać i ustawić aktywną referencją.
+4. **Pliki audio** — stronicowana biblioteka wygenerowanych kwestii i narzędzia konwersji.
 
 Przycisk `EN` / `PL` w prawym górnym rogu przełącza język interfejsu. Wybór jest zapamiętywany lokalnie w przeglądarce. Teksty dialogów, nazwy postaci, transkrypcje, logi i dane wpisane przez użytkownika pozostają bez zmian.
 
@@ -192,6 +193,22 @@ Biblioteka pokazuje próbki wybranej postaci oraz wspólną listę próbek wszys
 Po dodaniu próbki należy jej odsłuchać, a następnie użyć akcji aktywacji, aby zmienić referencję generatora. Sam import nie podmienia automatycznie aktywnego głosu. Aktywnych próbek nie można usunąć; próbka używana przez inne profile pozostaje chroniona do czasu zmiany przypisania.
 
 Klasyfikacja „czysty dialog”, „mieszany” lub „niepewny” jest heurystyką opartą na tekście i metadanych. Nie rozpoznaje akustycznie aktora ani tego, czy w nagraniu słychać jedną osobę. Odsłuchaj próbkę przed przypisaniem.
+
+### Konwersja i jakość plików audio
+
+Widok `Pliki audio` konwertuje ukończone nagrania z projektu bez ponownego uruchamiania TTS. Lista jest stronicowana i można ją filtrować po postaci, grupie, STRREF lub tekście. Konwersję można uruchomić dla zaznaczonych kwestii, całej postaci, grupy albo projektu. Brakujące nagrania i wpisy ciszy są pomijane.
+
+- `WAV` zapisuje PCM bezstratnie; `FLAC` zmniejsza rozmiar bez utraty jakości; `OGG Vorbis` zapisuje stratnie i może dać wyraźnie mniejsze pliki.
+- Jakość OGG dobiera kompromis rozmiaru do wierności. W FLAC ustawienie reguluje wyłącznie wysiłek kompresji, bo FLAC pozostaje bezstratny. Można zachować oryginalną częstotliwość albo wybrać 48, 32, 24 lub 22,05 kHz.
+- `Zapisz ustawienia` ustawia format, jakość i próbkowanie dla nowych oraz ponownie generowanych nagrań. Ustawienia zapisu nie zmieniają parametrów ani przebiegu syntezy TTS i nie unieważniają podpisu generowania.
+- Przycisk `Profil zbliżony do oryginału` ustawia OGG Vorbis, oszczędną jakość i 22,05 kHz. Liczba kanałów przyszłych nagrań TTS pozostaje mono; bitrate Vorbis jest zmienny i zależy od treści. Po wybraniu profilu trzeba zapisać ustawienia.
+- Konwersja może aktywować nową wersję albo podmienić aktywny plik. W obu trybach wcześniejsze nagrania pozostają w bibliotece wariantów. Można odsłuchać wariant i ponownie ustawić go jako aktywny.
+- Panel `Wersje nagrań` pozwala zaznaczać i odznaczać pojedyncze warianty, zaznaczać wszystkie nieaktywne warianty na stronie albo skanować i zaznaczyć nieaktywne wersje w całym projekcie oraz usuwać je pojedynczo albo grupowo. Zaznaczenie pozostaje podczas przechodzenia między stronami, a po odświeżeniu interfejsu aplikacja przywraca postęp trwającego skanu lub usuwania.
+- Aktywny plik jest chroniony. Aby go usunąć, najpierw ustaw inny wariant jako aktywny. Usuwanie wymaga potwierdzenia z liczbą plików i szacowanym rozmiarem, a następnie pokazuje postęp, odzyskane miejsce i błędy. Nie można go uruchomić równolegle z generowaniem, konwersją ani kompilacją paczki.
+- Jedno wejściowe nagranie może mieć do 32 MB i do 5 minut. Większe pliki są pomijane z opisanym błędem, aby ograniczyć zużycie pamięci.
+- Podczas konwersji pojawia się postęp, liczba pominiętych i błędnych plików oraz łączny rozmiar wejścia i wyjścia. Operację można przerwać między plikami. Konwersja, generowanie i kompilowanie paczki nie działają jednocześnie.
+
+Kompilator paczki odczytuje aktywny WAV, FLAC lub OGG i nadal tworzy zasoby wymagane przez grę. Nie uruchamiaj wielokrotnie konwersji projektu z opcją tworzenia wersji, jeśli nie chcesz zachowywać kolejnych kopii audio.
 
 ### Wycinanie referencji
 
@@ -258,9 +275,12 @@ Modyfikujące metody HTTP wymagają lokalnego nagłówka `Origin` z tym samym ho
 Testy backendu/API:
 
 ```powershell
-python -m pip install -r requirements-test.txt
-python -m pytest --quiet --tb=short
+py -3.11 -m venv .venv-tests
+.\.venv-tests\Scripts\python.exe -m pip install -r requirements-test.txt
+.\.venv-tests\Scripts\python.exe -m pytest --quiet --tb=short
 ```
+
+Używaj tego samego interpretera do instalowania zależności i uruchamiania testów. Testy wymagają `python-multipart`, które jest już przypięte w `requirements-test.txt`; osobne środowisko zapobiega pomyleniu systemowego Pythona ze środowiskiem projektu.
 
 Kontrola składni JavaScript:
 

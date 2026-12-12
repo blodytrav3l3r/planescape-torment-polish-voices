@@ -33,11 +33,12 @@ Hook jest przechowywany w `.githooks/`; konfiguracja Git wskazuje na ten katalog
 
 GitHub Actions uruchamia testy backendu/API oraz kontrolę składni JavaScriptu przy każdym pushu i pull requeście. Workflow publikacji strony promocyjnej pozostaje osobnym zadaniem.
 
-Testy można uruchomić lokalnie w środowisku Python 3.11:
+Do lokalnych testów użyj osobnego środowiska Python 3.11. Instalacja i uruchomienie muszą wskazywać ten sam interpreter; zapobiega to błędom wynikającym z użycia systemowego Pythona bez wymaganych pakietów, takich jak `python-multipart`.
 
 ```powershell
-python -m pip install -r requirements-test.txt
-python -m pytest --quiet --tb=short
+py -3.11 -m venv .venv-tests
+.\.venv-tests\Scripts\python.exe -m pip install -r requirements-test.txt
+.\.venv-tests\Scripts\python.exe -m pytest --quiet --tb=short
 node --check web/app.js
 ```
 
@@ -57,7 +58,7 @@ Uruchom w PowerShell:
 
 Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. W panelu stanu silnika można wybrać VoxCPM2 albo Reverb-TTS; aplikacja ładuje jeden model naraz na CUDA. Reverb używa wariantu wag FP16 safetensors i jawnie ustawia inferencję modelu na FP16. Wagi pobierają się przy pierwszym załadowaniu i trafiają do cache Hugging Face w `.tools/huggingface`. Dla Reverb trzeba podać dokładną transkrypcję oraz język nagrania referencyjnego; najlepsze wyniki wymagają czystej próbki jednej osoby o długości około 3–10 sekund. Parametry samplera są osobne dla każdego profilu. VoxCPM2 zachowuje własne ustawienia CFG, kroków i ponowień. W panelu można wygenerować i odsłuchać kandydacką polską próbkę, a potem ustawić ją jako referencję postaci. Własne pliki referencyjne, ustawienia, próbki, wybór silnika i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
 
-Przy pierwszym uruchomieniu launcher poprosi o ścieżkę do katalogu gry oraz katalogu źródłowego angielskiego moda. Sprawdzi `lang/pl_PL/dialog.tlk` oraz pliki `setup-PST_AI_Voices.tp2` i `PST_AI_Voices/tra/en_US`. Zapisze obie ścieżki lokalnie w ignorowanym przez Git `config/local.toml`. Przy kolejnych uruchomieniach sprawdza ich poprawność i poprosi o ponowne wskazanie folderu, jeśli któregoś brakuje.
+Przy pierwszym uruchomieniu launcher otworzy okno wyboru katalogu gry oraz poprosi o katalog źródłowy angielskiego moda. Sprawdzi `lang/pl_PL/dialog.tlk`, `chitin.key` oraz pliki moda `setup-PST_AI_Voices.tp2` i `PST_AI_Voices/tra/en_US`. Zapisze obie ścieżki lokalnie w ignorowanym przez Git `config/local.toml`. Przy kolejnych uruchomieniach sprawdza zapisaną ścieżkę; jeśli katalog gry jest niedostępny lub nie zawiera wymaganych plików, ponownie otworzy okno wyboru. Ścieżkę można też zmienić w oknie „Lokalizacja gry” w interfejsie; nowa lokalizacja zacznie działać po restarcie i przebudowaniu manifestu.
 
 W interfejsie można też poprawić brakujące polskie teksty oraz wykluczyć wpisy zastępcze, a po uzupełnieniu tekstów i wygenerowaniu wszystkich audio zbudować ZIP z instalatorem WeiDU. Szczegóły mapowania StrRefów i warunków budowania są w [audycie i analizie WeiDU](docs/research-weidu-audio-packaging.md).
 

@@ -78,6 +78,30 @@ def test_missing_text_filter_returns_only_editable_unresolved_texts(monkeypatch,
     assert {row["strref"] for row in rows} == {row["strref"] for row in rows if row["polish_text_missing"] and not row["excluded"]}
 
 
+def test_speaker_filter_preserves_manifest_order_and_pagination(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    expected_lines = server.LINES_BY_CHARACTER["circlez"]
+
+    response = server.dialogues(speaker_id="circlez", page=1, page_size=1)
+
+    assert response["total"] == len(expected_lines)
+    assert response["items"][0]["id"] == expected_lines[0]["id"]
+
+
+def test_silent_lines_are_available_as_a_dedicated_group(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "PROJECT_SILENT_STRREFS", {4002})
+    monkeypatch.setattr(server, "PROJECT_POLISH_TEXT_OVERRIDES", {"4002": "."})
+
+    response = server.dialogues(group_id="silent", page=1, page_size=10)
+
+    assert response["total"] == 1
+    assert response["items"][0]["strref"] == 4002
+    assert response["items"][0]["silent_audio"] is True
+    assert server.summary()["silent"] == 1
+    assert next(item for item in server.characters() if item["speaker_id"] == "circlez")["silent_total"] == 1
+
+
 def test_saving_missing_polish_text_removes_that_strref_from_filter(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     line = next(item for item in server.LINES if item["strref"] == 2844)
@@ -100,6 +124,83 @@ def test_missing_text_count_matches_filter_after_exclusions(monkeypatch, tmp_pat
     filtered = server.dialogues(missing_only=True, page=1, page_size=100)
 
     assert count == filtered["total"] == 77
+
+
+def test_character_roster_checks_audio_freshness_once_per_selectable_line(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(server, "current_generated_audio", lambda line, state, profiles=None: calls.append(line["id"]) or False)
+
+    server.characters()
+
+    state = server.state_snapshot()
+    expected_checks = sum(
+        server.line_is_selectable_for_package(line, state)
+        for speaker_id in server.CHARACTER_BY_ID
+        for line in server.LINES_BY_CHARACTER[speaker_id]
+    )
+    assert len(calls) == expected_checks
+
+
+def test_character_counts_distinguish_saved_approved_audio_from_current_audio(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    lines = [
+        line for line in server.LINES_BY_CHARACTER["dakkon"]
+        if server.line_is_selectable_for_package(line, server.state_snapshot())
+    ][:2]
+    assert len(lines) == 2
+    stale_approved_id = lines[0]["id"]
+    current_pending_id = lines[1]["id"]
+    monkeypatch.setattr(server, "STATE", {**server.STATE, "approved_ids": [stale_approved_id]})
+    monkeypatch.setattr(
+        server,
+        "has_saved_generated_audio",
+        lambda line, state: line["id"] in {stale_approved_id, current_pending_id},
+    )
+    monkeypatch.setattr(
+        server,
+        "current_generated_audio",
+        lambda line, state, profiles=None: line["id"] == current_pending_id,
+    )
+
+    counts = server.counts_for_lines(lines, server.state_snapshot(), excluded=set(), profile_signatures={})
+
+    assert counts["saved_audio"] == 2
+    assert counts["current_generated"] == 1
+    assert counts["stale_audio"] == 1
+    assert counts["approved_stale"] == 1
+    assert counts["generated"] == 2
+    assert counts["approved"] == 1
+
+
+def test_generation_signature_reuses_read_only_profile_snapshot(monkeypatch):
+    profile_reads = []
+    monkeypatch.setattr(server, "voice_profile_signature", lambda speaker_id, state: profile_reads.append(speaker_id) or {"speaker_id": speaker_id})
+    state = server.state_snapshot()
+    line = next(item for item in server.LINES if item["speaker_id"] == "dakkon")
+    line_one = {**line, "polish_text": '"Mówię wyraźnie."'}
+    line_two = {**line, "id": line["id"] + "-second", "polish_text": '"Jeszcze jedna kwestia."'}
+    profiles = server.profile_signature_snapshot({"dakkon", server.NARRATOR_PROFILE_ID}, state)
+    expected = [server.generation_signature(item, item["polish_text"], state) for item in (line_one, line_two)]
+    profile_reads.clear()
+
+    actual = [server.generation_signature(item, item["polish_text"], state, profiles) for item in (line_one, line_two)]
+
+    assert actual == expected
+    assert profile_reads == []
+
+
+def test_audio_output_settings_are_validated_and_persisted_separately_from_tts_controls(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    saved = server.set_audio_output_settings({"format": "ogg", "quality": "balanced", "sample_rate": "24000"})
+
+    assert saved == {"format": "ogg", "quality": "balanced", "sample_rate": "24000"}
+    assert server.get_audio_output_settings() == saved
+    assert server.state_snapshot()["voice_profiles"] == {}
+    with pytest.raises(HTTPException) as error:
+        server.set_audio_output_settings({"format": "mp3", "quality": "balanced", "sample_rate": "24000"})
+    assert error.value.status_code == 400
 
 
 def test_global_voice_quality_updates_existing_profiles_and_project_default(monkeypatch, tmp_path):

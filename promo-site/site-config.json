@@ -1,14 +1,18 @@
 {
   "links": {
     "nexus": "",
-    "paypal": "",
-    "buymeacoffee": "",
-    "kofi": "",
-    "patreon": ""
+    "paypal": "https://paypal.me/blodytrav3l3r",
+    "buymeacoffee": "https://buymeacoffee.com/lukaszkobyo",
+    "kofi": "https://ko-fi.com/F6K42C6M9O",
+    "patreon": "https://www.patreon.com/17294457/join"
   },
   "youtubeId": "",
   "screenshots": [],
-  "audioSamples": [],
+  "audioSamples": [
+    { "file": "ignus-strref-2847.wav" },
+    { "file": "ignus-strref-16209.wav" },
+    { "file": "dialogue-strref-53653.wav" }
+  ],
   "displateArtworks": [
     { "id": "11554074", "title": "Cybernetic Oni Mask Warrior Portrait", "imageUrl": "https://cdn.displate.com/artwork/2026-12-04/a7cc9ab2-c739-4ff0-9bfd-d5a66f86dcb4.jpg", "featured": true },
     { "id": "11554086", "title": "Dark Fallen Angel Warrior with Sword", "imageUrl": "https://cdn.displate.com/artwork/2026-12-04/4942eb13-7797-4116-8d9e-f8159548e8d1.jpg", "featured": true },

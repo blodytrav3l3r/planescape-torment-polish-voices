@@ -136,6 +136,9 @@
 .voice-route-tag{font:9px var(--mono);color:#92b6a0;border:1px solid #3c5746;background:#1e2b23;padding:3px 6px;border-radius:3px}
 .character-audio-counts{display:flex;flex-wrap:wrap;gap:3px 9px;margin-top:4px;color:#859388;font:8px var(--mono);line-height:1.35}
 .character-audio-counts b{color:#d5c28e;font-weight:600}
+.character-audio-counts .character-audio-freshness{color:#a6afa5}
+.character-audio-counts .character-audio-approved-legacy{color:#9bc5a2}
+.character-audio-counts .character-audio-stale-review{color:#d2aa70}
 @media(max-width:760px){.studio-tabs{margin-bottom:10px}.studio-tab{flex:1}.voice-settings-view{grid-column:1;padding:13px}.voice-settings-header{align-items:flex-start;flex-direction:column}.project-quality-control{grid-template-columns:1fr;min-width:0;width:100%}.project-quality-control .button{justify-self:start}.voice-settings-view .voice-profile{gap:9px}.voice-settings-view .voice-profile audio{max-width:100%;width:190px}.voice-reference-audit{align-items:flex-start;flex-direction:column}.voice-reference-option{grid-template-columns:1fr}.voice-reference-option .button{justify-self:start}.voice-reference-actions{grid-template-columns:1fr;min-width:0}.voice-reference-catalog-tools{grid-template-columns:1fr}.voice-trim-heading{flex-direction:column}.voice-trim-controls{grid-template-columns:1fr 1fr}.voice-trim-controls .button{white-space:normal}.voice-trim-transcript{max-width:none}}
 
 .voice-sample-library{flex-basis:100%;display:grid;gap:8px;margin-top:12px;padding:13px;border:1px solid #303a34;border-radius:6px;background:#141a16}
@@ -219,9 +222,10 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
 .voice-use{margin-left:0}
 
 :root{--select-chevron:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m3.5 5.5 4.5 4.5 4.5-4.5' stroke='%23aab4aa' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
-.runtime-engine-choice select,.reference-language-field select,.voice-settings-grid select,.voice-trim-source select,.voice-sample-language select{-webkit-appearance:none;appearance:none;padding:7px 38px 7px 10px;background-image:var(--select-chevron);background-repeat:no-repeat;background-position:right 13px center;background-size:13px 13px;cursor:pointer}
-.runtime-engine-choice select:focus-visible,.reference-language-field select:focus-visible,.voice-settings-grid select:focus-visible,.voice-trim-source select:focus-visible,.voice-sample-language select:focus-visible{outline:2px solid #c49b58;outline-offset:2px;border-color:#c49b58}
-.runtime-engine-choice select option,.reference-language-field select option,.voice-settings-grid select option,.voice-trim-source select option,.voice-sample-language select option{background:#121714;color:#e1e5de}
+.audio-profile-fields select,.audio-library-filters select,.audio-variant-controls select{height:34px;min-width:0;width:100%;padding:7px 10px;border:1px solid #303a34;border-radius:4px;background-color:#121714;color:#e1e5de;color-scheme:dark;font-size:11px}
+.runtime-engine-choice select,.reference-language-field select,.voice-settings-grid select,.voice-trim-source select,.voice-sample-language select,.audio-profile-fields select,.audio-library-filters select,.audio-variant-controls select{-webkit-appearance:none;appearance:none;padding-right:38px;background-image:var(--select-chevron);background-repeat:no-repeat;background-position:right 13px center;background-size:13px 13px;cursor:pointer}
+.runtime-engine-choice select:focus-visible,.reference-language-field select:focus-visible,.voice-settings-grid select:focus-visible,.voice-trim-source select:focus-visible,.voice-sample-language select:focus-visible,.audio-profile-fields select:focus-visible,.audio-library-filters select:focus-visible,.audio-variant-controls select:focus-visible{outline:2px solid #c49b58;outline-offset:2px;border-color:#c49b58}
+.runtime-engine-choice select option,.reference-language-field select option,.voice-settings-grid select option,.voice-trim-source select option,.voice-sample-language select option,.audio-profile-fields select option,.audio-library-filters select option,.audio-variant-controls select option{background:#121714;color:#e1e5de}
 
 .interface-loading-progress-copy{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;color:#8e9a90;font:9px var(--mono);letter-spacing:.04em}
 .interface-loading-progress-copy strong{color:#e4c17b;font:10px var(--mono);white-space:nowrap}

@@ -6,8 +6,9 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=20">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=25">
+  <link rel="stylesheet" href="/static/styles.css?v=32">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=26">
+  <link rel="stylesheet" href="/static/game-location.css?v=1">
 </head>
 <body>
   <div class="page-loading-bar" id="pageLoadingBar" role="progressbar" aria-label="Wczytywanie pracowni" aria-valuetext="Wczytuję aplikację"><span></span></div>
@@ -27,7 +28,7 @@
         <span class="brand-mark">P<span>·</span>T</span>
         <span class="brand-copy"><strong>PLANESCAPE</strong><small>VOICE STUDIO</small></span>
       </a>
-      <div class="topbar-right"><div class="language-switch" id="languageSelector" role="group" aria-label="Język interfejsu"><button type="button" class="language-option" data-locale="pl" aria-label="Polski" aria-pressed="true" title="Polski">PL</button><button type="button" class="language-option" data-locale="en" aria-label="English" aria-pressed="false" title="English">EN</button></div><span class="runtime-model-pill" id="modelStatePill" aria-live="polite"><i></i><span id="modelStateText">Sprawdzam VoxCPM2…</span></span><span class="build-tag">PL · PST:EE · <b id="runtimeVersion">v—</b></span></div>
+      <div class="topbar-right"><div class="language-switch" id="languageSelector" role="group" aria-label="Język interfejsu"><button type="button" class="language-option" data-locale="pl" aria-label="Polski" aria-pressed="true" title="Polski">PL</button><button type="button" class="language-option" data-locale="en" aria-label="English" aria-pressed="false" title="English">EN</button></div><button type="button" class="button button-quiet game-location-open" id="openGameLocation" hidden>Lokalizacja gry</button><span class="runtime-model-pill" id="modelStatePill" aria-live="polite"><i></i><span id="modelStateText">Sprawdzam VoxCPM2…</span></span><span class="build-tag">PL · PST:EE · <b id="runtimeVersion">v—</b></span></div>
     </header>
 
     <main>
@@ -94,6 +95,7 @@
         <button type="button" class="studio-tab active" data-studio-tab="dialogues" aria-current="page">Kwestie</button>
         <button type="button" class="studio-tab" data-studio-tab="voices">Ustawienia głosów</button>
         <button type="button" class="studio-tab" data-studio-tab="voice-library">Biblioteka głosów</button>
+        <button type="button" class="studio-tab" data-studio-tab="audio-tools">Pliki audio</button>
       </nav>
       <div class="workspace">
         <aside class="roster card-surface">
@@ -105,6 +107,7 @@
             <button class="group-chip" data-group="key_npcs" aria-pressed="false">Ważni NPC</button>
             <button class="group-chip" data-group="side_npcs" aria-pressed="false">Poboczni</button>
             <button class="group-chip" data-group="minor_npcs" aria-pressed="false">Pomniejsi</button>
+            <button class="group-chip" data-group="silent" aria-pressed="false">Cisza <span id="silentCount">—</span></button>
             <button class="group-chip reference-review-filter" id="referenceReviewFilterButton" data-reference-review aria-pressed="false" title="Pokaż postacie wymagające kontroli próbki referencyjnej">Sprawdź próbkę <span id="referenceReviewCount">—</span></button>
           </div>
           <div class="roster-list" id="characterList"><div class="loading-state">Wczytuję obsadę…</div></div>
@@ -250,12 +253,93 @@
             <div id="voiceLibraryGlobalEmpty" class="voice-library-empty" hidden>Brak próbek w bibliotece projektu. Dodaj plik lub wygeneruj próbkę dla wybranej postaci.</div>
           </section>
         </section>
+        <section class="audio-tools-view card-surface" id="audioToolsView" aria-labelledby="audioToolsHeading" hidden>
+          <header class="audio-tools-header"><div><span class="label">KONWERSJA · JAKOŚĆ · WERSJE</span><h2 id="audioToolsHeading">Zarządzanie plikami audio</h2><p>Konwertuj gotowe nagrania bez ponownej syntezy. Możesz zachować osobną wersję lub podmienić aktywny plik.</p></div><span class="count-badge" id="audioLibraryCount">— plików</span></header>
+          <section class="audio-output-settings" aria-labelledby="audioOutputSettingsHeading">
+            <div class="audio-tools-section-heading"><div><span class="label">DOMYŚLNY ZAPIS</span><h3 id="audioOutputSettingsHeading">Jakość przyszłych nagrań</h3></div><div class="audio-output-setting-actions"><button type="button" class="button button-quiet" id="applySourceAudioProfile">Profil zbliżony do oryginału</button><button type="button" class="button button-quiet" id="saveAudioSettings">Zapisz ustawienia</button></div></div>
+            <p>Ustawienia obejmą nowe i ponownie generowane pliki. Nie zmieniają parametrów syntezy głosu.</p>
+            <small class="audio-output-preset-note">Profil ustawia OGG Vorbis, oszczędną jakość i 22,05 kHz. Oryginał jest mono; nowe nagrania TTS są zapisywane mono. Bitrate Vorbis jest zmienny i zależy od treści.</small>
+            <div class="audio-profile-fields">
+              <label><span class="label">FORMAT</span><select id="audioFormat"><option value="wav">WAV · bezstratny</option><option value="flac">FLAC · bezstratny, mniejszy</option><option value="ogg">OGG Vorbis · stratny</option></select></label>
+              <label><span class="label">JAKOŚĆ</span><select id="audioQuality"><option value="compact">Oszczędna</option><option value="balanced">Zrównoważona</option><option value="high">Wysoka</option></select></label>
+              <label><span class="label">PRÓBKOWANIE</span><select id="audioSampleRate"><option value="source">Bez zmian</option><option value="48000">48 kHz</option><option value="32000">32 kHz</option><option value="24000">24 kHz</option><option value="22050">22,05 kHz</option></select></label>
+              <label><span class="label">ZAPIS KONWERSJI</span><select id="audioConversionMode"><option value="variant">Zapisz jako nową wersję i aktywuj</option><option value="replace">Podmień aktywny plik</option></select></label>
+            </div>
+            <small id="audioProfileHint">Dla FLAC poziom reguluje jedynie stopień kompresji — jakość pozostaje bezstratna; OGG reguluje jakość dźwięku.</small>
+          </section>
+          <section class="audio-library-browser" aria-labelledby="audioLibraryHeading">
+            <div class="audio-tools-section-heading"><div><span class="label">BIBLIOTEKA PROJEKTU</span><h3 id="audioLibraryHeading">Wygenerowane nagrania</h3></div><button type="button" class="button button-quiet" id="refreshAudioLibrary">Odśwież listę</button></div>
+            <div class="audio-library-filters">
+              <label class="search-field"><span aria-hidden="true">⌕</span><input id="audioLibrarySearch" type="search" placeholder="Szukaj postaci, STRREF lub tekstu…" autocomplete="off"></label>
+              <label><span class="label">POSTAĆ</span><select id="audioLibrarySpeaker"><option value="">Wszystkie postacie</option></select></label>
+              <label><span class="label">GRUPA</span><select id="audioLibraryGroup"><option value="">Wszystkie grupy</option><option value="companions">Towarzysze</option><option value="key_npcs">Ważni NPC</option><option value="side_npcs">Poboczni</option><option value="minor_npcs">Pomniejsi</option></select></label>
+            </div>
+            <div class="audio-batch-controls">
+              <section class="audio-batch-group" aria-labelledby="audioSelectionHeading">
+                <header class="audio-batch-group-heading"><h4 class="label" id="audioSelectionHeading">WYBÓR PLIKÓW</h4><strong id="audioSelectionCount">0 zaznaczonych</strong></header>
+                <div class="audio-batch-actions audio-selection-actions">
+                  <button type="button" class="button button-quiet" id="audioSelectAll" title="Zaznacza pliki pasujące do bieżących filtrów i wyszukiwania">Zaznacz wszystkie pliki</button>
+                  <button type="button" class="button button-quiet" id="audioSelectPage">Zaznacz stronę</button>
+                  <button type="button" class="button button-quiet" id="audioClearSelection">Wyczyść wybór</button>
+                </div>
+                <div class="audio-selection-progress" id="audioSelectionProgress" hidden role="status" aria-live="polite">
+                  <div class="audio-selection-progress-heading"><strong id="audioSelectionProgressStatus">Pobieram listę plików…</strong><span aria-hidden="true">•••</span></div>
+                  <div class="progress-track" aria-hidden="true"><span id="audioSelectionProgressBar"></span></div>
+                </div>
+              </section>
+              <section class="audio-batch-group" aria-labelledby="audioConversionHeading">
+                <header class="audio-batch-group-heading"><div><h4 class="label" id="audioConversionHeading">KONWERSJA PLIKÓW</h4><small>Stosuje wybraną jakość i tryb zapisu.</small></div></header>
+                <div class="audio-batch-actions audio-conversion-actions">
+                  <button type="button" class="button button-primary" data-audio-convert-scope="selected">Konwertuj zaznaczone</button>
+                  <button type="button" class="button button-quiet" data-audio-convert-scope="speaker">Konwertuj wybraną postać</button>
+                  <button type="button" class="button button-quiet" data-audio-convert-scope="group">Konwertuj wybraną grupę</button>
+                  <button type="button" class="button button-quiet" data-audio-convert-scope="project">Konwertuj cały projekt</button>
+                </div>
+              </section>
+            </div>
+            <section class="audio-version-manager" aria-labelledby="audioVersionManagerHeading">
+              <header class="audio-version-manager-heading">
+                <div><span class="label">WERSJE NAGRAŃ</span><h4 id="audioVersionManagerHeading">Wybór i porządkowanie wersji</h4><small>Aktywne wersje są chronione. Zaznaczenie pozostaje przy przechodzeniu między stronami.</small></div>
+                <strong id="audioVersionSelectionCount">0 wersji zaznaczonych</strong>
+              </header>
+              <div class="audio-version-manager-actions">
+                <button type="button" class="button button-quiet" id="audioVersionSelectInactive">Zaznacz nieaktywne na stronie</button>
+                <button type="button" class="button button-quiet" id="audioVersionSelectProjectInactive">Zaznacz wszystkie nieaktywne w projekcie</button>
+                <button type="button" class="button button-quiet" id="audioVersionClearSelection">Odznacz wersje</button>
+                <button type="button" class="button button-danger" id="audioVersionDeleteSelected" disabled>Usuń zaznaczone wersje</button>
+              </div>
+              <div class="audio-version-progress" id="audioVersionProgress" hidden role="status" aria-live="polite">
+                <div class="audio-version-progress-heading"><strong id="audioVersionProgressStatus">Przygotowuję usuwanie wersji…</strong><span id="audioVersionProgressPercent">0%</span></div>
+                <div class="progress-track" role="progressbar" aria-label="Postęp usuwania wersji" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="audioVersionProgressBar"></span></div>
+                <small id="audioVersionProgressSummary"></small>
+              </div>
+            </section>
+            <div class="audio-conversion-progress" id="audioConversionProgress" hidden role="status" aria-live="polite">
+              <div class="audio-conversion-progress-heading"><strong id="audioConversionStatus">Przygotowuję konwersję…</strong><span id="audioConversionPercent">0%</span><button type="button" class="button button-danger" id="cancelAudioConversion">Przerwij</button></div>
+              <div class="progress-track"><span id="audioConversionBar"></span></div>
+              <small id="audioConversionSummary"></small>
+            </div>
+            <div class="audio-library-list" id="audioLibraryList" aria-live="polite"></div>
+            <div class="audio-library-pagination"><button type="button" class="button button-quiet" id="audioLibraryPrevious">Poprzednia</button><span id="audioLibraryPage">Strona 1 z 1</span><button type="button" class="button button-quiet" id="audioLibraryNext">Następna</button></div>
+          </section>
+        </section>
       </div>
     </main>
+    <dialog class="game-location-dialog" id="gameLocationDialog" aria-labelledby="gameLocationTitle">
+      <form class="game-location-card" id="gameLocationForm" method="dialog">
+        <header><span class="label">USTAWIENIA LOKALNE</span><button type="button" class="button button-quiet game-location-close" id="closeGameLocation" aria-label="Zamknij">×</button></header>
+        <h2 id="gameLocationTitle">Lokalizacja gry</h2>
+        <p>Wskaż katalog instalacji Planescape: Torment Enhanced Edition. Zmiana zostanie zapisana lokalnie i zacznie działać po ponownym uruchomieniu pracowni.</p>
+        <label class="game-location-field" for="gameLocationPath"><span class="label">KATALOG GRY</span><input id="gameLocationPath" type="text" autocomplete="off" spellcheck="false" placeholder="np. L:/GRY/steamapps/common/Project P"></label>
+        <small class="game-location-expected" id="gameLocationExpected">Wymagany plik: lang/pl_PL/dialog.tlk oraz chitin.key.</small>
+        <div class="game-location-status" id="gameLocationStatus" role="status" aria-live="polite">Obecna ścieżka jest przechowywana wyłącznie w lokalnej konfiguracji.</div>
+        <footer><button type="button" class="button button-quiet" id="validateGameLocation">Sprawdź katalog</button><button type="button" class="button button-primary" id="saveGameLocation" disabled>Zapisz ścieżkę</button></footer>
+      </form>
+    </dialog>
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/i18n.js?v=4" defer></script>
-  <script src="/static/app.js?v=42" defer></script>
+  <script src="/static/i18n.js?v=13" defer></script>
+  <script src="/static/app.js?v=53" defer></script>
 </body>
 </html>

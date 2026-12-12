@@ -55,8 +55,9 @@ const copy = {
     featureModBody: "Docelowo łatwy w instalacji dodatek do wersji Enhanced Edition.",
     studioArtLabel: "PRACOWNIA GŁOSÓW",
     studioArtCaption: "Tekst. Postać. Brzmienie.",
-    studioScreenshotAlt: "Zrzut ekranu aplikacji Voice Studio z polskim pulpitem projektu.",
-    studioScreenshotCaption: "Zrzut ekranu bezpośrednio z aplikacji Voice Studio.",
+    studioScreenshotAlt: "Zrzut Voice Studio w polskiej wersji interfejsu — postęp nagrań, silnik audio i widok dialogów.",
+    studioScreenshotCaption: "Voice Studio — pełny pulpit w polskiej wersji językowej.",
+    studioScreenshotOpen: "Otwórz pełny zrzut",
     studioStamp: "WARSZTAT<br>TWÓRCY",
     studioKicker: "02 <span>·</span> ZA KULISAMI",
     studioTitle: "Każda kwestia<br>zaczyna się <em>w pracowni.</em>",
@@ -130,6 +131,10 @@ const copy = {
     supportTitle: "Wspieraj <em>niezależną pracę.</em>",
     supportBody: "Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.",
     supportServicesLabel: "Serwisy wsparcia",
+    paypalQrAlt: "Kod QR prowadzący do PayPal",
+    patreonQrAlt: "Kod QR prowadzący do Patreon",
+    supportQrAlt: "Kod QR prowadzący do profilu Buy Me a Coffee",
+    kofiQrAlt: "Kod QR prowadzący do profilu Ko-fi",
     supportFootnote: "Wsparcie jest dobrowolne. Projekt można śledzić i wspierać również przez <a href=\"https://github.com/blodytrav3l3r/planescape-torment-polish-voices\" target=\"_blank\" rel=\"noopener noreferrer\">repozytorium GitHub</a>.",
     displateKicker: "09 <span>·</span> PRACE AUTORA",
     displateTitle: "Fantastyka na <em>metalowych plakatach.</em>",
@@ -205,8 +210,9 @@ const copy = {
     featureModBody: "The goal is an easy-to-install add-on for the Enhanced Edition.",
     studioArtLabel: "VOICE STUDIO",
     studioArtCaption: "Text. Character. Voice.",
-    studioScreenshotAlt: "Screenshot of the Voice Studio app showing the Polish project dashboard.",
-    studioScreenshotCaption: "Screenshot captured directly from the Voice Studio app.",
+    studioScreenshotAlt: "Voice Studio screenshot in English — recording progress, audio engine and dialogue view.",
+    studioScreenshotCaption: "Voice Studio — full dashboard in the English interface.",
+    studioScreenshotOpen: "Open full screenshot",
     studioStamp: "CREATOR’S<br>WORKSHOP",
     studioKicker: "02 <span>·</span> BEHIND THE SCENES",
     studioTitle: "Every line<br>begins <em>in the studio.</em>",
@@ -280,6 +286,10 @@ const copy = {
     supportTitle: "Support <em>independent work.</em>",
     supportBody: "If you’d like to help the project grow, you can support the creator through one of these services. Every contribution helps make time for more lines and polish the mod.",
     supportServicesLabel: "Ways to support",
+    paypalQrAlt: "QR code linking to PayPal",
+    patreonQrAlt: "QR code linking to Patreon",
+    supportQrAlt: "QR code linking to the Buy Me a Coffee profile",
+    kofiQrAlt: "QR code linking to the Ko-fi profile",
     supportFootnote: "Support is optional. You can also follow the project and contribute through the <a href=\"https://github.com/blodytrav3l3r/planescape-torment-polish-voices\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub repository</a>.",
     displateKicker: "09 <span>·</span> CREATOR’S WORK",
     displateTitle: "Fantasy art on <em>metal posters.</em>",
@@ -633,6 +643,12 @@ const setLanguage = (language) => {
     if (typeof translated === "string") element.alt = translated;
   });
 
+  document.querySelectorAll("[data-screenshot-pl][data-screenshot-en]").forEach((element) => {
+    const source = element.dataset[selectedLanguage === "pl" ? "screenshotPl" : "screenshotEn"];
+    const attribute = element.tagName === "IMG" ? "src" : "href";
+    if (source && element.getAttribute(attribute) !== source) element.setAttribute(attribute, source);
+  });
+
   document.querySelectorAll("[data-language]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.language === selectedLanguage));
   });
@@ -664,7 +680,7 @@ fetch(configUrl, { credentials: "same-origin", cache: "no-store" })
     applyMedia(siteConfig);
   })
   .catch(() => {
-    document.querySelectorAll(".support-action").forEach((action) => {
+    document.querySelectorAll(".support-card.is-disabled .support-action").forEach((action) => {
       action.textContent = copy[currentLanguage].linkComingSoon;
     });
   });

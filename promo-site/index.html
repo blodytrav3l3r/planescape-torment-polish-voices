@@ -26,8 +26,8 @@
     <link rel="preload" href="./assets/fonts/Cinzel-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="preload" href="./assets/fonts/CrimsonPro-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="icon" href="./assets/sigil-voices-mark.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="./styles.css?v=nexus-credit">
-    <script src="./site.js?v=voice-studio-screenshot" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=support-qr-patreon">
+    <script src="./site.js?v=support-qr-patreon" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main" data-i18n="skipLink">Przejdź do treści</a>
@@ -110,8 +110,11 @@
         <div class="wrap studio-grid">
           <div class="studio-art">
             <figure class="studio-real-frame">
-              <img class="studio-screenshot" src="./assets/voice-studio-dashboard.jpg" alt="Zrzut ekranu aplikacji Voice Studio z polskim pulpitem projektu" data-i18n-alt="studioScreenshotAlt" decoding="async">
-              <figcaption class="studio-screenshot-caption" data-i18n="studioScreenshotCaption">Zrzut ekranu bezpośrednio z aplikacji Voice Studio.</figcaption>
+              <img class="studio-screenshot" src="./assets/voice-studio-overview-pl.png" data-screenshot-pl="./assets/voice-studio-overview-pl.png" data-screenshot-en="./assets/voice-studio-overview-en.png" alt="Zrzut Voice Studio w polskiej wersji interfejsu — postęp nagrań, silnik audio i widok dialogów" data-i18n-alt="studioScreenshotAlt" decoding="async">
+              <figcaption class="studio-screenshot-caption">
+                <span data-i18n="studioScreenshotCaption">Voice Studio — pełny pulpit w polskiej wersji językowej.</span>
+                <a class="studio-screenshot-open" href="./assets/voice-studio-overview-pl.png" data-screenshot-pl="./assets/voice-studio-overview-pl.png" data-screenshot-en="./assets/voice-studio-overview-en.png" target="_blank" rel="noopener noreferrer"><span data-i18n="studioScreenshotOpen">Otwórz pełny zrzut</span><span aria-hidden="true">↗</span></a>
+              </figcaption>
             </figure>
             <div class="studio-frame" aria-hidden="true">
               <div class="studio-topline"><span>VOICE STUDIO</span><span>PL · PST:EE</span></div>
@@ -185,21 +188,21 @@
         <div class="audio-grid" aria-label="Próbki polskiego audio" data-i18n-aria-label="audioSamplesLabel">
           <article class="audio-card" data-audio-sample="0">
             <div class="audio-card-top"><span>01</span><span data-i18n="sampleNarratorLabel">NARRATOR</span></div>
-            <h3 data-i18n="sampleNarratorTitle">Głos narratora</h3>
+            <h3 id="sample-narrator-title" data-i18n="sampleNarratorTitle">Głos narratora</h3>
             <p data-i18n="sampleNarratorBody">Opowieść, która prowadzi przez Sigil.</p>
-            <div class="sample-player"><audio controls preload="none" hidden data-audio-player></audio><div class="sample-empty"><span aria-hidden="true">♫</span><span data-i18n="samplePending">Próbka audio pojawi się tutaj</span></div></div>
+            <div class="sample-player"><audio controls preload="none" src="./assets/audio/ignus-strref-2847.wav" aria-labelledby="sample-narrator-title" data-audio-player></audio></div>
           </article>
           <article class="audio-card" data-audio-sample="1">
             <div class="audio-card-top"><span>02</span><span data-i18n="sampleCharacterLabel">POSTAĆ</span></div>
-            <h3 data-i18n="sampleCharacterTitle">Głos postaci</h3>
+            <h3 id="sample-character-title" data-i18n="sampleCharacterTitle">Głos postaci</h3>
             <p data-i18n="sampleCharacterBody">Jedno spotkanie. Wiele możliwych dróg.</p>
-            <div class="sample-player"><audio controls preload="none" hidden data-audio-player></audio><div class="sample-empty"><span aria-hidden="true">♫</span><span data-i18n="samplePending">Próbka audio pojawi się tutaj</span></div></div>
+            <div class="sample-player"><audio controls preload="none" src="./assets/audio/ignus-strref-16209.wav" aria-labelledby="sample-character-title" data-audio-player></audio></div>
           </article>
           <article class="audio-card" data-audio-sample="2">
             <div class="audio-card-top"><span>03</span><span data-i18n="sampleDialogueLabel">DIALOG</span></div>
-            <h3 data-i18n="sampleDialogueTitle">Kwestia dialogowa</h3>
+            <h3 id="sample-dialogue-title" data-i18n="sampleDialogueTitle">Kwestia dialogowa</h3>
             <p data-i18n="sampleDialogueBody">Polskie słowa w niezwykłym świecie.</p>
-            <div class="sample-player"><audio controls preload="none" hidden data-audio-player></audio><div class="sample-empty"><span aria-hidden="true">♫</span><span data-i18n="samplePending">Próbka audio pojawi się tutaj</span></div></div>
+            <div class="sample-player"><audio controls preload="none" src="./assets/audio/dialogue-strref-53653.wav" aria-labelledby="sample-dialogue-title" data-audio-player></audio></div>
           </article>
         </div>
       </section>
@@ -251,10 +254,10 @@
             <p data-i18n="supportBody">Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.</p>
           </div>
           <div class="support-grid" aria-label="Serwisy wsparcia" data-i18n-aria-label="supportServicesLabel">
-            <a class="support-card is-disabled" data-link="paypal" href="#wsparcie" aria-disabled="true" tabindex="-1"><span class="support-icon paypal-icon" aria-hidden="true">P</span><span class="support-name">PayPal</span><span class="support-action">Link wkrótce</span></a>
-            <a class="support-card is-disabled" data-link="buymeacoffee" href="#wsparcie" aria-disabled="true" tabindex="-1"><span class="support-icon coffee-icon" aria-hidden="true">☕</span><span class="support-name">Buy Me a Coffee</span><span class="support-action">Link wkrótce</span></a>
-            <a class="support-card is-disabled" data-link="kofi" href="#wsparcie" aria-disabled="true" tabindex="-1"><span class="support-icon kofi-icon" aria-hidden="true">♡</span><span class="support-name">Ko-fi</span><span class="support-action">Link wkrótce</span></a>
-            <a class="support-card is-disabled" data-link="patreon" href="#wsparcie" aria-disabled="true" tabindex="-1"><span class="support-icon patreon-icon" aria-hidden="true">P</span><span class="support-name">Patreon</span><span class="support-action">Link wkrótce</span></a>
+            <a class="support-card" data-link="paypal" href="https://paypal.me/blodytrav3l3r" target="_blank" rel="noopener noreferrer"><img class="support-card-qr" src="./assets/paypal-qr.png?v=paypal-qr-new" alt="Kod QR prowadzący do PayPal" data-i18n-alt="paypalQrAlt" width="88" height="88" decoding="async"><span class="support-name">PayPal</span><span class="support-action" data-i18n="visitPage">Odwiedź stronę</span></a>
+            <a class="support-card" data-link="buymeacoffee" href="https://buymeacoffee.com/lukaszkobyo" target="_blank" rel="noopener noreferrer"><img class="support-card-qr" src="./assets/bmc-qr.png" alt="Kod QR prowadzący do profilu Buy Me a Coffee" data-i18n-alt="supportQrAlt" width="88" height="88" decoding="async"><span class="support-name">Buy Me a Coffee</span><span class="support-action" data-i18n="visitPage">Odwiedź stronę</span></a>
+            <a class="support-card" data-link="kofi" href="https://ko-fi.com/F6K42C6M9O" target="_blank" rel="noopener noreferrer"><img class="support-card-qr" src="./assets/kofi-qr.webp" alt="Kod QR prowadzący do profilu Ko-fi" data-i18n-alt="kofiQrAlt" width="88" height="88" decoding="async"><span class="support-name">Ko-fi</span><span class="support-action" data-i18n="visitPage">Odwiedź stronę</span></a>
+            <a class="support-card" data-link="patreon" href="https://www.patreon.com/17294457/join" target="_blank" rel="noopener noreferrer"><img class="support-card-qr" src="./assets/patreon-qr.png?v=patreon-qr-1" alt="Kod QR prowadzący do Patreon" data-i18n-alt="patreonQrAlt" width="88" height="88" decoding="async"><span class="support-name">Patreon</span><span class="support-action" data-i18n="visitPage">Odwiedź stronę</span></a>
           </div>
           <p class="support-footnote" data-i18n="supportFootnote">Wsparcie jest dobrowolne. Projekt można śledzić i wspierać również przez <a href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer">repozytorium GitHub</a>.</p>
         </div>

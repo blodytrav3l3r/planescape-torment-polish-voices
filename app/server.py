@@ -15,6 +15,8 @@ import os
 import re
 import shutil
 import sys
+import struct
+import tempfile
 import threading
 import unicodedata
 import uuid
@@ -32,8 +34,9 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config
+from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config, read_tlk
 from app.voice_segments import split_text_for_synthesis, split_voice_segments
+from app.audio_storage import DEFAULT_AUDIO_OUTPUT_PROFILE, convert_audio_file, normalize_audio_output_profile, write_audio_file
 from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 
 
@@ -49,6 +52,8 @@ PILOT_DIR = ROOT / "audio" / "pilot"
 PACKAGE_RESREF_ALIASES = {"HA106497V": "HA106497", "VH106513V": "VH106513"}
 WEB_DIR = ROOT / "web"
 MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "../EN") / "PST_AI_Voices"
+GAME_ROOT_AT_START = configured_path(CONFIG, "game", "root", CONFIG_DIR, "../game")
+PENDING_GAME_ROOT = GAME_ROOT_AT_START
 GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
 PACKAGE_DIR = ROOT / "generated" / "packages"
 RUNTIME_STATS_PATH = Path(os.environ.get("PST_TEST_RUNTIME_STATS_PATH", ROOT / "manifests" / "generated" / "runtime-stats.json")).expanduser().resolve()
@@ -255,6 +260,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "tts_engine": str,
         "global_inference_steps": int,
         "voice_quality_version": int,
+        "audio_output_profile": dict,
     }
     if any(key in state and not isinstance(state[key], expected_type) for key, expected_type in expected_types.items()):
         return False
@@ -265,6 +271,10 @@ def valid_persisted_state_shape(state: Any) -> bool:
         return False
     quality_version = state.get("voice_quality_version", 1)
     if isinstance(quality_version, bool) or not isinstance(quality_version, int) or quality_version not in {1, 2, 3, 4, 5, 6, 7}:
+        return False
+    try:
+        normalize_audio_output_profile(state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
+    except ValueError:
         return False
     for key in ("selected_ids", "approved_ids"):
         if not all(isinstance(line_id, str) for line_id in state.get(key, [])):
@@ -338,8 +348,10 @@ LINES = MANIFEST["lines"]
 LINE_BY_ID = {line["id"]: line for line in LINES}
 CHARACTER_BY_ID = {character["speaker_id"]: character for character in MANIFEST["characters"]}
 LINES_BY_CHARACTER: dict[str, list[dict[str, Any]]] = {}
+LINES_BY_GROUP: dict[str, list[dict[str, Any]]] = {}
 for _line in LINES:
     LINES_BY_CHARACTER.setdefault(_line["speaker_id"], []).append(_line)
+    LINES_BY_GROUP.setdefault(_line["group_id"], []).append(_line)
 
 
 def read_runtime_stats() -> dict[str, int | float]:
@@ -365,7 +377,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -385,6 +397,7 @@ def read_state() -> dict[str, Any]:
         "tts_engine": state.get("tts_engine", "voxcpm2"),
         "global_inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS),
         "voice_quality_version": state.get("voice_quality_version", 1),
+        "audio_output_profile": normalize_audio_output_profile(state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE)),
     }
 
 
@@ -402,7 +415,14 @@ GPU_STATS_CACHE_AT = 0.0
 GPU_STATS_CACHE_TTL = 5.0
 JOBS: dict[str, dict[str, Any]] = {}
 CANCEL_EVENTS: dict[str, threading.Event] = {}
+AUDIO_CONVERSION_JOBS: dict[str, dict[str, Any]] = {}
+AUDIO_CONVERSION_CANCEL_EVENTS: dict[str, threading.Event] = {}
+AUDIO_CONVERSION_LOCK = threading.RLock()
 PACKAGE_JOBS: dict[str, dict[str, Any]] = {}
+AUDIO_VERSION_DELETION_JOBS: dict[str, dict[str, Any]] = {}
+AUDIO_VERSION_SELECTION_JOBS: dict[str, dict[str, Any]] = {}
+MAX_AUDIO_VERSION_DELETION_ITEMS = 20000
+MAX_AUDIO_VERSION_SELECTION_UPDATES = 100
 LINE_JOB_STATUS: dict[str, str] = {}
 TTS_MODEL: Any = None
 TORCH_MODULE: Any = None
@@ -740,6 +760,143 @@ def audio_text_marker_path(line: dict[str, Any]) -> Path:
     return generated_path(line).with_suffix(".json")
 
 
+def read_audio_marker(line: dict[str, Any]) -> dict[str, Any]:
+    marker_path = audio_text_marker_path(line)
+    if not marker_path.is_file():
+        return {}
+    try:
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return marker if isinstance(marker, dict) else {}
+
+
+def audio_artifact_path(line: dict[str, Any], filename: Any) -> Path | None:
+    if not isinstance(filename, str) or Path(filename).name != filename:
+        return None
+    base = generated_path(line)
+    match = re.fullmatch(re.escape(line["id"]) + r"(?:\.variant-[a-f0-9]{12})?\.(wav|flac|ogg)", filename, re.IGNORECASE)
+    if not match:
+        return None
+    candidate = (base.parent / filename).resolve()
+    return candidate if candidate.parent == base.parent.resolve() else None
+
+
+def active_generated_path(line: dict[str, Any], marker: dict[str, Any] | None = None) -> Path:
+    marker = marker if marker is not None else read_audio_marker(line)
+    audio_storage = marker.get("audio_storage")
+    if isinstance(audio_storage, dict):
+        path = audio_artifact_path(line, audio_storage.get("active_file"))
+        if path and path.is_file():
+            return path
+        variants = audio_storage.get("variants")
+        if isinstance(variants, list):
+            for variant in reversed(variants):
+                path = audio_artifact_path(line, variant.get("filename") if isinstance(variant, dict) else None)
+                if path and path.is_file():
+                    return path
+    legacy_path = generated_path(line)
+    if legacy_path.is_file():
+        return legacy_path
+    parent = legacy_path.parent
+    if parent.is_dir():
+        variants = sorted(parent.glob(line["id"] + ".variant-*.*"), key=lambda path: path.stat().st_mtime, reverse=True)
+        for path in variants:
+            if audio_artifact_path(line, path.name) == path.resolve() and path.is_file():
+                return path
+    return legacy_path
+
+
+def audio_storage_variants(line: dict[str, Any], marker: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    marker = marker if marker is not None else read_audio_marker(line)
+    storage = marker.get("audio_storage")
+    if not isinstance(storage, dict):
+        legacy = generated_path(line)
+        paths = ([legacy] if legacy.is_file() else [])
+        if legacy.parent.is_dir():
+            paths.extend(sorted(legacy.parent.glob(line["id"] + ".variant-*.*"), key=lambda path: path.stat().st_mtime, reverse=True))
+        active = active_generated_path(line, marker)
+        return [
+            audio_storage_variant_entry(path, path == active, recovered=".variant-" in path.name)
+            for path in paths if audio_artifact_path(line, path.name) == path.resolve() and path.is_file()
+        ]
+    active_filename = active_generated_path(line, marker).name
+    filenames = [active_filename, *(item.get("filename") for item in storage.get("variants", []) if isinstance(item, dict))] if isinstance(storage.get("variants", []), list) else [active_filename]
+    result = []
+    seen = set()
+    for filename in filenames:
+        if not isinstance(filename, str):
+            continue
+        path = audio_artifact_path(line, filename)
+        if not path or not path.is_file() or filename in seen:
+            continue
+        seen.add(filename)
+        details = next((item for item in storage.get("variants", []) if isinstance(item, dict) and item.get("filename") == filename), {})
+        result.append(audio_storage_variant_entry(path, filename == active_filename, details))
+    parent = generated_path(line).parent
+    if parent.is_dir():
+        known = {item["filename"] for item in result}
+        for path in sorted(parent.glob(line["id"] + ".variant-*.*"), key=lambda item: item.stat().st_mtime, reverse=True):
+            if path.name in known or audio_artifact_path(line, path.name) != path.resolve() or not path.is_file():
+                continue
+            result.append(audio_storage_variant_entry(path, path.name == active_filename, recovered=True))
+    return result
+
+
+def audio_storage_variant_entry(path: Path, active: bool, details: dict[str, Any] | None = None, recovered: bool = False) -> dict[str, Any]:
+    file_stats = path.stat()
+    metadata = details or {}
+    entry = {
+        **{key: metadata[key] for key in ("quality", "sample_rate") if key in metadata},
+        "filename": path.name,
+        "format": path.suffix.lower().lstrip("."),
+        "active": active,
+        "size_bytes": file_stats.st_size,
+        "created_at": metadata.get("created_at") or file_stats.st_mtime,
+    }
+    return {**entry, **({"recovered": True} if recovered else {})}
+
+
+def audio_artifact_filename(line: dict[str, Any], profile: dict[str, str], variant: bool = False) -> str:
+    suffix = f".variant-{uuid.uuid4().hex[:12]}" if variant else ""
+    return f"{line['id']}{suffix}.{profile['format']}"
+
+
+def update_audio_storage_marker(
+    line: dict[str, Any],
+    filename: str,
+    profile: dict[str, str],
+    *,
+    preserve_active: bool = True,
+) -> dict[str, Any]:
+    marker = read_audio_marker(line)
+    storage = marker.get("audio_storage")
+    storage = storage if isinstance(storage, dict) else {}
+    variants = [item for item in storage.get("variants", []) if isinstance(item, dict)]
+    old_active = storage.get("active_file")
+    if not old_active and generated_path(line).is_file():
+        old_active = generated_path(line).name
+    new_variants = list(variants)
+    if preserve_active and old_active and old_active != filename and audio_artifact_path(line, old_active):
+        if not any(item.get("filename") == old_active for item in new_variants):
+            old_path = audio_artifact_path(line, old_active)
+            if old_path and old_path.is_file():
+                new_variants.append({"filename": old_active, "format": old_path.suffix.lower().lstrip("."), "quality": "legacy", "sample_rate": "source"})
+    new_variants = [item for item in new_variants if item.get("filename") != filename]
+    new_variants.append({"filename": filename, "format": profile["format"], "quality": profile["quality"], "sample_rate": profile["sample_rate"], "created_at": time()})
+    return {**marker, "audio_storage": {"active_file": filename, "variants": new_variants}}
+
+
+def write_audio_marker(line: dict[str, Any], marker: dict[str, Any]) -> None:
+    destination = audio_text_marker_path(line)
+    temporary = destination.with_name(destination.stem + ".tmp-" + uuid.uuid4().hex[:8] + ".json")
+    try:
+        temporary.write_text(json.dumps(marker, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -1063,34 +1220,58 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
     return signature
 
 
-def generation_signature(line: dict[str, Any], text: str, state: dict[str, Any]) -> str:
+def profile_signature_snapshot(speaker_ids: set[str], state: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
+    return {speaker_id: voice_profile_signature(speaker_id, state) for speaker_id in speaker_ids}
+
+
+def generation_signature(
+    line: dict[str, Any],
+    text: str,
+    state: dict[str, Any],
+    profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+) -> str:
     segments = line_voice_segments(line, text)
     speaker_ids = sorted({segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments})
+    profiles = {
+        speaker_id: profile_signatures[speaker_id]
+        if profile_signatures is not None and speaker_id in profile_signatures
+        else voice_profile_signature(speaker_id, state)
+        for speaker_id in speaker_ids
+    }
     payload = {
         "pipeline": VOICE_PIPELINE_VERSION,
         "text": text,
         "segments": segments,
-        "profiles": {speaker_id: voice_profile_signature(speaker_id, state) for speaker_id in speaker_ids},
+        "profiles": profiles,
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
-def generated_audio_is_current(line: dict[str, Any], text: str, state: dict[str, Any] | None = None) -> bool:
-    audio = generated_path(line)
+def generated_audio_is_current(
+    line: dict[str, Any],
+    text: str,
+    state: dict[str, Any] | None = None,
+    profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+) -> bool:
+    audio = active_generated_path(line)
     marker = audio_text_marker_path(line)
     if not audio.is_file() or not marker.is_file():
         return False
     try:
         current_state = state or state_snapshot()
-        expected = generation_signature(line, text, current_state)
+        expected = generation_signature(line, text, current_state, profile_signatures)
         return json.loads(marker.read_text(encoding="utf-8")).get("generation_sha256") == expected
     except (OSError, json.JSONDecodeError):
         return False
 
 
-def current_generated_audio(line: dict[str, Any], state: dict[str, Any]) -> bool:
-    return generated_audio_is_current(line, effective_polish_text(line, state), state)
+def current_generated_audio(
+    line: dict[str, Any],
+    state: dict[str, Any],
+    profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+) -> bool:
+    return generated_audio_is_current(line, effective_polish_text(line, state), state, profile_signatures)
 
 
 def effective_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
@@ -1103,7 +1284,7 @@ def is_silent_strref(line: dict[str, Any], state: dict[str, Any]) -> bool:
 
 
 def has_saved_generated_audio(line: dict[str, Any], state: dict[str, Any]) -> bool:
-    return not is_silent_strref(line, state) and generated_path(line).is_file()
+    return not is_silent_strref(line, state) and active_generated_path(line).is_file()
 
 
 def audio_ready_for_package(line: dict[str, Any], state: dict[str, Any]) -> bool:
@@ -1145,7 +1326,7 @@ def active_audio(line: dict[str, Any], state: dict[str, Any] | None = None) -> P
     selected_state = state or state_snapshot()
     if is_silent_strref(line, selected_state):
         return None
-    generated = generated_path(line)
+    generated = active_generated_path(line)
     if generated.is_file():
         return generated
     pilot = pilot_path(line)
@@ -1199,29 +1380,50 @@ def counts_for_lines(
     lines: list[dict[str, Any]],
     state: dict[str, Any] | None = None,
     excluded: set[int] | None = None,
+    profile_signatures: dict[str, dict[str, Any] | None] | None = None,
 ) -> dict[str, int]:
     current_state = state if state is not None else state_snapshot()
     excluded_strref_set = excluded if excluded is not None else excluded_strrefs(current_state)
     approved_ids = set(current_state["approved_ids"])
-    generation_lines = [
-        line for line in lines
-        if line_is_selectable_for_package(line, current_state, excluded_strref_set)
-    ]
-    saved_audio = [has_saved_generated_audio(line, current_state) for line in generation_lines]
-    current_audio = [current_generated_audio(line, current_state) for line in generation_lines]
-    ready_audio = [audio_ready_for_package(line, current_state) for line in generation_lines]
-    generated = sum(ready_audio)
-    current_generated = sum(current_audio)
-    approved = sum(has_audio and line["id"] in approved_ids for line, has_audio in zip(generation_lines, saved_audio))
-    to_review = sum(has_audio and line["id"] not in approved_ids for line, has_audio in zip(generation_lines, saved_audio))
-    generation_target = len(generation_lines)
+    signatures = profile_signatures
+    if signatures is None:
+        profile_ids = {NARRATOR_PROFILE_ID} | {line.get("canonical_speaker_id") or line["speaker_id"] for line in lines}
+        signatures = profile_signature_snapshot(profile_ids, current_state)
+    generated = 0
+    saved_audio = 0
+    current_generated = 0
+    stale_audio = 0
+    approved = 0
+    approved_stale = 0
+    stale_to_review = 0
+    to_review = 0
+    generation_target = 0
+    for line in lines:
+        if not line_is_selectable_for_package(line, current_state, excluded_strref_set):
+            continue
+        generation_target += 1
+        saved = has_saved_generated_audio(line, current_state)
+        current = current_generated_audio(line, current_state, signatures)
+        is_approved = saved and line["id"] in approved_ids
+        saved_audio += saved
+        generated += current or is_approved
+        current_generated += current
+        stale_audio += saved and not current
+        approved += is_approved
+        approved_stale += is_approved and not current
+        to_review += saved and line["id"] not in approved_ids
+        stale_to_review += saved and not current and line["id"] not in approved_ids
     return {
         "total": len(lines),
         "generated": generated,
+        "saved_audio": saved_audio,
         "current_generated": current_generated,
+        "stale_audio": stale_audio,
         "generation_target": generation_target,
         "approved": approved,
+        "approved_stale": approved_stale,
         "to_review": to_review,
+        "stale_to_review": stale_to_review,
     }
 
 
@@ -1308,7 +1510,7 @@ def write_package_component(group_id: str, component: int, rows: list[dict[str, 
             if silent_audio:
                 write_silent_game_audio(destination)
             else:
-                convert_game_audio(generated_path(line), destination)
+                convert_game_audio(active_generated_path(line), destination)
             copied_resrefs.add(resref)
         with JOB_LOCK:
             PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "completed": PACKAGE_JOBS[job_id]["completed"] + 1}
@@ -1363,6 +1565,100 @@ def cleanup_package_workdir(work_dir: Path, job_id: str) -> None:
             PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "cleanup_warning": str(error)}
 
 
+def validated_game_root(raw_path: Any) -> Path:
+    if not isinstance(raw_path, str) or not raw_path.strip() or len(raw_path) > 2048:
+        raise HTTPException(status_code=400, detail="Podaj pełną ścieżkę do katalogu gry.")
+    if any(ord(character) < 32 for character in raw_path):
+        raise HTTPException(status_code=400, detail="Ścieżka zawiera niedozwolone znaki.")
+    try:
+        game_root = Path(raw_path.strip().strip('"')).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise HTTPException(status_code=400, detail="Nie znaleziono wskazanego katalogu gry.") from error
+    if not game_root.is_dir():
+        raise HTTPException(status_code=400, detail="Wskazana ścieżka nie jest katalogiem.")
+    language = str(CONFIG.get("game", {}).get("language", "pl_PL"))
+    tlk_path = game_root / "lang" / language / "dialog.tlk"
+    if not tlk_path.is_file():
+        raise HTTPException(status_code=400, detail=f"W katalogu brakuje pliku lang/{language}/dialog.tlk.")
+    key_path = game_root / "chitin.key"
+    if not key_path.is_file():
+        raise HTTPException(status_code=400, detail="W katalogu brakuje pliku chitin.key.")
+    try:
+        read_tlk(tlk_path)
+        key_data = key_path.read_bytes()
+        if len(key_data) < 24 or key_data[:8] != b"KEY V1  ":
+            raise ValueError("Nieobsługiwany lub uszkodzony plik KEY.")
+        bif_count, resource_count, bif_offset, resource_offset = struct.unpack_from("<IIII", key_data, 8)
+        if bif_offset + bif_count * 12 > len(key_data) or resource_offset + resource_count * 14 > len(key_data):
+            raise ValueError("Nieprawidłowe offsety w pliku KEY.")
+    except (OSError, ValueError, struct.error) as error:
+        raise HTTPException(status_code=400, detail="Pliki dialogowe gry TLK lub KEY są uszkodzone albo mają nieobsługiwany format.") from error
+    return game_root
+
+
+def replace_game_root_in_config(config_text: str, game_root: Path) -> str:
+    lines = config_text.splitlines(keepends=True)
+    game_section_start = next((index for index, line in enumerate(lines) if line.strip() == "[game]"), None)
+    root_line = f"root = {json.dumps(game_root.as_posix(), ensure_ascii=False)}\n"
+    if game_section_start is None:
+        separator = "" if not config_text or config_text.endswith(("\n", "\r")) else "\n"
+        return f"{config_text}{separator}\n[game]\n{root_line}"
+
+    section_end = next(
+        (index for index in range(game_section_start + 1, len(lines)) if re.match(r"^\s*\[", lines[index])),
+        len(lines),
+    )
+    root_index = next(
+        (index for index in range(game_section_start + 1, section_end) if re.match(r"^\s*root\s*=", lines[index])),
+        None,
+    )
+    if root_index is not None:
+        line_ending = "\r\n" if lines[root_index].endswith("\r\n") else "\n"
+        lines[root_index] = root_line.rstrip("\n") + line_ending
+    else:
+        lines.insert(game_section_start + 1, root_line)
+    return "".join(lines)
+
+
+def write_local_game_root(game_root: Path) -> None:
+    if not CONFIG_PATH.is_file():
+        raise HTTPException(status_code=409, detail="Brak config/local.toml. Uruchom ponownie kreator pierwszego uruchomienia.")
+    try:
+        config_text = CONFIG_PATH.read_text(encoding="utf-8")
+        updated_text = replace_game_root_in_config(config_text, game_root)
+        backup_directory = Path(tempfile.gettempdir()) / "planescape-voice-studio" / hashlib.sha256(str(ROOT).encode("utf-8")).hexdigest()[:12]
+        backup_directory.mkdir(parents=True, exist_ok=True)
+        backup_path = backup_directory / "local.toml.bak"
+        temporary_path: Path | None = None
+        try:
+            shutil.copy2(CONFIG_PATH, backup_path)
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=CONFIG_PATH.parent, prefix=".local-", suffix=".toml.tmp", delete=False) as handle:
+                temporary_path = Path(handle.name)
+                handle.write(updated_text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary_path, CONFIG_PATH)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+    except HTTPException:
+        raise
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="Nie udało się bezpiecznie zapisać lokalnej konfiguracji gry.") from error
+
+
+def project_jobs_active() -> bool:
+    with AUDIO_CONVERSION_LOCK:
+        conversion_active = any(job["state"] in ACTIVE_GENERATION_STATES for job in AUDIO_CONVERSION_JOBS.values())
+    return (
+        any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values())
+        or any(job["state"] in {"queued", "running"} for job in PACKAGE_JOBS.values())
+        or any(job["state"] in {"queued", "running"} for job in AUDIO_VERSION_DELETION_JOBS.values())
+        or any(job["state"] in {"queued", "running"} for job in AUDIO_VERSION_SELECTION_JOBS.values())
+        or conversion_active
+    )
+
+
 def package_text_state_matches(state: dict[str, Any]) -> bool:
     current = state_snapshot()
     return (
@@ -1406,10 +1702,577 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
+@app.get("/api/config/game")
+def get_game_location() -> dict[str, Any]:
+    with JOB_LOCK:
+        tasks_active = project_jobs_active()
+    return {
+        "game_root": str(PENDING_GAME_ROOT),
+        "active_root": str(GAME_ROOT_AT_START),
+        "restart_required": PENDING_GAME_ROOT != GAME_ROOT_AT_START,
+        "tasks_active": tasks_active,
+        "language": str(CONFIG.get("game", {}).get("language", "pl_PL")),
+    }
+
+
+@app.post("/api/config/game/validate")
+def validate_game_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Sprawdź lokalizację po zakończeniu generowania i kompilacji paczki.")
+    game_root = validated_game_root(payload.get("game_root"))
+    language = str(CONFIG.get("game", {}).get("language", "pl_PL"))
+    with JOB_LOCK:
+        tasks_active = project_jobs_active()
+    return {
+        "game_root": str(game_root),
+        "tlk_path": str(game_root / "lang" / language / "dialog.tlk"),
+        "message": "Katalog gry jest poprawny.",
+        "tasks_active": tasks_active,
+    }
+
+
+@app.put("/api/config/game")
+def save_game_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    global PENDING_GAME_ROOT
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Zapisz lokalizację po zakończeniu generowania i kompilacji paczki.")
+    game_root = validated_game_root(payload.get("game_root"))
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Zapisz lokalizację po zakończeniu generowania i kompilacji paczki.")
+        write_local_game_root(game_root)
+        PENDING_GAME_ROOT = game_root
+        return {
+            "game_root": str(PENDING_GAME_ROOT),
+            "active_root": str(GAME_ROOT_AT_START),
+            "restart_required": PENDING_GAME_ROOT != GAME_ROOT_AT_START,
+        }
+
+
 @app.get("/api/voice-settings/quality")
 def get_project_voice_quality() -> dict[str, int]:
     state = state_snapshot()
     return {"inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)}
+
+
+def get_audio_output_settings() -> dict[str, str]:
+    state = state_snapshot()
+    return normalize_audio_output_profile(state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
+
+
+def audio_conversion_active() -> bool:
+    with AUDIO_CONVERSION_LOCK:
+        return any(job["state"] in ACTIVE_GENERATION_STATES for job in AUDIO_CONVERSION_JOBS.values())
+
+
+def set_audio_output_settings(payload: Any) -> dict[str, str]:
+    try:
+        profile = normalize_audio_output_profile(payload)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    with JOB_LOCK:
+        if project_jobs_active() or audio_conversion_active():
+            raise HTTPException(status_code=409, detail="Nie można zmienić domyślnej jakości podczas generowania, konwersji lub kompilacji.")
+        update_state(lambda current: {**current, "audio_output_profile": profile})
+    return profile
+
+
+@app.get("/api/audio/settings")
+def audio_output_settings() -> dict[str, str]:
+    return get_audio_output_settings()
+
+
+@app.put("/api/audio/settings")
+def update_audio_output_settings(payload: dict[str, Any] = Body(...)) -> dict[str, str]:
+    return set_audio_output_settings(payload)
+
+
+def audio_library_entry(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any] | None:
+    marker = read_audio_marker(line)
+    audio = active_generated_path(line, marker)
+    if not audio.is_file():
+        return None
+    return {
+        "id": line["id"],
+        "strref": line["strref"],
+        "speaker_id": line["speaker_id"],
+        "speaker_name": line["speaker_name"],
+        "group_id": line["group_id"],
+        "group_name": line["group_name"],
+        "approved": line["id"] in state["approved_ids"],
+        "silent": is_silent_strref(line, state),
+        "active_file": audio.name,
+        "format": audio.suffix.lower().lstrip("."),
+        "size_bytes": audio.stat().st_size,
+        "variants": audio_storage_variants(line, marker),
+    }
+
+
+@app.get("/api/audio/library")
+def audio_library(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    speaker_id: str | None = None,
+    group_id: str | None = None,
+    q: str = Query(default="", max_length=160),
+) -> dict[str, Any]:
+    if speaker_id and speaker_id != NARRATOR_PROFILE_ID and speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=400, detail="Nieznany identyfikator postaci.")
+    if group_id and group_id not in LINES_BY_GROUP:
+        raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
+    query = q.strip().casefold()
+    state = state_snapshot()
+    matching = []
+    for line in LINES:
+        if speaker_id and line["speaker_id"] != speaker_id:
+            continue
+        if group_id and line["group_id"] != group_id:
+            continue
+        if query and query not in f"{line['speaker_name']} {line['strref']} {line['english_text']} {effective_polish_text(line, state)}".casefold():
+            continue
+        entry = audio_library_entry(line, state)
+        if entry:
+            matching.append(entry)
+    total = len(matching)
+    start = (page - 1) * page_size
+    return {"items": matching[start:start + page_size], "page": page, "page_size": page_size, "total": total, "pages": max(1, math.ceil(total / page_size))}
+
+
+@app.get("/api/audio/library/selection")
+def audio_library_selection(
+    speaker_id: str | None = None,
+    group_id: str | None = None,
+    q: str = Query(default="", max_length=160),
+) -> dict[str, Any]:
+    if speaker_id and speaker_id != NARRATOR_PROFILE_ID and speaker_id not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=400, detail="Nieznany identyfikator postaci.")
+    if group_id and group_id not in LINES_BY_GROUP:
+        raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
+    query = q.strip().casefold()
+    state = state_snapshot()
+    ids = []
+    for line in LINES:
+        if speaker_id and line["speaker_id"] != speaker_id:
+            continue
+        if group_id and line["group_id"] != group_id:
+            continue
+        if query and query not in f"{line['speaker_name']} {line['strref']} {line['english_text']} {effective_polish_text(line, state)}".casefold():
+            continue
+        marker = read_audio_marker(line)
+        if active_generated_path(line, marker).is_file():
+            ids.append(line["id"])
+    if len(ids) > 20000:
+        raise HTTPException(status_code=413, detail="Zakres zawiera zbyt wiele plików do jednego zaznaczenia.")
+    return {"ids": ids, "total": len(ids)}
+
+
+def normalize_audio_version_deletion_items(raw_items: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_items, list) or not raw_items or len(raw_items) > MAX_AUDIO_VERSION_DELETION_ITEMS:
+        raise HTTPException(status_code=400, detail=f"Wskaż od 1 do {MAX_AUDIO_VERSION_DELETION_ITEMS} wersji audio.")
+    normalized = []
+    seen = set()
+    for raw_item in raw_items:
+        if not isinstance(raw_item, dict):
+            raise HTTPException(status_code=400, detail="Nieprawidłowa pozycja wersji audio.")
+        line_id = raw_item.get("line_id")
+        filename = raw_item.get("filename")
+        line = LINE_BY_ID.get(line_id) if isinstance(line_id, str) else None
+        path = audio_artifact_path(line, filename) if line else None
+        if not line or not path:
+            raise HTTPException(status_code=400, detail="Wskazana wersja audio ma nieprawidłowy identyfikator.")
+        key = (line_id, filename)
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append({"line_id": line_id, "filename": filename})
+    if not normalized:
+        raise HTTPException(status_code=400, detail="Nie wybrano wersji audio do usunięcia.")
+    return normalized
+
+
+def marker_after_audio_version_deletion(line: dict[str, Any], marker: dict[str, Any], filename: str, active_filename: str) -> dict[str, Any]:
+    storage = marker.get("audio_storage")
+    if isinstance(storage, dict):
+        variants = [item for item in storage.get("variants", []) if isinstance(item, dict) and item.get("filename") != filename]
+        next_storage = {**storage, "active_file": active_filename, "variants": variants}
+    else:
+        variants = [
+            {key: item[key] for key in ("filename", "format", "quality", "sample_rate", "created_at") if key in item}
+            for item in audio_storage_variants(line, marker)
+            if item["filename"] not in {filename, active_filename}
+        ]
+        next_storage = {"active_file": active_filename, "variants": variants}
+    return {**marker, "audio_storage": next_storage}
+
+
+def delete_audio_version_file(item: dict[str, Any], job_id: str) -> int:
+    line = LINE_BY_ID[item["line_id"]]
+    filename = item["filename"]
+    marker = read_audio_marker(line)
+    path = audio_artifact_path(line, filename)
+    active_path = active_generated_path(line, marker)
+    variants = audio_storage_variants(line, marker)
+    if not path or not path.is_file() or not any(variant["filename"] == filename for variant in variants):
+        raise RuntimeError("Wersja zniknęła lub nie jest już widoczna w bibliotece.")
+    if active_path.name == filename:
+        raise RuntimeError("Aktywna wersja jest chroniona. Ustaw inną wersję aktywną i ponów operację.")
+    generated_root = GENERATED_DIR.resolve()
+    trash_dir = (generated_root / ".trash" / job_id).resolve()
+    if not trash_dir.is_relative_to(generated_root):
+        raise RuntimeError("Nieprawidłowa ścieżka robocza usuwania audio.")
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    staged_path = trash_dir / f"{uuid.uuid4().hex}{path.suffix.lower()}"
+    bytes_removed = path.stat().st_size
+    next_marker = marker_after_audio_version_deletion(line, marker, filename, active_path.name)
+    os.replace(path, staged_path)
+    try:
+        write_audio_marker(line, next_marker)
+        staged_path.unlink()
+    except Exception:
+        if staged_path.exists():
+            try:
+                write_audio_marker(line, marker)
+            finally:
+                os.replace(staged_path, path)
+        raise
+    try:
+        trash_dir.rmdir()
+        trash_dir.parent.rmdir()
+    except OSError:
+        pass
+    return bytes_removed
+
+
+def update_audio_version_deletion_job(job_id: str, updates: dict[str, Any]) -> None:
+    with JOB_LOCK:
+        current = AUDIO_VERSION_DELETION_JOBS.get(job_id)
+        if current:
+            AUDIO_VERSION_DELETION_JOBS[job_id] = {**current, **updates}
+
+
+def run_audio_version_deletion(job_id: str, items: list[dict[str, Any]]) -> None:
+    errors = []
+    deleted_count = 0
+    bytes_removed = 0
+    try:
+        with GENERATION_LOCK:
+            update_audio_version_deletion_job(job_id, {"state": "running"})
+            for index, item in enumerate(items, start=1):
+                update_audio_version_deletion_job(job_id, {"current": {"line_id": item["line_id"], "filename": item["filename"]}})
+                try:
+                    bytes_removed += delete_audio_version_file(item, job_id)
+                    deleted_count += 1
+                except Exception as error:
+                    errors.append({"line_id": item["line_id"], "filename": item["filename"], "message": str(error)})
+                    LOGGER.exception("Nie udało się usunąć wersji audio %s dla kwestii %s.", item["filename"], item["line_id"])
+                update_audio_version_deletion_job(job_id, {"completed": index, "deleted": deleted_count, "failed": len(errors), "bytes_removed": bytes_removed, "errors": errors[-100:]})
+        final_state = "completed_with_errors" if errors else "completed"
+        update_audio_version_deletion_job(job_id, {"state": final_state, "current": None, "finished_at": time()})
+    except Exception as error:
+        LOGGER.exception("Zadanie usuwania wersji audio %s zakończyło się błędem.", job_id)
+        update_audio_version_deletion_job(job_id, {"state": "failed", "current": None, "error": str(error), "finished_at": time()})
+
+
+def update_audio_version_selection_job(job_id: str, updates: dict[str, Any]) -> None:
+    with JOB_LOCK:
+        current = AUDIO_VERSION_SELECTION_JOBS.get(job_id)
+        if current:
+            AUDIO_VERSION_SELECTION_JOBS[job_id] = {**current, **updates}
+
+
+def run_audio_version_selection(job_id: str) -> None:
+    selected_items = []
+    selected_bytes = 0
+    try:
+        update_audio_version_selection_job(job_id, {"state": "running"})
+        for index, line in enumerate(LINES, start=1):
+            marker = read_audio_marker(line)
+            for variant in audio_storage_variants(line, marker):
+                if variant["active"]:
+                    continue
+                selected_items.append({"line_id": line["id"], "filename": variant["filename"], "size_bytes": variant["size_bytes"]})
+                selected_bytes += variant["size_bytes"]
+                if len(selected_items) > MAX_AUDIO_VERSION_DELETION_ITEMS:
+                    raise ValueError(f"Projekt ma ponad {MAX_AUDIO_VERSION_DELETION_ITEMS} nieaktywnych wersji; zaznacz je na kilku stronach.")
+            if index % MAX_AUDIO_VERSION_SELECTION_UPDATES == 0 or index == len(LINES):
+                update_audio_version_selection_job(job_id, {"completed": index, "selected": len(selected_items), "bytes_selected": selected_bytes})
+        update_audio_version_selection_job(job_id, {"state": "completed", "completed": len(LINES), "selected": len(selected_items), "bytes_selected": selected_bytes, "items": selected_items, "finished_at": time()})
+    except Exception as error:
+        LOGGER.exception("Nie udało się zebrać nieaktywnych wersji audio do zaznaczenia.")
+        update_audio_version_selection_job(job_id, {"state": "failed", "items": [], "error": str(error), "finished_at": time()})
+
+
+@app.post("/api/audio/versions/selections")
+def start_audio_version_selection() -> dict[str, Any]:
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Zakończ generowanie, konwersję, usuwanie lub kompilację przed skanowaniem wersji.")
+        if any(job["state"] in {"queued", "running"} for job in AUDIO_VERSION_SELECTION_JOBS.values()):
+            raise HTTPException(status_code=409, detail="Skanowanie nieaktywnych wersji już trwa.")
+        for job_id in list(AUDIO_VERSION_SELECTION_JOBS):
+            del AUDIO_VERSION_SELECTION_JOBS[job_id]
+        job_id = uuid.uuid4().hex
+        AUDIO_VERSION_SELECTION_JOBS[job_id] = {"id": job_id, "state": "queued", "total": len(LINES), "completed": 0, "selected": 0, "items": [], "started_at": time()}
+    try:
+        threading.Thread(target=run_audio_version_selection, args=(job_id,), daemon=True, name="audio-version-selection").start()
+    except RuntimeError as error:
+        with JOB_LOCK:
+            AUDIO_VERSION_SELECTION_JOBS.pop(job_id, None)
+        raise HTTPException(status_code=503, detail="Nie udało się uruchomić skanowania wersji audio.") from error
+    return {"job_id": job_id, "total": len(LINES)}
+
+
+@app.get("/api/audio/versions/selections/active")
+def active_audio_version_selection() -> dict[str, Any] | None:
+    with JOB_LOCK:
+        job = next(
+            (job for job in reversed(list(AUDIO_VERSION_SELECTION_JOBS.values())) if job.get("state") in {"queued", "running"}),
+            None,
+        )
+        return {key: copy.deepcopy(value) for key, value in job.items() if key != "items"} if job else None
+
+
+@app.get("/api/audio/versions/selections/{job_id}")
+def audio_version_selection_status(job_id: str) -> dict[str, Any]:
+    with JOB_LOCK:
+        job = AUDIO_VERSION_SELECTION_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nie znaleziono zadania skanowania wersji audio.")
+        result = {key: copy.deepcopy(value) for key, value in job.items() if key != "items"}
+        if job.get("state") == "completed":
+            result["items"] = copy.deepcopy(job.get("items", []))
+        return result
+
+
+@app.post("/api/audio/versions/deletions")
+def start_audio_version_deletion(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Zakończ generowanie, konwersję lub kompilację przed usuwaniem wersji audio.")
+        items = normalize_audio_version_deletion_items(payload.get("items"))
+        job_id = uuid.uuid4().hex
+        AUDIO_VERSION_DELETION_JOBS[job_id] = {"id": job_id, "state": "queued", "total": len(items), "completed": 0, "deleted": 0, "failed": 0, "bytes_removed": 0, "errors": [], "started_at": time()}
+    try:
+        threading.Thread(target=run_audio_version_deletion, args=(job_id, items), daemon=True, name="audio-version-deletion").start()
+    except RuntimeError as error:
+        with JOB_LOCK:
+            AUDIO_VERSION_DELETION_JOBS.pop(job_id, None)
+        raise HTTPException(status_code=503, detail="Nie udało się uruchomić zadania usuwania wersji audio.") from error
+    return {"job_id": job_id, "total": len(items)}
+
+
+@app.get("/api/audio/versions/deletions/active")
+def active_audio_version_deletion() -> dict[str, Any] | None:
+    with JOB_LOCK:
+        job = next(
+            (job for job in reversed(list(AUDIO_VERSION_DELETION_JOBS.values())) if job.get("state") in {"queued", "running"}),
+            None,
+        )
+        return copy.deepcopy(job) if job else None
+
+
+@app.get("/api/audio/versions/deletions/{job_id}")
+def audio_version_deletion_status(job_id: str) -> dict[str, Any]:
+    with JOB_LOCK:
+        job = AUDIO_VERSION_DELETION_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nie znaleziono zadania usuwania wersji audio.")
+        return copy.deepcopy(job)
+
+
+@app.post("/api/audio/{line_id}/active")
+def set_active_audio_variant(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    filename = payload.get("filename")
+    if not line:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    path = audio_artifact_path(line, filename)
+    if not path or not path.is_file() or not any(item["filename"] == filename for item in audio_storage_variants(line)):
+        raise HTTPException(status_code=400, detail="Wybierz zapisany wariant tego nagrania.")
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Nie można zmienić aktywnego pliku podczas trwania operacji.")
+        marker = read_audio_marker(line)
+        storage = marker.get("audio_storage") if isinstance(marker.get("audio_storage"), dict) else {}
+        write_audio_marker(line, {**marker, "audio_storage": {**storage, "active_file": filename}})
+    return {"id": line_id, "active_file": filename, "format": path.suffix.lower().lstrip(".")}
+
+
+def resolve_audio_conversion_lines(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    scope = payload.get("scope")
+    if scope == "selected":
+        requested = payload.get("ids")
+        if not isinstance(requested, list) or not requested or len(requested) > 20000 or any(not isinstance(item, str) or item not in LINE_BY_ID for item in requested):
+            raise HTTPException(status_code=400, detail="Wskaż prawidłowe kwestie do konwersji.")
+        candidates = [LINE_BY_ID[line_id] for line_id in dict.fromkeys(requested)]
+    elif scope == "speaker":
+        speaker_id = payload.get("speaker_id")
+        if not isinstance(speaker_id, str) or speaker_id not in CHARACTER_BY_ID:
+            raise HTTPException(status_code=400, detail="Wskaż prawidłową postać.")
+        candidates = LINES_BY_CHARACTER[speaker_id]
+    elif scope == "group":
+        group_id = payload.get("group_id")
+        if not isinstance(group_id, str) or group_id not in LINES_BY_GROUP:
+            raise HTTPException(status_code=400, detail="Wskaż prawidłową grupę postaci.")
+        candidates = LINES_BY_GROUP[group_id]
+    elif scope == "project":
+        candidates = LINES
+    else:
+        raise HTTPException(status_code=400, detail="Nieobsługiwany zakres konwersji.")
+    state = state_snapshot()
+    # File existence checks run in the background worker so a whole-project request returns immediately and reports skipped files through live progress.
+    eligible = [line for line in candidates if not is_silent_strref(line, state)]
+    return eligible, len(candidates) - len(eligible)
+
+
+def converted_variant_filename(line: dict[str, Any], audio_format: str) -> str:
+    return f"{line['id']}.variant-{uuid.uuid4().hex[:12]}.{audio_format}"
+
+
+def run_audio_conversion(job_id: str, lines: list[dict[str, Any]], profile: dict[str, str], mode: str, skipped: int, cancel_event: threading.Event) -> None:
+    with AUDIO_CONVERSION_LOCK:
+        AUDIO_CONVERSION_JOBS[job_id] = {**AUDIO_CONVERSION_JOBS[job_id], "state": "running"}
+    LOGGER.info("Konwersja audio %s: rozpoczęto, plików %s, tryb %s.", job_id, len(lines), mode)
+    try:
+        with GENERATION_LOCK:
+            for index, line in enumerate(lines, start=1):
+                if cancel_event.is_set():
+                    break
+                with AUDIO_CONVERSION_LOCK:
+                    AUDIO_CONVERSION_JOBS[job_id] = {**AUDIO_CONVERSION_JOBS[job_id], "current_line_id": line["id"], "stage": "scanning"}
+                source = active_generated_path(line)
+                if not source.is_file():
+                    with AUDIO_CONVERSION_LOCK:
+                        current = AUDIO_CONVERSION_JOBS[job_id]
+                        AUDIO_CONVERSION_JOBS[job_id] = {**current, "completed": current["completed"] + 1, "skipped": current["skipped"] + 1}
+                    continue
+                with AUDIO_CONVERSION_LOCK:
+                    AUDIO_CONVERSION_JOBS[job_id] = {**AUDIO_CONVERSION_JOBS[job_id], "stage": "converting"}
+                filename = converted_variant_filename(line, profile["format"]) if mode == "variant" else f"{line['id']}.{profile['format']}"
+                destination = audio_artifact_path(line, filename)
+                temporary = None
+                backup_paths: list[tuple[Path, Path]] = []
+                output_installed = False
+                try:
+                    if destination is None:
+                        raise RuntimeError("Nie udało się przygotować bezpiecznej ścieżki docelowej.")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = destination.with_name(destination.stem + ".tmp-" + uuid.uuid4().hex[:8] + destination.suffix)
+                    conversion = convert_audio_file(source, temporary, profile)
+                    if cancel_event.is_set():
+                        temporary.unlink(missing_ok=True)
+                        break
+                    next_variants = []
+                    marker = read_audio_marker(line)
+                    storage = marker.get("audio_storage") if isinstance(marker.get("audio_storage"), dict) else {}
+                    existing_variants = [item for item in storage.get("variants", []) if isinstance(item, dict)]
+                    old_active_name = storage.get("active_file") or generated_path(line).name
+                    old_active_path = audio_artifact_path(line, old_active_name)
+                    if mode == "replace":
+                        backups_to_make = []
+                        for old_path in (source, destination):
+                            if old_path.is_file() and all(old_path != prior for prior in backups_to_make):
+                                backups_to_make.append(old_path)
+                        for old_path in backups_to_make:
+                            backup_name = converted_variant_filename(line, old_path.suffix.lower().lstrip("."))
+                            backup_path = audio_artifact_path(line, backup_name)
+                            if backup_path is None:
+                                raise RuntimeError("Nie udało się przygotować kopii poprzedniego pliku.")
+                            old_path.replace(backup_path)
+                            backup_paths.append((backup_path, old_path))
+                            next_variants.append({"filename": backup_name, "format": old_path.suffix.lower().lstrip("."), "quality": "backup", "sample_rate": "source", "created_at": time()})
+                        for item in existing_variants:
+                            if item.get("filename") not in {old_active_name, *(backup.name for backup, _ in backup_paths)}:
+                                next_variants.append(item)
+                    else:
+                        next_variants = list(existing_variants)
+                        if old_active_name and not any(item.get("filename") == old_active_name for item in next_variants):
+                            if old_active_path and old_active_path.is_file():
+                                next_variants.append({"filename": old_active_name, "format": old_active_path.suffix.lower().lstrip("."), "quality": "previous", "sample_rate": "source", "created_at": time()})
+                    if destination.exists():
+                        destination.unlink()
+                    temporary.replace(destination)
+                    output_installed = True
+                    next_variants = [item for item in next_variants if item.get("filename") != filename]
+                    next_variants.append({"filename": filename, "format": profile["format"], "quality": profile["quality"], "sample_rate": profile["sample_rate"], "created_at": time()})
+                    marker_data = {**marker, "audio_storage": {"active_file": filename, "variants": next_variants}}
+                    write_audio_marker(line, marker_data)
+                    with AUDIO_CONVERSION_LOCK:
+                        current = AUDIO_CONVERSION_JOBS[job_id]
+                        AUDIO_CONVERSION_JOBS[job_id] = {**current, "completed": current["completed"] + 1, "bytes_before": current["bytes_before"] + conversion["source_bytes"], "bytes_after": current["bytes_after"] + conversion["output_bytes"], "current_line_id": None}
+                except Exception as error:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+                    if output_installed and destination and destination.exists():
+                        destination.unlink()
+                    for backup_path, original_path in reversed(backup_paths):
+                        if backup_path.exists() and not original_path.exists():
+                            backup_path.replace(original_path)
+                    with AUDIO_CONVERSION_LOCK:
+                        current = AUDIO_CONVERSION_JOBS[job_id]
+                        AUDIO_CONVERSION_JOBS[job_id] = {**current, "completed": current["completed"] + 1, "failed": current["failed"] + 1, "errors": [*current["errors"], {"line_id": line["id"], "message": str(error)}][-50:], "current_line_id": None}
+                    LOGGER.exception("Konwersja audio %s: błąd dla STRREF %s.", job_id, line["strref"])
+                else:
+                    LOGGER.info("Konwersja audio %s: [%s/%s] STRREF %s gotowe.", job_id, index, len(lines), line["strref"])
+            with AUDIO_CONVERSION_LOCK:
+                current = AUDIO_CONVERSION_JOBS[job_id]
+                state = "cancelled" if cancel_event.is_set() else "completed_with_errors" if current["failed"] else "completed"
+                AUDIO_CONVERSION_JOBS[job_id] = {**current, "state": state, "stage": "finished", "current_line_id": None, "finished_at": time()}
+            LOGGER.info("Konwersja audio %s: %s, zakończono %s/%s plików.", job_id, state, AUDIO_CONVERSION_JOBS[job_id]["completed"], len(lines))
+    except Exception as error:
+        with AUDIO_CONVERSION_LOCK:
+            AUDIO_CONVERSION_JOBS[job_id] = {**AUDIO_CONVERSION_JOBS[job_id], "state": "failed", "stage": "finished", "errors": [{"message": str(error)}], "finished_at": time()}
+        LOGGER.exception("Konwersja audio %s zakończyła się błędem.", job_id)
+    finally:
+        with AUDIO_CONVERSION_LOCK:
+            AUDIO_CONVERSION_CANCEL_EVENTS.pop(job_id, None)
+
+
+@app.post("/api/audio/conversions")
+def start_audio_conversion(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    try:
+        profile = normalize_audio_output_profile(payload.get("profile"))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    mode = payload.get("mode", "variant")
+    if not isinstance(mode, str) or mode not in {"variant", "replace"}:
+        raise HTTPException(status_code=400, detail="Wybierz zapis nowej wersji albo podmianę aktywnego pliku.")
+    lines, skipped = resolve_audio_conversion_lines(payload)
+    if not lines:
+        raise HTTPException(status_code=409, detail="W wybranym zakresie nie ma wygenerowanych plików do konwersji.")
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Zakończ generowanie, konwersję lub kompilację przed rozpoczęciem nowej operacji.")
+        with AUDIO_CONVERSION_LOCK:
+            job_id = uuid.uuid4().hex
+            cancel_event = threading.Event()
+            AUDIO_CONVERSION_JOBS[job_id] = {"id": job_id, "state": "queued", "stage": "queued", "total": len(lines), "completed": 0, "skipped": skipped, "failed": 0, "bytes_before": 0, "bytes_after": 0, "profile": profile, "mode": mode, "current_line_id": None, "errors": [], "started_at": time()}
+            AUDIO_CONVERSION_CANCEL_EVENTS[job_id] = cancel_event
+        threading.Thread(target=run_audio_conversion, args=(job_id, lines, profile, mode, skipped, cancel_event), daemon=True).start()
+    return {"job_id": job_id, "total": len(lines), "skipped": skipped}
+
+
+@app.get("/api/audio/conversions/{job_id}")
+def audio_conversion_status(job_id: str) -> dict[str, Any]:
+    with AUDIO_CONVERSION_LOCK:
+        job = AUDIO_CONVERSION_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nie znaleziono zadania konwersji audio.")
+        return copy.deepcopy(job)
+
+
+@app.post("/api/audio/conversions/{job_id}/cancel")
+def cancel_audio_conversion(job_id: str) -> dict[str, Any]:
+    with AUDIO_CONVERSION_LOCK:
+        job = AUDIO_CONVERSION_JOBS.get(job_id)
+        event = AUDIO_CONVERSION_CANCEL_EVENTS.get(job_id)
+        if not job or not event:
+            raise HTTPException(status_code=404, detail="Nie znaleziono aktywnego zadania konwersji audio.")
+        event.set()
+        AUDIO_CONVERSION_JOBS[job_id] = {**job, "state": "cancelling"}
+        return copy.deepcopy(AUDIO_CONVERSION_JOBS[job_id])
 
 
 @app.put("/api/voice-settings/quality")
@@ -1460,6 +2323,7 @@ def home() -> FileResponse:
 def summary() -> dict[str, Any]:
     state = state_snapshot()
     approved_ids = set(state["approved_ids"])
+    profile_signatures = profile_signature_snapshot({NARRATOR_PROFILE_ID, *CHARACTER_BY_ID}, state)
     group_names = (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi"))
     group_counts = {group_id: {"total": 0, "generated": 0, "approved": 0, "to_review": 0} for group_id, _ in group_names}
     generated = 0
@@ -1467,12 +2331,15 @@ def summary() -> dict[str, Any]:
     to_review = 0
     completed = 0
     saved_audio_count = 0
+    silent_count = 0
     for line in LINES:
         saved = has_saved_generated_audio(line, state)
-        ready = audio_ready_for_package(line, state)
+        current = current_generated_audio(line, state, profile_signatures)
+        ready = current or (saved and line["id"] in approved_ids)
         is_approved = saved and line["id"] in approved_ids
         is_pending = saved and line["id"] not in approved_ids
         silent = is_silent_strref(line, state)
+        silent_count += silent
         generated += ready
         approved += is_approved
         to_review += is_pending
@@ -1506,6 +2373,7 @@ def summary() -> dict[str, Any]:
         "conflicting_strrefs": MANIFEST["summary"]["conflicting_strrefs"],
         "missing_polish_text": len(missing_strrefs),
         "saved_polish_audio": saved_audio_count,
+        "silent": silent_count,
         "long_resref_count": long_resref_count,
     }
 
@@ -1529,8 +2397,8 @@ def start_package_build() -> dict[str, Any]:
     if not readiness["ready"]:
         raise HTTPException(status_code=409, detail={"message": "Paczka nie jest jeszcze gotowa.", "readiness": readiness})
     with JOB_LOCK:
-        if any(job["state"] in {"queued", "running"} for job in PACKAGE_JOBS.values()):
-            raise HTTPException(status_code=409, detail="Kompilowanie paczki już trwa.")
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Generowanie, konwersja lub kompilacja już trwa.")
         job_id = uuid.uuid4().hex
         PACKAGE_JOBS[job_id] = {"id": job_id, "state": "queued", "total": readiness["included"], "completed": 0}
         threading.Thread(target=build_package_archive, args=(job_id,), daemon=True).start()
@@ -1560,6 +2428,7 @@ def download_package(filename: str) -> FileResponse:
 def characters() -> list[dict[str, Any]]:
     result = []
     state = state_snapshot()
+    profile_signatures = profile_signature_snapshot({NARRATOR_PROFILE_ID, *CHARACTER_BY_ID}, state)
     excluded = excluded_strrefs(state)
     selected_ids = set(state["selected_ids"])
     for character in MANIFEST["characters"]:
@@ -1572,7 +2441,8 @@ def characters() -> list[dict[str, Any]]:
         result.append(
             {
                 **character,
-                **counts_for_lines(lines, state, excluded),
+                **counts_for_lines(lines, state, excluded, profile_signatures),
+                "silent_total": sum(is_silent_strref(line, state) for line in lines),
                 "package_total": len(package_lines),
                 "package_selectable": sum(line_is_selectable_for_package(line, state, excluded) for line in package_lines),
                 "package_selected": sum(line["id"] in selected_ids for line in package_lines),
@@ -1605,7 +2475,18 @@ def dialogues(
     excluded = excluded_strrefs(state)
     if audio_status not in {None, "review", "approved"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
-    filtered = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
+    if speaker_id:
+        candidate_lines = LINES_BY_CHARACTER.get(speaker_id, [])
+    elif group_id == "silent":
+        candidate_lines = LINES
+    elif group_id:
+        candidate_lines = LINES_BY_GROUP.get(group_id, [])
+    else:
+        candidate_lines = LINES
+    if group_id == "silent":
+        filtered = [line for line in candidate_lines if is_silent_strref(line, state)]
+    else:
+        filtered = [line for line in candidate_lines if not group_id or line["group_id"] == group_id]
     if audio_status == "review":
         filtered = [line for line in filtered if line["id"] not in state["approved_ids"] and has_saved_generated_audio(line, state)]
     elif audio_status == "approved":
@@ -2501,8 +3382,8 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
         with MODEL_STATE_LOCK:
             if MODEL_STATUS["status"] == "unloading":
                 raise HTTPException(status_code=409, detail="Model jest wyłączany. Spróbuj ponownie za chwilę.")
-        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
-            raise HTTPException(status_code=409, detail="Generowanie już trwa.")
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Generowanie, konwersja lub kompilacja już trwa.")
         requested_ids = payload.get("ids")
         state = state_snapshot()
         if requested_ids is None or requested_ids == []:
@@ -2952,8 +3833,6 @@ def run_generation(
             if model.engine_id != engine_id:
                 raise RuntimeError("Silnik został zmieniony po dodaniu zadania do kolejki.")
             LOGGER.info("Generowanie %s: silnik %s jest gotowy.", job_id, engine_id)
-            import soundfile as soundfile
-
             tokens_by_line = {}
             for line in lines:
                 if cancel_event.is_set():
@@ -3014,13 +3893,18 @@ def run_generation(
                     combined = finish_generated_audio(numpy.concatenate(audio_parts), sample_rate)
                     if cancel_event.is_set():
                         raise GenerationCancelled()
-                    destination = generated_path(line)
+                    output_profile = normalize_audio_output_profile(generation_state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
+                    filename = audio_artifact_filename(line, output_profile)
+                    destination = audio_artifact_path(line, filename)
+                    if destination is None:
+                        raise RuntimeError("Nie udało się przygotować bezpiecznej ścieżki wyjściowego nagrania.")
                     destination.parent.mkdir(parents=True, exist_ok=True)
-                    temporary = destination.with_name(destination.stem + ".tmp.wav")
-                    soundfile.write(temporary, combined, sample_rate, subtype="PCM_16", format="WAV")
-                    marker = audio_text_marker_path(line)
-                    marker_temporary = marker.with_suffix(".tmp.json")
-                    marker_temporary.write_text(json.dumps({"generation_sha256": generation_signature(line, line["polish_text"], generation_state)}), encoding="utf-8")
+                    temporary = destination.with_name(destination.stem + ".tmp-" + uuid.uuid4().hex[:8] + destination.suffix)
+                    write_audio_file(combined, sample_rate, temporary, output_profile)
+                    marker_temporary = audio_text_marker_path(line).with_name(audio_text_marker_path(line).stem + ".tmp-" + uuid.uuid4().hex[:8] + ".json")
+                    marker_data = update_audio_storage_marker(line, filename, output_profile)
+                    marker_data["generation_sha256"] = generation_signature(line, line["polish_text"], generation_state)
+                    marker_temporary.write_text(json.dumps(marker_data, ensure_ascii=False), encoding="utf-8")
                     with JOB_LOCK:
                         if cancel_event.is_set():
                             was_cancelled = True
@@ -3199,7 +4083,8 @@ def generated_audio(line_id: str, request: Request) -> StreamingResponse:
     path = active_audio(line, state_snapshot())
     if not path:
         raise HTTPException(status_code=404, detail="Polskie nagranie nie zostało jeszcze wygenerowane.")
-    return audio_response(path, "audio/wav", request)
+    media_types = {".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg"}
+    return audio_response(path, media_types.get(path.suffix.lower(), "application/octet-stream"), request)
 
 
 @app.get("/api/media/voice/{speaker_id}")

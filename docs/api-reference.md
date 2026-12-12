@@ -20,6 +20,8 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 | `GET /api/server/logs?limit=50` | Ostatnie wpisy z lokalnego bufora generowania; `limit` ma zakres 1–100. |
 | `GET /api/voice-settings/quality` | Globalna liczba kroków jakości. |
 | `PUT /api/voice-settings/quality` | Ustawia globalne `inference_steps` (liczba całkowita 4–50); odrzuca zmianę w trakcie generowania. |
+| `GET /api/audio/settings` | Domyślny profil zapisu `format`, `quality`, `sample_rate`. |
+| `PUT /api/audio/settings` | Zapisuje domyślny format/jakość/próbkowanie nowych i ponownie generowanych nagrań. Format: `wav`, `flac`, `ogg`; jakość: `compact`, `balanced`, `high`; próbkowanie: `source`, `22050`, `24000`, `32000`, `48000`. |
 | `PUT /api/model/engine` | Ustawia `engine_id`: `voxcpm2` albo `reverb`. Przykład: `{"engine_id":"voxcpm2"}`. |
 | `POST /api/model/load` | Rozpoczyna ładowanie wskazanego silnika; zwraca stan `loading` lub `loaded`. |
 | `DELETE /api/model` | Zwalnia model z pamięci GPU, jeśli nie ma aktywnego zadania. |
@@ -73,8 +75,27 @@ Przykład zapisu referencji z kwestii moda:
 | `PUT /api/review/{line_id}` | `{"approved":true}` lub `false` | Zatwierdza lub cofa zatwierdzenie pojedynczego aktualnego pliku audio. Nie pozwala zatwierdzić kwestii bez audio albo właśnie generowanej. |
 | `POST /api/review/bulk` | `{"scope":"selected"}` albo zakres `speaker`/`group` z odpowiednim `speaker_id`/`group_id` | Zatwierdza aktualne, zapisane audio w wybranym zakresie. Nieaktualne, brakujące i generowane pliki są pomijane. |
 | `GET /api/media/original/{line_id}` | Nagłówek `Range` opcjonalny | Odtwarza audio źródłowe z moda. |
-| `GET /api/media/generated/{line_id}` | Nagłówek `Range` opcjonalny | Odtwarza wygenerowany polski plik WAV. |
+| `GET /api/media/generated/{line_id}` | Nagłówek `Range` opcjonalny | Odtwarza aktywny plik WAV, FLAC lub OGG i zwraca odpowiadający mu `Content-Type`. |
 | `GET /api/media/voice/{speaker_id}` | Nagłówek `Range` opcjonalny | Odtwarza aktualną referencję głosu. |
+
+## Biblioteka i konwersja plików audio
+
+| Metoda i ścieżka | Parametry / treść | Zastosowanie |
+| --- | --- | --- |
+| `GET /api/audio/library` | `page`, `page_size` (1–200), opcjonalnie `speaker_id`, `group_id`, `q` | Stronicuje wygenerowane kwestie wraz z aktywnym plikiem, wariantami, rozmiarem i stanem zatwierdzenia. |
+| `GET /api/audio/library/selection` | Opcjonalnie `speaker_id`, `group_id`, `q` | Zwraca identyfikatory wszystkich istniejących plików audio pasujących do filtrów, do zaznaczenia zbiorczego. |
+| `POST /api/audio/{line_id}/active` | `{"filename":"<zapisany-wariant>"}` | Ustawia jeden z zapisanych wariantów kwestii jako aktywny. Akceptuje wyłącznie nazwy z biblioteki tej kwestii, nigdy ścieżki systemowe. |
+| `POST /api/audio/versions/deletions` | `{"items":[{"line_id":"...","filename":"..."}]}`; 1–20 000 pozycji | Uruchamia asynchroniczne usuwanie wybranych, nieaktywnych wariantów. Aktywnych plików nie można usunąć. W odpowiedzi zwraca `job_id` i `total`. |
+| `GET /api/audio/versions/deletions/active` | — | Zwraca aktywne zadanie usuwania wersji do wznowienia monitorowania po odświeżeniu interfejsu albo `null`. |
+| `GET /api/audio/versions/deletions/{job_id}` | — | Zwraca postęp: `state`, `completed`, `total`, `deleted`, `failed`, odzyskane bajty oraz ostatnie błędy. |
+| `POST /api/audio/versions/selections` | Puste JSON `{}` | Uruchamia skan wszystkich kwestii i zbiera nieaktywne warianty; zwraca `job_id` i liczbę kwestii do sprawdzenia. |
+| `GET /api/audio/versions/selections/active` | — | Wznawia monitorowanie aktywnego skanu po odświeżeniu strony albo zwraca `null`. |
+| `GET /api/audio/versions/selections/{job_id}` | — | Zwraca liczbę przeskanowanych kwestii i wersji; po zakończeniu zawiera też `items` z `line_id`, `filename` i `size_bytes`. |
+| `POST /api/audio/conversions` | `scope`: `selected`, `speaker`, `group`, `project`; zakresowy `ids` / `speaker_id` / `group_id`; `profile`; `mode`: `variant` albo `replace` | Uruchamia konwersję asynchroniczną. `variant` tworzy i aktywuje nowy plik, `replace` podmienia aktywny plik, zachowując poprzedni jako wariant. Brakujące i ciche kwestie są pomijane. |
+| `GET /api/audio/conversions/{job_id}` | — | Zwraca postęp: `completed`, `total`, `skipped`, `failed`, `bytes_before`, `bytes_after`, `state` i ograniczoną listę błędów. |
+| `POST /api/audio/conversions/{job_id}/cancel` | — | Zleca zatrzymanie konwersji po bieżącym pliku. |
+
+Zadania konwersji, skanowania i usuwania wariantów przechowują status w pamięci procesu, podobnie jak generowanie i kompilowanie. Każdy nowy format trafia do osobnego, sprawdzonego pliku; starsze WAV bez metadanych pozostają zgodne i są wykrywane automatycznie. Plik wejściowy nie może przekraczać 32 MB ani 5 minut. Endpoint `/api/media/generated/{line_id}` zwraca właściwy `Content-Type` dla aktywnego formatu. Skan i usuwanie wersji nie działają równolegle z generowaniem, konwersją ani budowaniem paczki. Usuwanie sprawdza każdą nazwę względem kwestii i katalogu audio oraz aktualizuje metadane wariantów.
 
 ## Generowanie
 
