@@ -1,3 +1,6 @@
+import subprocess
+import sys
+import textwrap
 import time
 
 import numpy as np
@@ -5,6 +8,39 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 
 from app import server
+
+
+def test_large_resampled_ogg_conversion_does_not_crash_worker_process():
+    script = textwrap.dedent(
+        """
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import numpy as np
+        import soundfile as sf
+        from app.audio_storage import convert_audio_file
+
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "source.wav"
+            destination = Path(folder) / "converted.ogg"
+            frames = 48_000 * 24
+            audio = np.sin(np.linspace(0, 100, frames, dtype=np.float32))
+            sf.write(source, audio, 48_000, subtype="PCM_16")
+            convert_audio_file(source, destination, {
+                "format": "ogg",
+                "quality": "balanced",
+                "sample_rate": "22050",
+            })
+        """
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr or f"worker exited with {result.returncode}"
 
 
 def test_audio_settings_endpoint_persists_valid_profile(monkeypatch, tmp_path):

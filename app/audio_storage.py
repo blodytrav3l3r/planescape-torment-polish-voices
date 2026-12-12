@@ -21,6 +21,7 @@ SFC_SET_VBR_ENCODING_QUALITY = 0x1300
 MAX_CONVERSION_SOURCE_BYTES = 32 * 1024 * 1024
 MAX_CONVERSION_DURATION_SECONDS = 300
 MAX_DECODED_AUDIO_BYTES = 48 * 1024 * 1024
+AUDIO_WRITE_BLOCK_FRAMES = 65_536
 
 
 def normalize_audio_output_profile(value: Any) -> dict[str, str]:
@@ -53,6 +54,11 @@ def _resample_audio(audio: np.ndarray, source_rate: int, target_rate: int) -> np
     )
 
 
+def _write_audio_blocks(output: sf.SoundFile, audio: np.ndarray) -> None:
+    for offset in range(0, audio.shape[0], AUDIO_WRITE_BLOCK_FRAMES):
+        output.write(audio[offset : offset + AUDIO_WRITE_BLOCK_FRAMES])
+
+
 def _write_vorbis(destination: Path, audio: np.ndarray, sample_rate: int, quality: float) -> None:
     channels = 1 if audio.ndim == 1 else audio.shape[1]
     with sf.SoundFile(destination, mode="w", samplerate=sample_rate, channels=channels, format="OGG", subtype="VORBIS") as output:
@@ -61,7 +67,7 @@ def _write_vorbis(destination: Path, audio: np.ndarray, sample_rate: int, qualit
         result = sf._snd.sf_command(output._file, SFC_SET_VBR_ENCODING_QUALITY, quality_value, sf._ffi.sizeof(quality_value))
         if result != sf._snd.SF_TRUE:
             raise RuntimeError("Biblioteka libsndfile nie przyjęła ustawienia jakości Ogg Vorbis.")
-        output.write(audio)
+        _write_audio_blocks(output, audio)
 
 
 def write_audio_file(audio: np.ndarray, sample_rate: int, destination: Path, profile: dict[str, str]) -> dict[str, Any]:
@@ -78,10 +84,19 @@ def write_audio_file(audio: np.ndarray, sample_rate: int, destination: Path, pro
     destination.parent.mkdir(parents=True, exist_ok=True)
     if settings["format"] == "ogg":
         _write_vorbis(destination, converted, target_rate, VORBIS_QUALITY[settings["quality"]])
-    elif settings["format"] == "flac":
-        sf.write(destination, converted, target_rate, format="FLAC", subtype="PCM_16", compression_level=FLAC_COMPRESSION_LEVEL[settings["quality"]])
     else:
-        sf.write(destination, converted, target_rate, format="WAV", subtype="PCM_16")
+        audio_format = "FLAC" if settings["format"] == "flac" else "WAV"
+        options = {"compression_level": FLAC_COMPRESSION_LEVEL[settings["quality"]]} if audio_format == "FLAC" else {}
+        with sf.SoundFile(
+            destination,
+            mode="w",
+            samplerate=target_rate,
+            channels=1 if converted.ndim == 1 else converted.shape[1],
+            format=audio_format,
+            subtype="PCM_16",
+            **options,
+        ) as output:
+            _write_audio_blocks(output, converted)
     return validate_audio_file(destination)
 
 

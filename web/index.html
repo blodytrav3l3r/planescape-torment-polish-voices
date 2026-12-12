@@ -96,6 +96,7 @@
         <button type="button" class="studio-tab" data-studio-tab="voices">Ustawienia głosów</button>
         <button type="button" class="studio-tab" data-studio-tab="voice-library">Biblioteka głosów</button>
         <button type="button" class="studio-tab" data-studio-tab="audio-tools">Pliki audio</button>
+        <button type="button" class="studio-tab" data-studio-tab="mod-build">Budowanie moda</button>
       </nav>
       <div class="workspace">
         <aside class="roster card-surface">
@@ -142,16 +143,57 @@
             </div>
           </div>
           <div class="selection-bar" id="selectionBar"><span><b id="selectedLabel">0</b> zaznaczonych</span><button id="clearSelectionButton" class="text-button">Wyczyść zaznaczenie</button></div>
-          <section class="package-panel card-surface" aria-live="polite">
-            <div class="package-heading"><div><span class="label">INSTALATOR WEIDU</span><h3>Polska paczka audio</h3></div><button id="buildPackageButton" class="button button-primary" disabled>Kompiluj paczkę</button></div>
-            <div id="packageReadiness" class="package-readiness">Sprawdzam teksty i nagrania…</div>
-            <div class="package-progress" id="packageProgress" hidden><div class="progress-track"><span id="packageFill"></span></div><span id="packageStatus"></span></div>
-            <a id="packageDownload" class="package-download" hidden>Pobierz gotową paczkę</a>
-            <p>Tekst źródłowy pochodzi z lokalnego <code>pl_PL/dialog.tlk</code>. Brakujące teksty można uzupełnić w kartach kwestii albo jawnie wykluczyć. 21 StrRefów z wieloma ResRefami przypisano według ostatniego <code>STRING_SET</code> w TP2 moda EN; raport pokazuje postać i zasoby dialogowe, a paczka użyje wskazanego głosu.</p>
-            <a href="/api/report" target="_blank" rel="noreferrer">Otwórz raport mapowania</a>
-          </section>
           <div class="dialogue-list" id="dialogueList"><div class="loading-card card-surface">Przygotowuję polskie kwestie…</div></div>
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
+        </section>
+        <section class="mod-build-view card-surface" id="modBuildView" aria-labelledby="modBuildHeading" hidden>
+          <header class="mod-build-header"><div><span class="label">WYDAWANIE · WEIDU · HISTORIA</span><h2 id="modBuildHeading">Budowanie moda</h2><p>Przygotuj pełne wydanie albo samodzielną aktualizację moda. Aplikacja tworzy archiwum do pobrania i nie instaluje go w grze.</p></div><span class="count-badge" id="packageReleaseCount">0 wydań</span></header>
+          <section class="mod-build-readiness" aria-labelledby="packageReadinessHeading">
+            <div class="mod-readiness-layout">
+              <div class="mod-readiness-main">
+                <div class="mod-build-section-heading"><div><span class="label">KONTROLA ZAWARTOŚCI</span><h3 id="packageReadinessHeading">Gotowość projektu</h3></div></div>
+                <div class="mod-package-status-filters" role="group" aria-label="Podsumowanie zawartości moda">
+                  <span class="mod-status-chip">Pełny zakres projektu</span><span class="mod-status-chip">4 stałe komponenty WeiDU</span><span class="mod-status-chip">Wynik gry: OGG mono · 22,05 kHz · .WAV</span>
+                </div>
+                <div id="packageReadiness" class="package-readiness">Sprawdzam teksty i nagrania…</div>
+              </div>
+              <a class="mod-report-tile" href="/api/report" target="_blank" rel="noreferrer">
+                <span class="label">RAPORT PROJEKTU</span><strong>Raport mapowania</strong>
+                <small>Sprawdź przypisania STRREF i RESREF</small>
+                <span class="mod-report-tile-action">Otwórz raport <span aria-hidden="true">↗</span></span>
+              </a>
+            </div>
+          </section>
+          <section class="mod-release-form" aria-labelledby="packageReleaseSettingsHeading">
+            <div class="mod-build-section-heading"><div><span class="label">METADANE WYDANIA</span><h3 id="packageReleaseSettingsHeading">Nowe wydanie</h3></div></div>
+            <div class="mod-release-fields">
+              <label><span class="label">WERSJA MODA</span><input id="packageVersion" type="text" inputmode="numeric" maxlength="32" value="0.1.0" placeholder="1.2.3"></label>
+              <label><span class="label">RODZAJ WYDANIA</span><select id="packageReleaseType"><option value="full">Pełne wydanie</option><option value="update">Aktualizacja z wcześniejszej wersji</option></select></label>
+              <label id="packageBaseReleaseField" hidden><span class="label">WERSJA BAZOWA</span><select id="packageBaseRelease"><option value="">Wybierz zapisane wydanie</option></select></label>
+              <label class="wide"><span class="label">OPIS ZMIAN · OPCJONALNIE</span><textarea id="packageReleaseNotes" rows="3" maxlength="4000" placeholder="Opisz zmiany w tym wydaniu"></textarea></label>
+            </div>
+            <p id="packageReleaseTypeHint">Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech komponentów, dzięki czemu WeiDU może je aktualizować.</p>
+            <div class="mod-build-actions"><button id="buildPackageButton" class="button button-primary" disabled>Buduj pełny instalator</button></div>
+            <div class="package-progress" id="packageProgress" hidden>
+              <div class="mod-package-progress-label"><strong id="packageStage">Oczekuję na kompilację…</strong><span id="packagePercent">0%</span></div>
+              <div class="progress-track"><span id="packageFill"></span></div>
+              <span id="packageStatus"></span>
+              <div class="package-build-activity">
+                <div class="package-build-log-heading"><span class="label">LOGI KOMPILACJI</span><span id="packageLogCount">0 wpisów</span></div>
+                <p id="packageCurrent">Oczekuję na bieżący etap…</p>
+                <ol class="package-build-log" id="packageBuildLog" role="log" aria-live="polite" aria-relevant="additions text"><li class="package-build-log-empty">Oczekuję na zdarzenia kompilacji…</li></ol>
+              </div>
+            </div>
+            <a id="packageDownload" class="package-download" hidden>Pobierz gotową paczkę</a>
+          </section>
+          <section class="mod-build-jobs" aria-labelledby="packageBuildJobsHeading">
+            <div class="mod-build-section-heading"><div><span class="label">ZADANIA KOMPILACJI</span><h3 id="packageBuildJobsHeading">Nieukończone kompilacje</h3></div><div class="mod-history-tools"><span id="packageBuildJobCount" class="count-badge">0 zadań</span><button id="refreshPackageBuildJobs" type="button" class="button button-quiet">Odśwież</button></div></div>
+            <div id="packageBuildJobs" class="mod-build-job-list" aria-live="polite"><div class="audio-library-empty">Wczytuję zadania kompilacji…</div></div>
+          </section>
+          <section class="mod-release-history" aria-labelledby="packageHistoryHeading">
+            <div class="mod-build-section-heading"><div><span class="label">LOKALNE ARTEFAKTY</span><h3 id="packageHistoryHeading">Historia wydań</h3></div><div class="mod-history-tools"><label><span class="label">FILTR</span><select id="packageHistoryFilter"><option value="all">Wszystkie wydania</option><option value="full">Pełne wydania</option><option value="update">Aktualizacje</option></select></label><button id="refreshPackageReleases" type="button" class="button button-quiet">Odśwież</button></div></div>
+            <div id="packageReleaseHistory" class="mod-release-history-list" aria-live="polite"><div class="audio-library-empty">Wczytuję historię wydań…</div></div>
+          </section>
         </section>
         <section class="voice-settings-view card-surface" id="voiceSettingsView" hidden>
           <header class="voice-settings-header"><div><span class="label" id="voiceSettingsEngineLabel">PROFILE GŁOSOWE · VOXCPM2</span><h2>Ustawienia głosu</h2><p>Każda postać i narrator mają osobny głos, referencję oraz parametry generowania.</p></div><div class="project-quality-control engine-specific-control" data-engine="voxcpm2" id="projectQualityControl"><label title="Domyślna liczba kroków dla nowych profili. Przycisk obok zapisze tę wartość we wszystkich istniejących profilach."><span class="label">KROKI JAKOŚCI · CAŁY PROJEKT <output id="projectVoiceStepsValue" for="projectVoiceSteps">30</output></span><input id="projectVoiceSteps" type="range" min="4" max="50" step="1" value="30"><small>Domyślnie 30 kroków jakości (górna granica zalecana przez OpenBMB). Powyżej 30 ustawienie jest eksperymentalne. Więcej szczegółów wymaga więcej czasu, ale nie gwarantuje poprawnej wymowy. Długie kwestie są dzielone na zdania.</small></label><button id="applyProjectVoiceSteps" class="button button-quiet" type="button" title="Zapisuje wybraną liczbę kroków we wszystkich istniejących profilach głosowych i ustawia ją jako domyślną.">Zastosuj wszystkim</button></div></header>
@@ -273,7 +315,7 @@
               <label class="search-field"><span aria-hidden="true">⌕</span><input id="audioLibrarySearch" type="search" placeholder="Szukaj postaci, STRREF lub tekstu…" autocomplete="off"></label>
               <label><span class="label">POSTAĆ</span><select id="audioLibrarySpeaker"><option value="">Wszystkie postacie</option></select></label>
               <label><span class="label">GRUPA</span><select id="audioLibraryGroup"><option value="">Wszystkie grupy</option><option value="companions">Towarzysze</option><option value="key_npcs">Ważni NPC</option><option value="side_npcs">Poboczni</option><option value="minor_npcs">Pomniejsi</option></select></label>
-              <label><span class="label">FORMAT PLIKU</span><select id="audioLibraryFormat"><option value="">Wszystkie formaty</option><option value="wav">WAV</option><option value="flac">FLAC</option><option value="ogg">OGG</option></select></label>
+              <label><span class="audio-filter-label"><span class="label">DOSTĘPNY FORMAT</span><span class="audio-filter-tooltip"><button type="button" class="audio-filter-tooltip-trigger" aria-label="Informacja o dostępnych formatach" aria-describedby="audioLibraryFormatTooltip">i</button><span class="audio-filter-tooltip-popover" id="audioLibraryFormatTooltip" role="tooltip">Uwzględnia aktywne i zapisane warianty; konwersja używa aktywnego pliku.</span></span></span><select id="audioLibraryFormat"><option value="">Wszystkie formaty</option><option value="wav">WAV</option><option value="flac">FLAC</option><option value="ogg">OGG</option></select></label>
               <label><span class="label">SORTUJ</span><select id="audioLibrarySort"><option value="default">Domyślnie</option><option value="format_asc">Format A–Z</option><option value="format_desc">Format Z–A</option></select></label>
             </div>
             <div class="audio-library-loading" id="audioLibraryLoading" role="status" aria-live="polite" hidden>

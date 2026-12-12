@@ -39,6 +39,13 @@ const ui = {
   trimPreviewRequestId: 0,
   packageJobId: "",
   packageTimer: 0,
+  packageLogSequence: 0,
+  packageReleases: [],
+  packageHistoryRequestId: 0,
+  packageBuildJobs: [],
+  packageJobsRequestId: 0,
+  packageJobsRefreshTimer: 0,
+  packageReady: false,
   runtimeTimer: 0,
   runtimeRequestId: 0,
   serverLogTimer: 0,
@@ -1084,11 +1091,158 @@ function updateClearFiltersButton() {
 
 async function refreshPackageReadiness() {
   const data = await api("/api/package/readiness");
+  ui.packageReady = Boolean(data.ready);
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
   byId("packageReadiness").textContent = data.ready
     ? formatNumber(data.included) + " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded) + ". Można zbudować instalator."
     : "Do paczki: " + formatNumber(data.included) + " · cisza: " + formatNumber(data.silent) + " · brak tekstu: " + formatNumber(data.missing_text) + " · brak audio: " + formatNumber(data.missing_audio) + " · wykluczone: " + formatNumber(data.excluded) + ". " + blockerText;
-  byId("buildPackageButton").disabled = !data.ready || Boolean(ui.packageJobId);
+  updatePackageReleaseControls(data.ready);
+}
+
+function updatePackageReleaseControls(ready = ui.packageReady) {
+  const releaseType = byId("packageReleaseType").value;
+  const version = byId("packageVersion").value.trim();
+  const baseReleaseId = byId("packageBaseRelease").value;
+  const needsBaseRelease = releaseType === "update";
+  byId("packageBaseReleaseField").hidden = !needsBaseRelease;
+  byId("packageReleaseTypeHint").textContent = needsBaseRelease
+    ? "Aktualizacja jest pełnym, samodzielnym instalatorem. Możesz przejść bezpośrednio z wybranej wersji; wszystkie cztery komponenty i ich identyfikatory pozostają stałe."
+    : "Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech komponentów, dzięki czemu WeiDU może je aktualizować.";
+  byId("buildPackageButton").textContent = needsBaseRelease ? "Buduj pełną aktualizację" : "Buduj pełny instalator";
+  byId("buildPackageButton").disabled = !ready || Boolean(ui.packageJobId) || !/^\d+\.\d+\.\d+$/.test(version) || (needsBaseRelease && !baseReleaseId);
+}
+
+function nextPackageVersion(releases) {
+  if (!releases.length) return "0.1.0";
+  const latest = releases.reduce((current, release) => {
+    const version = String(release.version || "0.0.0").split(".").map(Number);
+    return version[0] > current[0] || (version[0] === current[0] && (version[1] > current[1] || (version[1] === current[1] && version[2] > current[2]))) ? version : current;
+  }, [0, 0, 0]);
+  const maxPart = 999999999;
+  if (latest[2] < maxPart) latest[2] += 1;
+  else if (latest[1] < maxPart) { latest[1] += 1; latest[2] = 0; }
+  else if (latest[0] < maxPart) { latest[0] += 1; latest[1] = 0; latest[2] = 0; }
+  return latest.join(".");
+}
+
+function renderPackageReleaseHistory() {
+  const filter = byId("packageHistoryFilter").value;
+  const releases = ui.packageReleases.filter((release) => filter === "all" || release.release_type === filter);
+  byId("packageReleaseCount").textContent = formatNumber(ui.packageReleases.length) + " wydań";
+  const baseSelect = byId("packageBaseRelease");
+  const currentBase = baseSelect.value;
+  baseSelect.innerHTML = '<option value="">Wybierz zapisane wydanie</option>' + ui.packageReleases.map((release) => '<option value="' + escapeHtml(release.id) + '">' + escapeHtml(release.version) + ' · ' + (release.release_type === "update" ? "aktualizacja" : "pełne") + '</option>').join("");
+  if (ui.packageReleases.some((release) => release.id === currentBase)) baseSelect.value = currentBase;
+  if (!byId("packageVersion").dataset.touched && !byId("packageVersion").value) byId("packageVersion").value = nextPackageVersion(ui.packageReleases);
+  if (!releases.length) {
+    byId("packageReleaseHistory").innerHTML = '<div class="audio-library-empty">Brak zapisanych wydań w tym widoku.</div>';
+    updatePackageReleaseControls();
+    return;
+  }
+  byId("packageReleaseHistory").innerHTML = releases.map((release) => {
+    const typeLabel = release.release_type === "update" ? "AKTUALIZACJA" : "PEŁNE WYDANIE";
+    const date = release.created_at ? new Date(release.created_at).toLocaleString(currentLocale()) : "Data nieznana";
+    const downloadUrl = "/api/package/download/" + encodeURIComponent(release.archive || "");
+    const updateButton = '<button type="button" class="button button-quiet" data-package-update-from="' + escapeHtml(release.id) + '">Utwórz aktualizację</button>';
+    return '<article class="mod-release-card"><div class="mod-release-card-heading"><div><span class="label">' + typeLabel + '</span><h4>v' + escapeHtml(release.version) + '</h4></div><span class="mod-release-size">' + formatAudioSize(release.bytes || 0) + '</span></div><div class="mod-release-metadata"><span>' + escapeHtml(date) + '</span><span>' + formatNumber(release.line_count || 0) + ' kwestii</span>' + (release.base_version ? '<span>Baza: v' + escapeHtml(release.base_version) + '</span>' : '') + '</div>' + (release.notes ? '<p>' + escapeHtml(release.notes) + '</p>' : '') + '<div class="mod-release-checksum">SHA-256 · ' + escapeHtml(String(release.sha256 || "").slice(0, 16)) + '…</div><div class="mod-release-actions"><a class="button button-quiet" href="' + downloadUrl + '">Pobierz ZIP</a>' + updateButton + '</div></article>';
+  }).join("");
+  byId("packageReleaseHistory").querySelectorAll("[data-package-update-from]").forEach((button) => button.addEventListener("click", () => {
+    const releaseId = button.dataset.packageUpdateFrom;
+    const release = ui.packageReleases.find((item) => item.id === releaseId);
+    if (!release) return;
+    byId("packageReleaseType").value = "update";
+    byId("packageBaseRelease").value = releaseId;
+    byId("packageVersion").value = nextPackageVersion(ui.packageReleases);
+    byId("packageVersion").dataset.touched = "";
+    updatePackageReleaseControls();
+    byId("packageVersion").focus();
+  }));
+  updatePackageReleaseControls();
+}
+
+async function refreshPackageReleases() {
+  const requestId = ++ui.packageHistoryRequestId;
+  byId("packageReleaseHistory").innerHTML = '<div class="audio-library-empty">Wczytuję historię wydań…</div>';
+  try {
+    const data = await api("/api/package/releases");
+    if (requestId !== ui.packageHistoryRequestId) return;
+    ui.packageReleases = data.releases || [];
+    if (!byId("packageVersion").dataset.touched) byId("packageVersion").value = nextPackageVersion(ui.packageReleases);
+    renderPackageReleaseHistory();
+  } catch (error) {
+    if (requestId !== ui.packageHistoryRequestId) return;
+    byId("packageReleaseHistory").innerHTML = '<div class="audio-library-empty">Nie udało się wczytać historii: ' + escapeHtml(error.message) + '</div>';
+  }
+}
+
+function renderPackageBuildJobs() {
+  const jobs = ui.packageBuildJobs;
+  byId("packageBuildJobCount").textContent = formatNumber(jobs.length) + " " + localizedText("nieukończonych zadań");
+  if (!jobs.length) {
+    byId("packageBuildJobs").innerHTML = '<div class="audio-library-empty">' + escapeHtml(localizedText("Brak aktywnych lub przerwanych kompilacji.")) + "</div>";
+    return;
+  }
+  const stateLabels = { queued: "Oczekuje", running: "W toku", cancelling: "Anulowanie…", cancelled: "Anulowana", failed: "Nieudana" };
+  const stageLabels = { queued: "Oczekuje na uruchomienie", preparing: "Sprawdzanie gotowości", building: "Przygotowywanie plików", manifest: "Weryfikacja manifestu", archiving: "Archiwizowanie", verifying: "Weryfikacja paczki", publishing: "Publikowanie wydania", cancelled: "Anulowano", failed: "Błąd kompilacji" };
+  byId("packageBuildJobs").innerHTML = jobs.map((job) => {
+    const active = ["queued", "running", "cancelling"].includes(job.state);
+    const progress = job.state === "completed" ? 100 : Math.min(99, Math.max(0, Math.round((Number(job.completed || 0) / Math.max(1, Number(job.total || 0))) * 90)));
+    const date = job.queued_at ? new Date(Number(job.queued_at) * 1000).toLocaleString(currentLocale()) : localizedText("Data nieznana");
+    const stage = job.state === "cancelling" ? "Anulowanie…" : stageLabels[job.stage] || stageLabels[job.state] || job.stage || "—";
+    const detail = job.error
+      ? `<p class="package-task-error">${escapeHtml(job.error)}</p>`
+      : job.current?.strref
+        ? `<p>${escapeHtml(localizedText("Aktualnie:"))} STRREF ${escapeHtml(job.current.strref)} · ${escapeHtml(job.current.speaker || "")}</p>`
+        : "";
+    const cancelButton = active
+      ? `<button type="button" class="button button-quiet" data-package-cancel="${escapeHtml(job.id)}" ${job.state === "cancelling" || job.stage === "publishing" ? "disabled" : ""}>${escapeHtml(localizedText(job.stage === "publishing" ? "Publikowanie · nie można anulować" : "Anuluj kompilację"))}</button>`
+      : `<button type="button" class="button button-danger" data-package-delete="${escapeHtml(job.id)}">${escapeHtml(localizedText("Usuń zadanie i pliki robocze"))}</button>`;
+    return `<article class="package-task-card" data-state="${escapeHtml(job.state)}"><div class="package-task-heading"><div><strong>v${escapeHtml(job.version || "—")}</strong><span>${escapeHtml(job.release_type === "update" ? localizedText("Aktualizacja") : localizedText("Pełne wydanie"))}</span></div><span class="package-task-state">${escapeHtml(localizedText(stateLabels[job.state] || job.state))}</span></div><div class="package-task-meta"><span>${escapeHtml(date)}</span><span>${escapeHtml(localizedText(stage))}</span><span>${formatNumber(job.completed || 0)} / ${formatNumber(job.total || 0)} ${escapeHtml(localizedText("kwestii"))}</span></div><div class="package-task-progress"><span style="width:${progress}%"></span></div>${detail}<div class="package-task-actions">${cancelButton}</div></article>`;
+  }).join("");
+  byId("packageBuildJobs").querySelectorAll("[data-package-cancel]").forEach((button) => button.addEventListener("click", () => cancelPackageBuild(button.dataset.packageCancel)));
+  byId("packageBuildJobs").querySelectorAll("[data-package-delete]").forEach((button) => button.addEventListener("click", () => deletePackageBuild(button.dataset.packageDelete)));
+}
+
+async function refreshPackageBuildJobs() {
+  const requestId = ++ui.packageJobsRequestId;
+  window.clearTimeout(ui.packageJobsRefreshTimer);
+  let data;
+  try {
+    data = await api("/api/package/jobs");
+  } catch (error) {
+    if (requestId === ui.packageJobsRequestId) {
+      byId("packageBuildJobCount").textContent = "—";
+      byId("packageBuildJobs").innerHTML = '<div class="audio-library-empty">' + escapeHtml(localizedText("Nie udało się wczytać zadań kompilacji: ")) + escapeHtml(error.message) + "</div>";
+    }
+    return;
+  }
+  if (requestId !== ui.packageJobsRequestId) return;
+  ui.packageBuildJobs = Array.isArray(data.jobs) ? data.jobs : [];
+  renderPackageBuildJobs();
+  if (ui.packageBuildJobs.some((job) => ["queued", "running", "cancelling"].includes(job.state))) {
+    ui.packageJobsRefreshTimer = window.setTimeout(() => refreshPackageBuildJobs().catch((error) => showToast(error.message, true)), 2000);
+  }
+}
+
+async function cancelPackageBuild(jobId) {
+  try {
+    await api("/api/package/build/" + encodeURIComponent(jobId) + "/cancel", { method: "POST" });
+    showToast("Przyjęto żądanie anulowania kompilacji.");
+    await refreshPackageBuildJobs();
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function deletePackageBuild(jobId) {
+  if (!window.confirm(localizedText("Usunąć zapis zadania i nieukończone pliki robocze?"))) return;
+  try {
+    await api("/api/package/build/" + encodeURIComponent(jobId), { method: "DELETE" });
+    showToast("Usunięto zapis nieudanej kompilacji.");
+    await refreshPackageBuildJobs();
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function initializePackageStudio() {
+  await Promise.all([refreshPackageReadiness(), refreshPackageReleases(), refreshPackageBuildJobs()]);
 }
 
 async function refreshCharacters() {
@@ -2483,11 +2637,26 @@ async function refreshServerLogs() {
 
 async function buildPackage() {
   try {
-    const result = await api("/api/package/build", { method: "POST" });
+    const releaseType = byId("packageReleaseType").value;
+    const payload = {
+      version: byId("packageVersion").value.trim(),
+      release_type: releaseType,
+      base_release_id: releaseType === "update" ? byId("packageBaseRelease").value : null,
+      notes: byId("packageReleaseNotes").value.trim(),
+    };
+    const result = await api("/api/package/build", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     ui.packageJobId = result.job_id;
+    ui.packageLogSequence = 0;
+    byId("packageBuildLog").replaceChildren();
+    byId("packageLogCount").textContent = "0 " + localizedText("zdarzeń");
+    byId("packageCurrent").textContent = localizedText("Oczekuję na bieżący etap…");
     byId("packageProgress").hidden = false;
-    byId("packageStatus").textContent = "Kompiluję instalator i archiwizuję pliki…";
+    byId("packageStage").textContent = "Przygotowuję wydanie…";
+    byId("packagePercent").textContent = "0%";
+    byId("packageStatus").textContent = "Wersja " + payload.version + " · pełny zakres projektu";
     byId("packageDownload").hidden = true;
+    updatePackageReleaseControls();
+    await refreshPackageBuildJobs();
     await pollPackageBuild();
   } catch (error) { showToast(error.message, true); }
 }
@@ -2496,29 +2665,88 @@ async function pollPackageBuild() {
   if (!ui.packageJobId) return;
   try {
     const job = await api("/api/package/build/" + encodeURIComponent(ui.packageJobId));
-    const percent = job.total ? Math.round((job.completed / job.total) * 100) : (job.state === "completed" ? 100 : 0);
+    const buildPercent = job.total ? Math.round((job.completed / job.total) * 90) : 0;
+    const stageProgress = { queued: 0, preparing: 0, building: buildPercent, manifest: 92, archiving: 96, verifying: 99, verified: 100 };
+    const percent = job.state === "completed" ? 100 : stageProgress[job.stage] ?? 0;
+    byId("packageProgress").dataset.state = job.state;
+    byId("packageProgress").dataset.stage = job.stage || job.state;
     byId("packageFill").style.width = percent + "%";
+    byId("packagePercent").textContent = percent + "%";
+    const stageLabels = { queued: "Oczekuję na kompilację…", preparing: "Sprawdzam snapshot wydania…", building: "Przygotowuję audio i pliki WeiDU…", manifest: "Weryfikuję manifest wydania…", archiving: "Archiwizuję pliki…", verifying: "Weryfikuję archiwum…", verified: "Wydanie gotowe" };
+    const stageLabel = localizedText(job.state === "cancelling" ? "Anulowanie kompilacji…" : stageLabels[job.stage] || stageLabels[job.state] || "Kompiluję paczkę…");
+    byId("packageStage").textContent = stageLabel;
+    byId("packageStatus").textContent = formatNumber(job.completed || 0) + " / " + formatNumber(job.total || 0) + " kwestii · v" + escapeHtml(job.version || "");
+    const current = job.current;
+    byId("packageCurrent").textContent = current?.strref
+      ? `${localizedText("Aktualnie przetwarzam:")} ${localizedText(String(current.group || ""))} · ${current.speaker} · STRREF ${current.strref} · ${current.resref}`
+      : `${localizedText("Etap:")} ${stageLabel}`;
+    renderPackageBuildLog(job);
     if (job.state === "completed") {
       ui.packageJobId = "";
-      byId("packageStatus").textContent = "Gotowe: " + job.archive;
+      byId("packageStage").textContent = "Wydanie gotowe";
+      byId("packageStatus").textContent = job.archive + " · SHA-256 " + String(job.sha256 || "").slice(0, 16) + "…";
       byId("packageDownload").href = job.download_url;
+      byId("packageDownload").textContent = "Pobierz v" + job.version + " · " + job.archive;
       byId("packageDownload").hidden = false;
-      showToast("Zbudowano polską paczkę audio.");
+      showToast("Zbudowano wydanie moda v" + job.version + ".");
       await refreshPackageReadiness();
+      await refreshPackageReleases();
+      await refreshPackageBuildJobs();
       return;
     }
     if (job.state === "failed") {
       ui.packageJobId = "";
+      byId("packageStage").textContent = "Kompilacja nie powiodła się";
       byId("packageStatus").textContent = "Błąd kompilacji: " + job.error;
       await refreshPackageReadiness();
+      await refreshPackageBuildJobs();
       return;
     }
-    byId("packageStatus").textContent = job.state === "queued" ? "Oczekuję na kompilację…" : "Kompiluję pliki paczki…";
-    ui.packageTimer = window.setTimeout(pollPackageBuild, 1200);
+    if (job.state === "cancelled") {
+      ui.packageJobId = "";
+      byId("packageStage").textContent = "Kompilacja anulowana";
+      byId("packageStatus").textContent = "Nieukończone pliki robocze zostały posprzątane.";
+      updatePackageReleaseControls();
+      await refreshPackageBuildJobs();
+      return;
+    }
+    ui.packageTimer = window.setTimeout(pollPackageBuild, 500);
   } catch (error) {
-    ui.packageTimer = window.setTimeout(pollPackageBuild, 2500);
+    if (error.status === 404) {
+      ui.packageJobId = "";
+      byId("packageProgress").dataset.state = "failed";
+      byId("packageStage").textContent = localizedText("Nie znaleziono zadania kompilacji");
+      byId("packageCurrent").textContent = localizedText("Zadanie kompilacji nie istnieje już. Nie można odzyskać jego postępu; uruchom budowanie ponownie.");
+      byId("packageStatus").textContent = localizedText("Poprzednie zadanie nie ma zapisanego wyniku.");
+      updatePackageReleaseControls();
+      showToast("Zadanie kompilacji nie istnieje już. Uruchom budowanie ponownie.", true);
+      return;
+    }
+    byId("packageCurrent").textContent = localizedText("Połączenie przerwane — ponawiam odczyt postępu…");
+    ui.packageTimer = window.setTimeout(pollPackageBuild, 1200);
     showToast(error.message, true);
   }
+}
+
+function renderPackageBuildLog(job) {
+  const entries = Array.isArray(job.events) ? job.events : [];
+  const list = byId("packageBuildLog");
+  const newEntries = entries.filter((entry) => Number(entry.id) > ui.packageLogSequence);
+  for (const entry of newEntries) {
+    list.querySelector(".package-build-log-empty")?.remove();
+    const item = document.createElement("li");
+    item.className = "package-build-log-entry" + (entry.level === "error" ? " is-error" : "");
+    const time = document.createElement("time");
+    time.textContent = entry.time || "";
+    const message = document.createElement("span");
+    message.textContent = localizedText(String(entry.message || ""));
+    item.append(time, message);
+    list.append(item);
+    ui.packageLogSequence = Math.max(ui.packageLogSequence, Number(entry.id) || 0);
+  }
+  while (list.children.length > 50) list.firstElementChild?.remove();
+  byId("packageLogCount").textContent = formatNumber(job.event_count || ui.packageLogSequence) + " " + localizedText("zdarzeń");
+  if (newEntries.length) list.scrollTop = list.scrollHeight;
 }
 
 function setGroup(groupId) {
@@ -2644,6 +2872,15 @@ byId("approveScopeButton").addEventListener("click", (event) => {
   reviewBulk(button.dataset.reviewScope, button.dataset.reviewScopeId, button.textContent);
 });
 byId("buildPackageButton").addEventListener("click", buildPackage);
+byId("packageVersion").addEventListener("input", () => {
+  byId("packageVersion").dataset.touched = "true";
+  updatePackageReleaseControls();
+});
+byId("packageReleaseType").addEventListener("change", updatePackageReleaseControls);
+byId("packageBaseRelease").addEventListener("change", updatePackageReleaseControls);
+byId("packageHistoryFilter").addEventListener("change", renderPackageReleaseHistory);
+byId("refreshPackageReleases").addEventListener("click", () => refreshPackageReleases().catch((error) => showToast(error.message, true)));
+byId("refreshPackageBuildJobs").addEventListener("click", () => refreshPackageBuildJobs());
 byId("previousPage").addEventListener("click", () => { ui.page = Math.max(1, ui.page - 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("nextPage").addEventListener("click", () => { ui.page = Math.min(ui.pages, ui.page + 1); refreshDialogues().catch((error) => showToast(error.message, true)); });
 byId("voiceUpload").addEventListener("change", (event) => uploadVoice(event.target.files[0]));
@@ -2803,10 +3040,12 @@ document.querySelectorAll("[data-studio-tab]").forEach((button) => {
     const voicesActive = ui.activeTab === "voices";
     const libraryActive = ui.activeTab === "voice-library";
     const audioToolsActive = ui.activeTab === "audio-tools";
-    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive;
+    const modBuildActive = ui.activeTab === "mod-build";
+    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || modBuildActive;
     byId("voiceSettingsView").hidden = !voicesActive;
     byId("voiceLibraryView").hidden = !libraryActive;
     byId("audioToolsView").hidden = !audioToolsActive;
+    byId("modBuildView").hidden = !modBuildActive;
     document.querySelectorAll("[data-studio-tab]").forEach((tab) => {
       const active = tab === button;
       tab.classList.toggle("active", active);
@@ -2817,6 +3056,7 @@ document.querySelectorAll("[data-studio-tab]").forEach((button) => {
     renderVoiceProfile();
     renderVoiceLibrary();
     if (audioToolsActive) initializeAudioTools();
+    if (modBuildActive) initializePackageStudio().catch((error) => showToast(error.message, true));
   });
 });
 byId("voiceTranscript").addEventListener("change", saveVoiceTranscript);

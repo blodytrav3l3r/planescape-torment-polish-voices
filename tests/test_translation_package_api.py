@@ -1,5 +1,8 @@
 import io
 import json
+import os
+import sys
+import threading
 import time
 import zipfile
 
@@ -361,6 +364,96 @@ def test_translation_change_invalidates_package_snapshot(monkeypatch, tmp_path):
     assert not server.package_text_state_matches(state)
 
 
+def test_package_build_events_keep_a_bounded_live_log_and_current_item(monkeypatch, tmp_path):
+    job_id = "a" * 32
+    monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: {"id": job_id, "state": "running", "events": [], "event_count": 0}})
+
+    for index in range(105):
+        server.record_package_job_event(job_id, f"event {index}", current={"strref": index})
+
+    job = server.PACKAGE_JOBS[job_id]
+    assert len(job["events"]) == server.PACKAGE_JOB_LOG_LIMIT
+    assert job["events"][0]["message"] == f"event {105 - server.PACKAGE_JOB_LOG_LIMIT}"
+    assert job["events"][-1]["message"] == "event 104"
+    assert job["current"] == {"strref": 104}
+
+
+def test_package_build_persists_current_item_at_progress_checkpoint(monkeypatch, tmp_path):
+    job_id = "b" * 32
+    monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: {"id": job_id, "state": "running", "completed": 25}})
+
+    server.update_package_job_current(job_id, {"strref": 1234, "speaker": "Dakkon"})
+
+    persisted = server.read_package_job(job_id)
+    assert persisted["current"] == {"strref": 1234, "speaker": "Dakkon"}
+
+
+def test_package_worker_monitor_failure_keeps_job_discoverable(monkeypatch, tmp_path):
+    job_id = "c" * 32
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    queued_job = {"id": job_id, "state": "queued", "queued_at": time.time()}
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: queued_job})
+    server.persist_package_job(queued_job)
+
+    class WorkerProcess:
+        pid = server.os.getpid()
+
+    class FailedMonitor:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("no monitor threads available")
+
+    monkeypatch.setattr(server.subprocess, "Popen", lambda *args, **kwargs: WorkerProcess())
+    monkeypatch.setattr(server.threading, "Thread", FailedMonitor)
+
+    server.start_package_worker(job_id)
+
+    assert server.read_package_job(job_id)["state"] == "queued"
+    assert (package_root / ".jobs" / f"{job_id}.log").is_file()
+
+
+def test_package_worker_monitor_constructor_failure_does_not_orphan_job(monkeypatch, tmp_path):
+    job_id = "d" * 32
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    queued_job = {"id": job_id, "state": "queued", "queued_at": time.time()}
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: queued_job})
+    server.persist_package_job(queued_job)
+
+    class WorkerProcess:
+        pid = server.os.getpid()
+
+    def fail_to_create_monitor(*args, **kwargs):
+        raise RuntimeError("no monitor resources available")
+
+    monkeypatch.setattr(server.subprocess, "Popen", lambda *args, **kwargs: WorkerProcess())
+    monkeypatch.setattr(server.threading, "Thread", fail_to_create_monitor)
+
+    server.start_package_worker(job_id)
+
+    assert server.read_package_job(job_id)["state"] == "queued"
+    assert (package_root / ".jobs" / f"{job_id}.log").is_file()
+
+
+def test_audio_change_invalidates_package_snapshot(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    line = next(line for line in server.LINES if line.get("canonical_for_package"))
+    audio = server.generated_path(line)
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"first audio")
+
+    snapshot = server.package_audio_snapshot([line])
+    audio.write_bytes(b"replacement audio")
+
+    assert not server.package_audio_snapshot_matches([line], snapshot)
+
+
 def test_placeholder_strref_can_be_excluded_from_package(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     line = next(line for line in server.LINES if line["strref"] == 2844)
@@ -393,7 +486,9 @@ def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_pat
     monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
     monkeypatch.setattr(server, "GENERATED_DIR", audio_root)
     monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {})
     monkeypatch.setattr(server, "WEIDU_EXE", weidu)
+    monkeypatch.setattr(server, "start_package_worker", lambda job_id: threading.Thread(target=server.build_package_archive, args=(job_id,), daemon=True).start())
     monkeypatch.setattr(server, "convert_game_audio", lambda source, destination: destination.write_bytes(source.read_bytes()))
     audio_path = server.generated_path(line)
     audio_path.parent.mkdir(parents=True)
@@ -401,14 +496,18 @@ def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_pat
     state = server.state_snapshot()
     server.audio_text_marker_path(line).write_text(json.dumps({"generation_sha256": server.generation_signature(line, line["polish_text"], state)}), encoding="utf-8")
 
-    started = server.start_package_build()
-    job_id = started["job_id"]
+    response = api_client().post("/api/package/build", json={"version": "0.2.0", "release_type": "full", "notes": "Pierwsze publiczne wydanie."}, headers={"Origin": "http://127.0.0.1:8765"})
+    assert response.status_code == 200
+    job_id = response.json()["job_id"]
     for _ in range(100):
         result = server.package_build_status(job_id)
         if result["state"] in {"completed", "failed"}:
             break
         time.sleep(0.02)
     assert result["state"] == "completed", result
+    event_messages = [event["message"] for event in result["events"]]
+    assert any("Rozpoczynam komponent: Towarzysze" in message for message in event_messages)
+    assert any("Wydanie v0.2.0 gotowe" in message for message in event_messages)
     download = server.download_package(result["download_url"].rsplit("/", 1)[-1])
 
     assert download.path.name == result["download_url"].rsplit("/", 1)[-1]
@@ -420,8 +519,245 @@ def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_pat
         assert "PST_PL_Voices/audio/companions/HA106497.WAV" in archive.namelist()
         tp2 = archive.read("setup-PST_PL_Voices.tp2").decode("utf-8")
         tra = archive.read("PST_PL_Voices/tra/pl_PL/companions.tra").decode("utf-8")
+        release_manifest = json.loads(archive.read("PST_PL_Voices/release-manifest.json"))
         assert "STRING_SET 2844 @2844" in tp2
+        assert 'VERSION ~v0.2.0~' in tp2
         assert "@2844 = ~Dakkon mówi po polsku.~ [HA106497]" in tra
+        assert release_manifest["version"] == "0.2.0"
+        assert release_manifest["notes"] == "Pierwsze publiczne wydanie."
+
+    release_response = api_client().get("/api/package/releases")
+    assert release_response.status_code == 200
+    assert release_response.json()["releases"][0]["version"] == "0.2.0"
+
+
+def test_update_release_requires_a_saved_base_and_a_higher_semver(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "package_readiness", lambda: {"ready": True, "included": 1})
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    (package_root / "releases.json").write_text(json.dumps({"schema_version": 1, "releases": [{"id": "base-id", "version": "1.4.2", "release_type": "full"}]}), encoding="utf-8")
+    client = api_client()
+    origin = {"Origin": "http://127.0.0.1:8765"}
+
+    missing_base = client.post("/api/package/build", json={"version": "1.4.3", "release_type": "update"}, headers=origin)
+    stale_version = client.post("/api/package/build", json={"version": "1.4.1", "release_type": "update", "base_release_id": "base-id"}, headers=origin)
+    bad_semver = client.post("/api/package/build", json={"version": "v1.4.3", "release_type": "full"}, headers=origin)
+    bad_type = client.post("/api/package/build", json={"version": "1.4.3", "release_type": []}, headers=origin)
+    huge_semver = client.post("/api/package/build", json={"version": "9" * 5000 + ".0.0", "release_type": "update", "base_release_id": "base-id"}, headers=origin)
+
+    assert missing_base.status_code == 400
+    assert stale_version.status_code == 400
+    assert bad_semver.status_code == 400
+    assert bad_type.status_code == 400
+    assert huge_semver.status_code == 400
+
+
+def test_package_build_isolated_worker_failure_stays_visible_to_api(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {})
+    monkeypatch.setattr(server, "package_readiness", lambda: {"ready": True, "included": 1})
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    launched = {}
+    actual_popen = server.subprocess.Popen
+
+    def fake_popen(command, **kwargs):
+        launched["command"] = command
+        return actual_popen([sys.executable, "-c", "raise SystemExit(17)"], **kwargs)
+
+    monkeypatch.setattr(server.subprocess, "Popen", fake_popen)
+    response = api_client().post("/api/package/build", json={"version": "1.0.0"}, headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+    job_id = response.json()["job_id"]
+    assert launched["command"][-2:] == ["app.package_worker", job_id]
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {})
+    failed = api_client().get(f"/api/package/build/{job_id}")
+    for _ in range(100):
+        if failed.json()["state"] == "failed":
+            break
+        time.sleep(0.01)
+        failed = api_client().get(f"/api/package/build/{job_id}")
+    assert failed.status_code == 200
+    assert failed.json()["state"] == "failed"
+    assert "17" in failed.json()["error"]
+
+
+def test_package_build_rolls_back_job_if_worker_cannot_start(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {})
+    monkeypatch.setattr(server, "package_readiness", lambda: {"ready": True, "included": 1})
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+
+    def fail_to_start(*args, **kwargs):
+        raise OSError("worker process unavailable")
+
+    monkeypatch.setattr(server.subprocess, "Popen", fail_to_start)
+    response = api_client().post("/api/package/build", json={"version": "1.0.0"}, headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 503
+    assert not any(job["state"] == "queued" for job in server.PACKAGE_JOBS.values())
+
+
+def test_package_build_rolls_back_job_if_initial_persistence_fails(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {})
+    monkeypatch.setattr(server, "package_readiness", lambda: {"ready": True, "included": 1})
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    def fail_to_persist(job):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(server, "persist_package_job", fail_to_persist)
+
+    response = api_client().post("/api/package/build", json={"version": "1.0.0"}, headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 503
+    assert server.PACKAGE_JOBS == {}
+    assert not list((package_root / ".jobs").glob("*.json"))
+
+
+def test_package_build_job_list_shows_incomplete_jobs_only(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    jobs = [
+        {"id": "1" * 32, "state": "running", "queued_at": time.time()},
+        {"id": "2" * 32, "state": "failed", "queued_at": time.time() - 1},
+        {"id": "3" * 32, "state": "completed", "queued_at": time.time() - 2},
+    ]
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job["id"]: job for job in jobs})
+    for job in jobs:
+        server.persist_package_job(job)
+
+    response = api_client().get("/api/package/jobs")
+
+    assert response.status_code == 200
+    assert {job["state"] for job in response.json()["jobs"]} == {"running", "failed"}
+
+
+def test_cancel_package_build_marks_job_and_writes_worker_signal(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    job_id = "4" * 32
+    job = {"id": job_id, "state": "running", "stage": "building", "queued_at": time.time(), "worker_pid": os.getpid()}
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: job})
+    server.persist_package_job(job)
+
+    response = api_client().post(f"/api/package/build/{job_id}/cancel", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+    assert response.json()["state"] == "cancelling"
+    assert server.package_job_cancel_path(job_id).is_file()
+    assert server.read_package_job(job_id)["state"] == "cancelling"
+
+
+def test_cannot_cancel_package_after_publication_starts(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
+    job_id = "5" * 32
+    job = {"id": job_id, "state": "running", "stage": "publishing", "queued_at": time.time(), "worker_pid": os.getpid()}
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: job})
+    server.persist_package_job(job)
+
+    response = api_client().post(f"/api/package/build/{job_id}/cancel", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 409
+    assert not server.package_job_cancel_path(job_id).exists()
+
+
+def test_cancelled_package_build_cleans_staging_and_keeps_terminal_status(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    job_id = "6" * 32
+    job = {"id": job_id, "state": "cancelling", "stage": "building", "queued_at": time.time(), "worker_pid": os.getpid()}
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: job})
+    server.persist_package_job(job)
+    server.package_job_cancel_path(job_id).write_text("cancel\n", encoding="ascii")
+    work_dir = package_root / f".build-{job_id}"
+    work_dir.mkdir(parents=True)
+    (work_dir / "partial.bin").write_bytes(b"partial")
+
+    server.build_package_archive(job_id)
+
+    assert server.read_package_job(job_id)["state"] == "cancelled"
+    assert not work_dir.exists()
+
+
+def test_delete_failed_package_build_removes_only_job_artifacts(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    job_id = "7" * 32
+    job = {"id": job_id, "state": "failed", "queued_at": time.time(), "worker_pid": None}
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: job})
+    server.persist_package_job(job)
+    server.package_jobs_directory().mkdir(parents=True, exist_ok=True)
+    (server.package_jobs_directory() / f"{job_id}.log").write_text("worker failed", encoding="utf-8")
+    server.package_job_cancel_path(job_id).write_text("cancel\n", encoding="ascii")
+    server.package_job_publish_lock_path(job_id).write_bytes(b"\0")
+    work_dir = package_root / f".build-{job_id}"
+    work_dir.mkdir(parents=True)
+    (work_dir / "partial.bin").write_bytes(b"partial")
+    unrelated_release = package_root / "PST_PL_Voices_20260101_000000_000000.zip"
+    unrelated_release.write_bytes(b"keep")
+
+    response = api_client().delete(f"/api/package/build/{job_id}", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+    assert response.json()["deleted"]
+    assert not server.package_job_file_path(job_id).exists()
+    assert not server.package_job_cancel_path(job_id).exists()
+    assert not (server.package_jobs_directory() / f"{job_id}.log").exists()
+    assert not server.package_job_publish_lock_path(job_id).exists()
+    assert not work_dir.exists()
+    assert unrelated_release.read_bytes() == b"keep"
+
+
+def test_active_package_build_cannot_be_deleted(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
+    job_id = "8" * 32
+    job = {"id": job_id, "state": "running", "queued_at": time.time(), "worker_pid": os.getpid()}
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: job})
+    server.persist_package_job(job)
+
+    response = api_client().delete(f"/api/package/build/{job_id}", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 409
+    assert server.read_package_job(job_id)["state"] == "running"
+
+
+def test_worker_persists_pid_before_server_import(monkeypatch, tmp_path):
+    import json
+
+    from app import package_worker
+
+    job_id = "a" * 32
+    project_root = tmp_path / "project"
+    jobs_dir = project_root / "generated" / "packages" / ".jobs"
+    jobs_dir.mkdir(parents=True)
+    job_path = jobs_dir / f"{job_id}.json"
+    job_path.write_text(json.dumps({"id": job_id, "state": "queued"}), encoding="utf-8")
+    fake_worker_path = project_root / "app" / "package_worker.py"
+    monkeypatch.setattr(package_worker, "__file__", str(fake_worker_path))
+
+    assert package_worker.persist_worker_pid(job_id)
+    persisted = json.loads(job_path.read_text(encoding="utf-8"))
+    assert persisted["worker_pid"] == os.getpid()
+    assert persisted["state"] == "queued"
 
 
 def test_long_source_resrefs_shorten_without_collisions():
@@ -446,6 +782,21 @@ def test_game_audio_conversion_matches_source_mod_format(tmp_path):
 
     assert destination.read_bytes()[:4] == b"OggS"
     assert (info.format, info.subtype, info.samplerate, info.channels) == ("OGG", "VORBIS", 22050, 1)
+
+
+def test_game_audio_conversion_copies_ogg_already_in_package_format(tmp_path):
+    import numpy
+    import soundfile
+
+    source = tmp_path / "generated.ogg"
+    destination = tmp_path / "resource.WAV"
+    samples = numpy.linspace(-0.4, 0.4, 22050, dtype=numpy.float32)
+    soundfile.write(source, samples, 22050, format="OGG", subtype="VORBIS")
+    original_bytes = source.read_bytes()
+
+    server.convert_game_audio(source, destination)
+
+    assert destination.read_bytes() == original_bytes
 
 
 def test_delete_voice_sample_removes_candidate_but_keeps_active_voice(monkeypatch, tmp_path):

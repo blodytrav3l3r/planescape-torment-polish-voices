@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr
 import gc
 import hashlib
 import ipaddress
@@ -16,16 +16,18 @@ import re
 import shutil
 import sys
 import struct
+import subprocess
 import tempfile
 import threading
 import unicodedata
 import uuid
 import zipfile
+import ctypes
 from collections import deque
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from time import perf_counter, time
+from time import perf_counter, sleep, time
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
@@ -56,6 +58,8 @@ GAME_ROOT_AT_START = configured_path(CONFIG, "game", "root", CONFIG_DIR, "../gam
 PENDING_GAME_ROOT = GAME_ROOT_AT_START
 GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
 PACKAGE_DIR = ROOT / "generated" / "packages"
+PACKAGE_RELEASE_LOCK = threading.RLock()
+PACKAGE_JOB_LOG_LIMIT = 80
 RUNTIME_STATS_PATH = Path(os.environ.get("PST_TEST_RUNTIME_STATS_PATH", ROOT / "manifests" / "generated" / "runtime-stats.json")).expanduser().resolve()
 VERSION_PATH = ROOT / "VERSION"
 WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
@@ -1442,6 +1446,337 @@ def package_resref(line: dict[str, Any]) -> str:
     return PACKAGE_RESREF_ALIASES.get(source_resref, source_resref[:8])
 
 
+def package_release_history() -> list[dict[str, Any]]:
+    history_path = PACKAGE_DIR / "releases.json"
+    if not history_path.is_file():
+        return []
+    try:
+        payload = json.loads(history_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError("Nie można odczytać historii wydań moda.") from error
+    releases = payload.get("releases") if isinstance(payload, dict) else None
+    if not isinstance(releases, list) or not all(isinstance(item, dict) for item in releases):
+        raise RuntimeError("Nieprawidłowy format historii wydań moda.")
+    return releases
+
+
+@contextmanager
+def package_process_file_lock(lock_path: Path) -> Iterator[None]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as handle:
+        acquired = False
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                if os.fstat(handle.fileno()).st_size == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                while not acquired:
+                    try:
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        acquired = True
+                    except OSError:
+                        sleep(0.05)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                acquired = True
+            yield
+        finally:
+            if acquired:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def package_release_process_lock() -> Iterator[None]:
+    with package_process_file_lock(PACKAGE_DIR / ".release-history.lock"):
+        yield
+
+
+def package_job_publish_lock_path(job_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise ValueError("Nieprawidłowy identyfikator zadania kompilacji.")
+    return package_jobs_directory() / f"{job_id}.publish.lock"
+
+
+def package_build_publish_lock(job_id: str):
+    return package_process_file_lock(package_job_publish_lock_path(job_id))
+
+
+def save_package_release(release: dict[str, Any]) -> None:
+    PACKAGE_DIR.mkdir(parents=True, exist_ok=True)
+    with PACKAGE_RELEASE_LOCK, package_release_process_lock():
+        releases = package_release_history()
+        if any(item.get("version") == release["version"] for item in releases):
+            raise RuntimeError("To wydanie moda o tym numerze już istnieje.")
+        payload = json.dumps({"schema_version": 1, "releases": [*releases, release]}, ensure_ascii=False, indent=2)
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=PACKAGE_DIR, prefix=".releases-", suffix=".json.tmp", delete=False) as handle:
+                temporary_path = Path(handle.name)
+                handle.write(payload + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary_path, PACKAGE_DIR / "releases.json")
+        except OSError as error:
+            raise RuntimeError("Nie udało się bezpiecznie zapisać historii wydań moda.") from error
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+
+
+def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
+    version = payload.get("version", "0.1.0")
+    notes = payload.get("notes", "")
+    release_type = payload.get("release_type", "full")
+    base_release_id = payload.get("base_release_id")
+    semver_pattern = r"(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})"
+    if not isinstance(version, str) or not re.fullmatch(semver_pattern, version):
+        raise HTTPException(status_code=400, detail="Wersja moda musi mieć format semver, np. 1.2.3.")
+    if not isinstance(notes, str) or len(notes) > 4000:
+        raise HTTPException(status_code=400, detail="Opis wydania może mieć maksymalnie 4000 znaków.")
+    if not isinstance(release_type, str) or release_type not in {"full", "update"}:
+        raise HTTPException(status_code=400, detail="Nieobsługiwany typ wydania.")
+    with PACKAGE_RELEASE_LOCK, package_release_process_lock():
+        releases = package_release_history()
+    if any(item.get("version") == version for item in releases):
+        raise HTTPException(status_code=409, detail="To wydanie moda o tym numerze już istnieje.")
+    base_release = None
+    if release_type == "update":
+        if not isinstance(base_release_id, str) or not base_release_id:
+            raise HTTPException(status_code=400, detail="Wybierz wydanie bazowe aktualizacji.")
+        base_release = next((item for item in releases if item.get("id") == base_release_id), None)
+        if base_release is None:
+            raise HTTPException(status_code=404, detail="Nie znaleziono wydania bazowego.")
+        base_version = base_release.get("version")
+        if not isinstance(base_version, str) or not re.fullmatch(semver_pattern, base_version):
+            raise HTTPException(status_code=409, detail="Wydanie bazowe ma nieprawidłowy numer wersji.")
+        if tuple(map(int, version.split("."))) <= tuple(map(int, base_version.split("."))):
+            raise HTTPException(status_code=400, detail="Wersja aktualizacji musi być wyższa od wersji bazowej.")
+    return {"version": version, "notes": notes.strip(), "release_type": release_type, "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None}
+
+
+def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list[dict[str, Any]], state: dict[str, Any], job_id: str | None = None) -> dict[str, Any]:
+    files = []
+    for path in sorted(work_dir.rglob("*")):
+        if job_id is not None:
+            check_package_build_cancelled(job_id)
+        if not path.is_file() or path.name == "release-manifest.json":
+            continue
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+        files.append({"path": path.relative_to(work_dir).as_posix(), "bytes": path.stat().st_size, "sha256": digest.hexdigest()})
+    lines = [{
+        "strref": line["strref"],
+        "resref": package_resref(line),
+        "group_id": line["group_id"],
+        "text_sha256": hashlib.sha256(effective_polish_text(line, state).encode("utf-8")).hexdigest(),
+    } for line in rows]
+    return {
+        "schema_version": 1,
+        "mod_id": "PST_PL_Voices",
+        **release,
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "components": ["companions", "key_npcs", "side_npcs", "minor_npcs"],
+        "audio_output": {"format": "OGG Vorbis", "sample_rate": 22050, "channels": 1, "extension": ".WAV"},
+        "line_count": len(rows),
+        "lines": lines,
+        "files": files,
+    }
+
+
+def record_package_job_event(
+    job_id: str,
+    message: str | None,
+    *,
+    level: str = "info",
+    stage: str | None = None,
+    current: dict[str, Any] | None = None,
+    completed: int | None = None,
+) -> None:
+    with JOB_LOCK:
+        job = PACKAGE_JOBS[job_id]
+        event_count = int(job.get("event_count", 0))
+        events = list(job.get("events", []))
+        if message is not None:
+            event_count += 1
+            events.append({"id": event_count, "time": datetime.now().astimezone().strftime("%H:%M:%S"), "level": level, "message": message})
+        update = {**job, "event_count": event_count, "events": events[-PACKAGE_JOB_LOG_LIMIT:]}
+        if stage is not None:
+            update["stage"] = stage
+        if current is not None:
+            update["current"] = current
+        if completed is not None:
+            update["completed"] = completed
+        PACKAGE_JOBS[job_id] = update
+        persist_package_job(update)
+
+
+def update_package_job_current(job_id: str, current: dict[str, Any]) -> None:
+    with JOB_LOCK:
+        update = {**PACKAGE_JOBS[job_id], "current": current}
+        PACKAGE_JOBS[job_id] = update
+        if int(update.get("completed", 0)) % 25 == 0:
+            persist_package_job(update)
+
+
+def package_jobs_directory() -> Path:
+    return PACKAGE_DIR / ".jobs"
+
+
+class PackageBuildCancelled(Exception):
+    """Raised when a build worker observes a cancellation request."""
+
+
+def package_job_file_path(job_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise ValueError("Nieprawidłowy identyfikator zadania kompilacji.")
+    return package_jobs_directory() / f"{job_id}.json"
+
+
+def package_job_cancel_path(job_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise ValueError("Nieprawidłowy identyfikator zadania kompilacji.")
+    return package_jobs_directory() / f"{job_id}.cancel"
+
+
+def check_package_build_cancelled(job_id: str) -> None:
+    if package_job_cancel_path(job_id).is_file():
+        raise PackageBuildCancelled("Kompilacja została anulowana przez użytkownika.")
+
+
+def persist_package_job(job: dict[str, Any]) -> None:
+    path = package_job_file_path(str(job["id"]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=path.parent, prefix=f".{job['id']}.", suffix=".tmp", delete=False) as handle:
+            temporary_path = Path(handle.name)
+            json.dump(job, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+
+
+def read_package_job(job_id: str) -> dict[str, Any] | None:
+    try:
+        return json.loads(package_job_file_path(job_id).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def package_process_is_running(process_id: Any) -> bool:
+    if not isinstance(process_id, int) or process_id <= 0:
+        return False
+    if os.name == "nt":
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        kernel.WaitForSingleObject.restype = ctypes.c_ulong
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.CloseHandle.restype = ctypes.c_int
+        handle = kernel.OpenProcess(0x00100000, False, process_id)
+        if not handle:
+            return False
+        try:
+            return kernel.WaitForSingleObject(handle, 0) == 0x00000102
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(process_id, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def recover_interrupted_package_job(job: dict[str, Any]) -> dict[str, Any]:
+    if job.get("state") not in {"queued", "running", "cancelling"}:
+        return job
+    process_id = job.get("worker_pid")
+    cancellation_requested = package_job_cancel_path(str(job["id"])).is_file()
+    if process_id is None and time() - float(job.get("queued_at", time())) < 30:
+        return {**job, "state": "cancelling"} if cancellation_requested else job
+    if package_process_is_running(process_id):
+        return {**job, "state": "cancelling"} if cancellation_requested else job
+    if cancellation_requested or job.get("state") == "cancelling":
+        cancelled = {**job, "state": "cancelled", "stage": "cancelled", "finished_at": time()}
+        PACKAGE_JOBS[str(job["id"])] = cancelled
+        persist_package_job(cancelled)
+        return cancelled
+    error = "Proces kompilacji zakończył się przed zapisaniem wyniku. Uruchom budowanie ponownie."
+    failed = {**job, "state": "failed", "error": error}
+    PACKAGE_JOBS[str(job["id"])] = failed
+    persist_package_job(failed)
+    return failed
+
+
+def refresh_package_jobs() -> None:
+    directory = package_jobs_directory()
+    if not directory.is_dir():
+        return
+    for path in directory.glob("*.json"):
+        job_id = path.stem
+        if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+            continue
+        job = read_package_job(job_id)
+        if job:
+            PACKAGE_JOBS[job_id] = recover_interrupted_package_job(job)
+
+
+def monitor_package_worker(job_id: str, process: subprocess.Popen[Any]) -> None:
+    return_code = process.wait()
+    with JOB_LOCK:
+        job = read_package_job(job_id) or PACKAGE_JOBS.get(job_id)
+        if not job or job["state"] not in {"queued", "running"}:
+            return
+        PACKAGE_JOBS[job_id] = job
+    message = f"Proces kompilacji zakończył się przed zapisaniem wyniku (kod {return_code})."
+    LOGGER.error("%s Id zadania: %s", message, job_id)
+    record_package_job_event(job_id, message, level="error", current={})
+    with JOB_LOCK:
+        failed = {**PACKAGE_JOBS[job_id], "state": "failed", "error": message}
+        PACKAGE_JOBS[job_id] = failed
+        persist_package_job(failed)
+
+
+def start_package_worker(job_id: str) -> None:
+    log_path = package_jobs_directory() / f"{job_id}.log"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with log_path.open("ab") as log_file:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "app.package_worker", job_id],
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
+    try:
+        monitor = threading.Thread(target=monitor_package_worker, args=(job_id, process), name=f"package-monitor-{job_id[:8]}", daemon=True)
+        monitor.start()
+    except Exception as error:
+        LOGGER.warning("Nie udało się uruchomić monitora zadania %s; status będzie odczytywany z pliku zadania: %s", job_id, error)
+
+
 def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
     state = state or state_snapshot()
     rows = canonical_package_lines()
@@ -1479,28 +1814,34 @@ def package_readiness(state: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"total": len(rows), "included": len(included), "excluded": len(rows) - len(included), "silent": sum(is_silent_strref(line, state) for line in included), "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
 
 
-def write_package_scaffold(work_dir: Path) -> tuple[Path, Path, Path, list[str]]:
+def write_package_scaffold(work_dir: Path, version: str = "0.1") -> tuple[Path, Path, Path, list[str]]:
     root = work_dir / "PST_PL_Voices"
     audio_root = root / "audio"
     tra_root = root / "tra" / "pl_PL"
     tra_root.mkdir(parents=True)
     (work_dir / "setup-PST_PL_Voices.exe").write_bytes(WEIDU_EXE.read_bytes())
     (tra_root / "setup.tra").write_text("@1 = ~Towarzysze~\n@2 = ~Ważni NPC~\n@3 = ~NPC poboczni~\n@4 = ~NPC pomniejsi~\n", encoding="utf-8")
-    tp2 = ["BACKUP ~PST_PL_Voices/backup~", "AUTHOR ~Polski dubbing fanowski~", "VERSION ~v0.1~", "LANGUAGE ~Polski~ ~pl_PL~ ~PST_PL_Voices/tra/pl_PL/setup.tra~", ""]
+    tp2 = ["BACKUP ~PST_PL_Voices/backup~", "AUTHOR ~Polski dubbing fanowski~", f"VERSION ~v{version}~", "LANGUAGE ~Polski~ ~pl_PL~ ~PST_PL_Voices/tra/pl_PL/setup.tra~", ""]
     return audio_root, tra_root, work_dir, tp2
 
 
 def write_package_component(group_id: str, component: int, rows: list[dict[str, Any]], state: dict[str, Any], roots: tuple[Path, Path, Path, list[str]], job_id: str) -> None:
     audio_root, tra_root, work_dir, tp2 = roots
     group_rows = sorted((line for line in rows if line["group_id"] == group_id), key=lambda item: item["strref"])
+    group_names = {"companions": "Towarzysze", "key_npcs": "Ważni NPC", "side_npcs": "NPC poboczni", "minor_npcs": "NPC pomniejsi"}
+    group_name = group_names[group_id]
+    record_package_job_event(job_id, f"Rozpoczynam komponent: {group_name} ({len(group_rows)} kwestii).", stage="building", current={})
     tp2.extend([f"BEGIN @{component}", f"COPY ~PST_PL_Voices/audio/{group_id}~ ~override~", f"LOAD_TRA ~PST_PL_Voices/tra/pl_PL/{group_id}.tra~"])
     tra_lines = []
     copied_resrefs: set[str] = set()
     group_audio = audio_root / group_id
     group_audio.mkdir(parents=True, exist_ok=True)
     for line in group_rows:
+        check_package_build_cancelled(job_id)
         strref = line["strref"]
         resref = package_resref(line)
+        current = {"group": group_name, "speaker": line["speaker_name"], "strref": strref, "resref": resref}
+        update_package_job_current(job_id, current)
         text = effective_polish_text(line, state).replace("~", "~~")
         silent_audio = is_silent_strref(line, state)
         if not silent_audio and not audio_ready_for_package(line, state):
@@ -1515,14 +1856,26 @@ def write_package_component(group_id: str, component: int, rows: list[dict[str, 
                 convert_game_audio(active_generated_path(line), destination)
             copied_resrefs.add(resref)
         with JOB_LOCK:
-            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "completed": PACKAGE_JOBS[job_id]["completed"] + 1}
+            job = PACKAGE_JOBS[job_id]
+            completed = job["completed"] + 1
+            total = PACKAGE_JOBS[job_id]["total"]
+            PACKAGE_JOBS[job_id] = {**job, "completed": completed}
+        if completed % 25 == 0 or completed == total:
+            record_package_job_event(job_id, f"Przetworzono {completed} / {total} kwestii; ostatnia: {line['speaker_name']}, STRREF {strref}.")
     (tra_root / f"{group_id}.tra").write_text("\n".join(tra_lines) + "\n", encoding="utf-8")
     tp2.append("")
+    record_package_job_event(job_id, f"Komponent gotowy: {group_name}.", current={})
 
 
 def convert_game_audio(source: Path, destination: Path) -> None:
-    import numpy
     import soundfile
+
+    source_info = soundfile.info(source)
+    if source_info.format == "OGG" and source_info.samplerate == 22050 and source_info.channels == 1:
+        shutil.copyfile(source, destination)
+        return
+
+    import numpy
     from scipy.signal import resample_poly
 
     audio, sample_rate = soundfile.read(source, dtype="float32", always_2d=True)
@@ -1538,21 +1891,27 @@ def write_silent_game_audio(destination: Path) -> None:
     sf.write(destination, numpy.zeros(2205, dtype=numpy.float32), 22050, format="OGG", subtype="VORBIS")
 
 
-def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str) -> None:
-    roots = write_package_scaffold(work_dir)
+def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1") -> None:
+    roots = write_package_scaffold(work_dir, version)
     for group_id, component in (("companions", 1), ("key_npcs", 2), ("side_npcs", 3), ("minor_npcs", 4)):
         write_package_component(group_id, component, rows, state, roots, job_id)
     _, _, _, tp2 = roots
     (work_dir / "setup-PST_PL_Voices.tp2").write_text("\n".join(tp2), encoding="utf-8")
 
 
-def archive_package(work_dir: Path) -> Path:
+def archive_package(work_dir: Path, job_id: str | None = None) -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     archive = PACKAGE_DIR / f"PST_PL_Voices_{stamp}.zip"
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as output:
-        for path in sorted(work_dir.rglob("*")):
-            if path.is_file():
-                output.write(path, path.relative_to(work_dir).as_posix())
+    try:
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as output:
+            for path in sorted(work_dir.rglob("*")):
+                if job_id is not None:
+                    check_package_build_cancelled(job_id)
+                if path.is_file():
+                    output.write(path, path.relative_to(work_dir).as_posix())
+    except Exception:
+        archive.unlink(missing_ok=True)
+        raise
     return archive
 
 
@@ -1565,6 +1924,7 @@ def cleanup_package_workdir(work_dir: Path, job_id: str) -> None:
         LOGGER.warning("Nie udało się usunąć stagingu paczki %s: %s", job_id, error)
         with JOB_LOCK:
             PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "cleanup_warning": str(error)}
+            persist_package_job(PACKAGE_JOBS[job_id])
 
 
 def validated_game_root(raw_path: Any) -> Path:
@@ -1652,9 +2012,12 @@ def write_local_game_root(game_root: Path) -> None:
 def project_jobs_active() -> bool:
     with AUDIO_CONVERSION_LOCK:
         conversion_active = any(job["state"] in ACTIVE_GENERATION_STATES for job in AUDIO_CONVERSION_JOBS.values())
+    with JOB_LOCK:
+        refresh_package_jobs()
+        package_build_active = any(job["state"] in {"queued", "running", "cancelling"} for job in PACKAGE_JOBS.values())
     return (
         any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values())
-        or any(job["state"] in {"queued", "running"} for job in PACKAGE_JOBS.values())
+        or package_build_active
         or any(job["state"] in {"queued", "running"} for job in AUDIO_VERSION_DELETION_JOBS.values())
         or any(job["state"] in {"queued", "running"} for job in AUDIO_VERSION_SELECTION_JOBS.values())
         or conversion_active
@@ -1669,30 +2032,116 @@ def package_text_state_matches(state: dict[str, Any]) -> bool:
     )
 
 
+def package_audio_snapshot(rows: list[dict[str, Any]]) -> list[tuple[int, str, int, int, int]]:
+    snapshot = []
+    for line in rows:
+        path = active_generated_path(line).resolve()
+        try:
+            stat = path.stat()
+        except OSError:
+            snapshot.append((line["strref"], str(path), -1, -1, -1))
+            continue
+        snapshot.append((line["strref"], str(path), stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ino", 0)))
+    return snapshot
+
+
+def package_audio_snapshot_matches(rows: list[dict[str, Any]], snapshot: list[tuple[int, str, int, int, int]]) -> bool:
+    return package_audio_snapshot(rows) == snapshot
+
+
 def build_package_archive(job_id: str) -> None:
     work_dir = PACKAGE_DIR / f".build-{job_id}"
+    archive: Path | None = None
+    failure: Exception | None = None
+    cancelled = False
+    release_published = False
     try:
         with JOB_LOCK:
-            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "running"}
+            job = copy.deepcopy(read_package_job(job_id) or PACKAGE_JOBS[job_id])
+            PACKAGE_JOBS[job_id] = {**job, "worker_pid": os.getpid()}
+            if job.get("state") != "cancelling":
+                PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "running"}
+            persist_package_job(PACKAGE_JOBS[job_id])
+        check_package_build_cancelled(job_id)
+        record_package_job_event(job_id, "Uruchomiono budowanie wydania. Sprawdzam gotowość projektu.", stage="preparing", current={})
         with GENERATION_LOCK:
+            check_package_build_cancelled(job_id)
             state = state_snapshot()
             rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
             readiness = package_readiness(state)
             if not readiness["ready"]:
                 raise RuntimeError("Paczka nie jest gotowa: " + "; ".join(blocker["message"] for blocker in readiness["blockers"]))
+            audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)])
+            record_package_job_event(job_id, f"Kontrola gotowości zakończona: {len(rows)} kwestii do umieszczenia.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
-            write_package_sources(work_dir, rows, state, job_id)
-            if not package_text_state_matches(state):
-                raise RuntimeError("Teksty lub wykluczenia zmieniły się podczas kompilacji. Uruchom ją ponownie.")
-            archive = archive_package(work_dir)
-        with JOB_LOCK:
-            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "completed", "completed": len(rows), "archive": archive.name, "download_url": "/api/package/download/" + archive.name}
+            release = {key: job[key] for key in ("version", "release_type", "base_release_id", "base_version", "notes")}
+            record_package_job_event(job_id, "Przygotowuję pliki instalatora WeiDU.", stage="building", current={}, completed=0)
+            write_package_sources(work_dir, rows, state, job_id, release["version"])
+            if not package_text_state_matches(state) or not package_audio_snapshot_matches([line for line in rows if not is_silent_strref(line, state)], audio_snapshot):
+                raise RuntimeError("Teksty, wykluczenia lub pliki audio zmieniły się podczas kompilacji. Uruchom ją ponownie.")
+            check_package_build_cancelled(job_id)
+            record_package_job_event(job_id, "Tworzę manifest wydania i weryfikuję sumy plików.", stage="manifest", current={})
+            manifest = package_release_manifest(work_dir, release, rows, state, job_id)
+            manifest_path = work_dir / "PST_PL_Voices" / "release-manifest.json"
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            check_package_build_cancelled(job_id)
+            record_package_job_event(job_id, "Archiwizuję instalator ZIP.", stage="archiving", current={})
+            archive = archive_package(work_dir, job_id)
+        record_package_job_event(job_id, "Obliczam sumę SHA-256 archiwum.", stage="verifying", current={})
+        digest = hashlib.sha256()
+        with archive.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                check_package_build_cancelled(job_id)
+                digest.update(block)
+        download_url = "/api/package/download/" + archive.name
+        release_record = {
+            "id": job_id,
+            **release,
+            "created_at": manifest["created_at"],
+            "line_count": len(rows),
+            "bytes": archive.stat().st_size,
+            "sha256": digest.hexdigest(),
+            "archive": archive.name,
+            "download_url": download_url,
+        }
+        with package_build_publish_lock(job_id):
+            record_package_job_event(job_id, "Publikuję zweryfikowane wydanie.", stage="publishing", current={})
+            check_package_build_cancelled(job_id)
+            save_package_release(release_record)
+            release_published = True
+            record_package_job_event(job_id, f"Wydanie v{release['version']} gotowe. SHA-256: {digest.hexdigest()}.", current={})
+            with JOB_LOCK:
+                PACKAGE_JOBS[job_id] = {
+                    **PACKAGE_JOBS[job_id],
+                    "state": "completed",
+                    "stage": "verified",
+                    "completed": len(rows),
+                    "archive": archive.name,
+                    "download_url": download_url,
+                    "sha256": digest.hexdigest(),
+                }
+                persist_package_job(PACKAGE_JOBS[job_id])
+    except PackageBuildCancelled:
+        cancelled = True
+        if archive is not None and archive.exists() and not release_published:
+            archive.unlink(missing_ok=True)
+        LOGGER.info("Anulowano budowanie pakietu %s.", job_id)
     except Exception as error:
+        failure = error
+        if archive is not None and archive.exists() and not release_published:
+            archive.unlink(missing_ok=True)
         LOGGER.exception("Błąd budowania pakietu %s", job_id)
-        with JOB_LOCK:
-            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "failed", "error": str(error)}
     finally:
         cleanup_package_workdir(work_dir, job_id)
+    if cancelled:
+        with JOB_LOCK:
+            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "cancelled", "stage": "cancelled", "finished_at": time()}
+            persist_package_job(PACKAGE_JOBS[job_id])
+    elif failure is not None:
+        record_package_job_event(job_id, f"Błąd budowania: {failure}", level="error", current={})
+        with JOB_LOCK:
+            PACKAGE_JOBS[job_id] = {**PACKAGE_JOBS[job_id], "state": "failed", "stage": "failed", "error": str(failure), "finished_at": time()}
+            persist_package_job(PACKAGE_JOBS[job_id])
 
 
 app = FastAPI(
@@ -1812,6 +2261,57 @@ def audio_library_entry(line: dict[str, Any], state: dict[str, Any], marker: dic
     }
 
 
+def audio_library_directory_format_index(directory: Path) -> dict[str, frozenset[str]]:
+    formats: dict[str, set[str]] = {}
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                filename = entry.name
+                stem = Path(filename).stem
+                line_id = stem if stem in LINE_BY_ID else stem.split(".variant-", 1)[0]
+                line = LINE_BY_ID.get(line_id)
+                path = audio_artifact_path(line, filename) if line else None
+                if not path or not path.is_file():
+                    continue
+                formats[line_id] = formats.get(line_id, set()) | {path.suffix.lower().lstrip(".")}
+    except OSError:
+        return {}
+    return {line_id: frozenset(file_formats) for line_id, file_formats in formats.items()}
+
+
+def audio_library_format_indexes(lines: list[dict[str, Any]]) -> dict[Path, dict[str, frozenset[str]]]:
+    directories = {generated_path(line).parent for line in lines}
+    return {directory: audio_library_directory_format_index(directory) for directory in directories}
+
+
+def audio_library_has_format(
+    line: dict[str, Any],
+    active_audio: Path,
+    marker: dict[str, Any],
+    file_format: str,
+    directory_formats: dict[str, frozenset[str]],
+) -> bool:
+    if active_audio.suffix.lower().lstrip(".") == file_format:
+        return True
+    if file_format in directory_formats.get(line["id"], frozenset()):
+        return True
+    storage = marker.get("audio_storage")
+    if not isinstance(storage, dict):
+        return False
+    variants = storage.get("variants")
+    if not isinstance(variants, list):
+        return False
+    for variant in variants:
+        if not isinstance(variant, dict):
+            continue
+        path = audio_artifact_path(line, variant.get("filename"))
+        if path and path.suffix.lower().lstrip(".") == file_format and path.is_file():
+            return True
+    return False
+
+
 def validate_audio_library_formats(file_format: str | None, exclude_format: str | None = None) -> None:
     supported = {"wav", "flac", "ogg"}
     if file_format and file_format not in supported:
@@ -1820,14 +2320,6 @@ def validate_audio_library_formats(file_format: str | None, exclude_format: str 
         raise HTTPException(status_code=400, detail="Nieobsługiwany format pliku audio do pominięcia.")
     if file_format and exclude_format:
         raise HTTPException(status_code=400, detail="Nie można jednocześnie uwzględnić i wykluczyć formatu audio.")
-
-
-def sort_audio_library_entries(entries: list[dict[str, Any]], sort_by: str) -> list[dict[str, Any]]:
-    if sort_by == "format_asc":
-        return sorted(entries, key=lambda item: (item["format"], item["speaker_name"].casefold(), str(item["strref"]).casefold()))
-    if sort_by == "format_desc":
-        return sorted(entries, key=lambda item: (item["format"], item["speaker_name"].casefold(), str(item["strref"]).casefold()), reverse=True)
-    return entries
 
 
 @app.get("/api/audio/library")
@@ -1852,7 +2344,9 @@ def audio_library(
         raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
     query = q.strip().casefold()
     state = state_snapshot()
-    matching = []
+    format_candidates = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
+    format_indexes = audio_library_format_indexes(format_candidates) if file_format else {}
+    matching: list[tuple[dict[str, Any], dict[str, Any], Path]] = []
     if scan_id:
         with AUDIO_LIBRARY_PROGRESS_LOCK:
             now = time()
@@ -1880,10 +2374,10 @@ def audio_library(
                 if matches_filters:
                     marker = read_audio_marker(line)
                     active_audio = active_generated_path(line, marker)
-                    if not file_format or active_audio.suffix.lower().lstrip(".") == file_format:
-                        entry = audio_library_entry(line, state, marker)
-                        if entry:
-                            matching.append(entry)
+                    directory_formats = format_indexes.get(active_audio.parent, {})
+                    matches_format = not file_format or audio_library_has_format(line, active_audio, marker, file_format, directory_formats)
+                    if matches_format and active_audio.is_file():
+                        matching.append((line, marker, active_audio))
             finally:
                 if scan_id and (scanned % 100 == 0 or scanned == len(LINES)):
                     with AUDIO_LIBRARY_PROGRESS_LOCK:
@@ -1898,13 +2392,17 @@ def audio_library(
             with AUDIO_LIBRARY_PROGRESS_LOCK:
                 AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "failed", "scanned": 0, "total": len(LINES), "matched": 0, "updated_at": time()}
         raise
+    if sort_by == "format_asc":
+        matching.sort(key=lambda item: (item[2].suffix.lower().lstrip("."), item[0]["speaker_name"].casefold(), str(item[0]["strref"]).casefold()))
+    elif sort_by == "format_desc":
+        matching.sort(key=lambda item: (item[2].suffix.lower().lstrip("."), item[0]["speaker_name"].casefold(), str(item[0]["strref"]).casefold()), reverse=True)
     total = len(matching)
-    matching = sort_audio_library_entries(matching, sort_by)
     start = (page - 1) * page_size
+    entries = [audio_library_entry(line, state, marker) for line, marker, _audio in matching[start:start + page_size]]
     if scan_id:
         with AUDIO_LIBRARY_PROGRESS_LOCK:
             AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "completed", "scanned": len(LINES), "total": len(LINES), "matched": total, "updated_at": time()}
-    return {"items": matching[start:start + page_size], "page": page, "page_size": page_size, "total": total, "pages": max(1, math.ceil(total / page_size))}
+    return {"items": [entry for entry in entries if entry], "page": page, "page_size": page_size, "total": total, "pages": max(1, math.ceil(total / page_size))}
 
 
 @app.get("/api/audio/library/progress/{scan_id}")
@@ -1933,6 +2431,8 @@ def audio_library_selection(
         raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
     query = q.strip().casefold()
     state = state_snapshot()
+    format_candidates = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
+    format_indexes = audio_library_format_indexes(format_candidates) if file_format or exclude_format else {}
     ids = []
     for line in LINES:
         if speaker_id and line["speaker_id"] != speaker_id:
@@ -1945,10 +2445,10 @@ def audio_library_selection(
         audio_path = active_generated_path(line, marker)
         if not audio_path.is_file():
             continue
-        active_format = audio_path.suffix.lower().lstrip(".")
-        if file_format and active_format != file_format:
+        directory_formats = format_indexes.get(audio_path.parent, {})
+        if file_format and not audio_library_has_format(line, audio_path, marker, file_format, directory_formats):
             continue
-        if exclude_format and active_format == exclude_format:
+        if exclude_format and audio_library_has_format(line, audio_path, marker, exclude_format, directory_formats):
             continue
         ids.append(line["id"])
     if len(ids) > 20000:
@@ -2479,27 +2979,128 @@ def get_package_readiness() -> dict[str, Any]:
     return package_readiness()
 
 
+@app.get("/api/package/releases")
+def get_package_releases() -> dict[str, Any]:
+    with PACKAGE_RELEASE_LOCK, package_release_process_lock():
+        releases = package_release_history()
+    return {"releases": sorted(releases, key=lambda item: str(item.get("created_at") or ""), reverse=True)}
+
+
+@app.get("/api/package/jobs")
+def get_package_build_jobs() -> dict[str, Any]:
+    with JOB_LOCK:
+        refresh_package_jobs()
+        states = {"queued", "running", "cancelling", "failed", "cancelled"}
+        jobs = [copy.deepcopy(job) for job in PACKAGE_JOBS.values() if job.get("state") in states]
+    jobs.sort(key=lambda job: float(job.get("queued_at", 0)), reverse=True)
+    return {"jobs": jobs}
+
+
 @app.post("/api/package/build")
-def start_package_build() -> dict[str, Any]:
+def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     readiness = package_readiness()
     if not readiness["ready"]:
         raise HTTPException(status_code=409, detail={"message": "Paczka nie jest jeszcze gotowa.", "readiness": readiness})
+    release = validate_package_release(payload)
     with JOB_LOCK:
         if project_jobs_active():
             raise HTTPException(status_code=409, detail="Generowanie, konwersja lub kompilacja już trwa.")
         job_id = uuid.uuid4().hex
-        PACKAGE_JOBS[job_id] = {"id": job_id, "state": "queued", "total": readiness["included"], "completed": 0}
-        threading.Thread(target=build_package_archive, args=(job_id,), daemon=True).start()
+        PACKAGE_JOBS[job_id] = {
+            "id": job_id,
+            "state": "queued",
+            "stage": "queued",
+            "queued_at": time(),
+            "total": readiness["included"],
+            "completed": 0,
+            "event_count": 0,
+            "events": [],
+            **release,
+        }
+        try:
+            persist_package_job(PACKAGE_JOBS[job_id])
+            start_package_worker(job_id)
+        except Exception as error:
+            PACKAGE_JOBS.pop(job_id, None)
+            try:
+                package_job_file_path(job_id).unlink(missing_ok=True)
+            except OSError:
+                LOGGER.warning("Nie udało się usunąć niedokończonego wpisu zadania %s", job_id, exc_info=True)
+            LOGGER.exception("Nie udało się uruchomić kompilacji paczki %s", job_id)
+            raise HTTPException(status_code=503, detail="Nie udało się uruchomić zadania budowania moda.") from error
     return {"job_id": job_id, "total": readiness["included"]}
 
 
 @app.get("/api/package/build/{job_id}")
 def package_build_status(job_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono zadania kompilacji.")
     with JOB_LOCK:
-        job = PACKAGE_JOBS.get(job_id)
+        job = read_package_job(job_id) or PACKAGE_JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Nie znaleziono zadania kompilacji.")
+        job = recover_interrupted_package_job(job)
+        if package_job_cancel_path(job_id).is_file() and job.get("state") in {"queued", "running"}:
+            job = {**job, "state": "cancelling"}
+        PACKAGE_JOBS[job_id] = job
         return copy.deepcopy(job)
+
+
+@app.post("/api/package/build/{job_id}/cancel")
+def cancel_package_build(job_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono zadania kompilacji.")
+    with package_build_publish_lock(job_id):
+        with JOB_LOCK:
+            job = read_package_job(job_id) or PACKAGE_JOBS.get(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Nie znaleziono zadania kompilacji.")
+            job = recover_interrupted_package_job(job)
+            if job.get("state") == "cancelling":
+                return copy.deepcopy(job)
+            if job.get("state") not in {"queued", "running"}:
+                raise HTTPException(status_code=409, detail="Można anulować tylko kompilację, która jeszcze trwa.")
+            if job.get("stage") == "publishing":
+                raise HTTPException(status_code=409, detail="Wydanie jest już publikowane i nie można go teraz anulować.")
+            try:
+                package_job_cancel_path(job_id).write_text("cancel\n", encoding="ascii")
+            except OSError as error:
+                raise HTTPException(status_code=500, detail="Nie udało się przekazać żądania anulowania kompilacji.") from error
+            cancelling = {**job, "state": "cancelling", "cancel_requested_at": time()}
+            PACKAGE_JOBS[job_id] = cancelling
+            persist_package_job(cancelling)
+            return copy.deepcopy(cancelling)
+
+
+@app.delete("/api/package/build/{job_id}")
+def delete_package_build_job(job_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono zadania kompilacji.")
+    with JOB_LOCK:
+        job = read_package_job(job_id) or PACKAGE_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nie znaleziono zadania kompilacji.")
+        job = recover_interrupted_package_job(job)
+        if job.get("state") in {"queued", "running", "cancelling"}:
+            raise HTTPException(status_code=409, detail="Najpierw anuluj trwającą kompilację.")
+        if job.get("state") not in {"failed", "cancelled"}:
+            raise HTTPException(status_code=409, detail="Można usunąć tylko nieudaną albo anulowaną kompilację.")
+        if package_process_is_running(job.get("worker_pid")):
+            raise HTTPException(status_code=409, detail="Proces kompilacji jeszcze kończy pracę. Spróbuj ponownie za chwilę.")
+        work_dir = (PACKAGE_DIR / f".build-{job_id}").resolve()
+        if work_dir.parent != PACKAGE_DIR.resolve():
+            raise HTTPException(status_code=400, detail="Nieprawidłowa ścieżka katalogu kompilacji.")
+        try:
+            if work_dir.is_dir():
+                shutil.rmtree(work_dir)
+            package_job_file_path(job_id).unlink(missing_ok=True)
+            (package_jobs_directory() / f"{job_id}.log").unlink(missing_ok=True)
+            package_job_cancel_path(job_id).unlink(missing_ok=True)
+            package_job_publish_lock_path(job_id).unlink(missing_ok=True)
+        except OSError as error:
+            raise HTTPException(status_code=500, detail="Nie udało się usunąć danych nieudanej kompilacji.") from error
+        PACKAGE_JOBS.pop(job_id, None)
+        return {"deleted": True, "job_id": job_id}
 
 
 @app.get("/api/package/download/{filename}")

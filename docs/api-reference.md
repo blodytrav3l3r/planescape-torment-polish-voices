@@ -82,9 +82,9 @@ Przykład zapisu referencji z kwestii moda:
 
 | Metoda i ścieżka | Parametry / treść | Zastosowanie |
 | --- | --- | --- |
-| `GET /api/audio/library` | `page`, `page_size` (1–200), opcjonalnie `speaker_id`, `group_id`, `q`, `format` (`wav`, `flac`, `ogg`), `sort` (`default`, `format_asc`, `format_desc`), `scan_id` | Stronicuje wygenerowane kwestie wraz z aktywnym plikiem, wariantami, rozmiarem i stanem zatwierdzenia. `format` ogranicza wynik do typu aktywnego pliku; `sort` grupuje formaty rosnąco lub malejąco. `scan_id` umożliwia odczyt bieżącego postępu skanowania. |
+| `GET /api/audio/library` | `page`, `page_size` (1–200), opcjonalnie `speaker_id`, `group_id`, `q`, `format` (`wav`, `flac`, `ogg`), `sort` (`default`, `format_asc`, `format_desc`), `scan_id` | Stronicuje wygenerowane kwestie wraz z aktywnym plikiem, wariantami, rozmiarem i stanem zatwierdzenia. `format` ogranicza wynik do kwestii mających zapisany wariant tego typu (aktywny lub nieaktywny); `sort` porządkuje według formatu aktywnego pliku. `scan_id` umożliwia odczyt bieżącego postępu skanowania. |
 | `GET /api/audio/library/progress/{scan_id}` | Identyfikator z `GET /api/audio/library` | Zwraca liczbę przeskanowanych kwestii względem całości. |
-| `GET /api/audio/library/selection` | Opcjonalnie `speaker_id`, `group_id`, `q`, `format`, `exclude_format` | Zwraca identyfikatory istniejących plików pasujących do filtrów; `exclude_format` pomija wskazany format i służy do zaznaczania plików bez danego rozszerzenia. |
+| `GET /api/audio/library/selection` | Opcjonalnie `speaker_id`, `group_id`, `q`, `format`, `exclude_format` | Zwraca identyfikatory nagrań pasujących do filtrów. `format` i `exclude_format` sprawdzają wszystkie zapisane warianty; konwersja wybranych nagrań nadal używa ich aktywnego pliku. |
 | `POST /api/audio/{line_id}/active` | `{"filename":"<zapisany-wariant>"}` | Ustawia jeden z zapisanych wariantów kwestii jako aktywny. Akceptuje wyłącznie nazwy z biblioteki tej kwestii, nigdy ścieżki systemowe. |
 | `POST /api/audio/versions/deletions` | `{"items":[{"line_id":"...","filename":"..."}]}`; 1–20 000 pozycji | Uruchamia asynchroniczne usuwanie wybranych, nieaktywnych wariantów. Aktywnych plików nie można usunąć. W odpowiedzi zwraca `job_id` i `total`. |
 | `GET /api/audio/versions/deletions/active` | — | Zwraca aktywne zadanie usuwania wersji do wznowienia monitorowania po odświeżeniu interfejsu albo `null`. |
@@ -114,9 +114,12 @@ Dozwolone stany zadania obejmują `queued`, `running`, `cancelling` oraz stany k
 | Metoda i ścieżka | Zastosowanie |
 | --- | --- |
 | `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. |
-| `POST /api/package/build` | Rozpoczyna budowanie paczki, jeżeli `ready=true`; zwraca `job_id` i `total`. |
-| `GET /api/package/build/{job_id}` | Zwraca stan budowania i adres pobrania po ukończeniu. |
+| `GET /api/package/releases` | Zwraca lokalną historię pełnych wydań i aktualizacji. |
+| `POST /api/package/build` | Rozpoczyna budowanie wersjonowanego wydania, jeżeli `ready=true`; zwraca `job_id` i `total`. |
+| `GET /api/package/build/{job_id}` | Zwraca etap, licznik, bieżący STRREF i ostatnie do 80 zdarzeń kompilacji; po ukończeniu także adres pobrania i SHA-256. |
 | `GET /api/package/download/{filename}` | Pobiera ukończony ZIP z katalogu paczek. Nazwa musi pasować do wzorca generowanego przez aplikację. |
+
+`POST /api/package/build` przyjmuje JSON `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Opis zmian"}`. `version` musi być semver `X.Y.Z`; dla `release_type="update"` wymagane jest istniejące `base_release_id`, a numer nowej wersji musi być wyższy od bazowego. Aktualizacja jest pełnym, samodzielnym instalatorem, nie deltą. Historia i archiwa pozostają lokalnie w `generated/packages/`; każdy ZIP zawiera `PST_PL_Voices/release-manifest.json` z metadanymi i sumami SHA-256. Kompilacja nigdy nie instaluje plików do katalogu gry.
 
 ## Przykłady PowerShell
 

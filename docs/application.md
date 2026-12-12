@@ -238,7 +238,7 @@ Wskaźnik ładowania interfejsu pokazuje animowany postęp etapów pobierania da
 
 ## Kompilowanie paczki WeiDU
 
-Sekcja `Polska paczka audio` pokazuje liczbę kwestii uwzględnionych, wykluczonych, bez polskiego tekstu i bez aktualnego audio. Przycisk `Kompiluj paczkę` staje się dostępny, kiedy wszystkie uwzględnione StrRefy mają tekst i audio wymagane przez pakiet, nie ma konfliktów ResRefów, a lokalny WeiDU jest dostępny.
+Zakładka `Budowanie moda` pokazuje liczbę kwestii uwzględnionych, wykluczonych, bez polskiego tekstu i bez aktualnego audio. Przycisk budowania staje się dostępny, kiedy wszystkie uwzględnione StrRefy mają tekst i audio wymagane przez pakiet, nie ma konfliktów ResRefów, a lokalny WeiDU jest dostępny.
 
 Kompilator sprawdza m.in.:
 
@@ -248,7 +248,9 @@ Kompilator sprawdza m.in.:
 - nieobsługiwane długie ResRef bez jawnego mapowania;
 - obecność lokalnego pliku wykonywalnego WeiDU.
 
-Kompilacja tworzy ZIP w `generated/packages/` zawierający moduł WeiDU, polskie TRA i dopasowane zasoby dźwiękowe. Audio PCM WAV jest konwertowane na mono Ogg Vorbis 22,05 kHz pod wymaganym rozszerzeniem `.WAV`. Kompilacja nie instaluje moda do gry. Instalator należy przetestować na kopii gry i używać zgodnie z prawami do materiałów źródłowych.
+Kompilacja tworzy ZIP w `generated/packages/` zawierający moduł WeiDU, polskie TRA i dopasowane zasoby dźwiękowe. Audio wejściowe PCM WAV jest konwertowane na mono Ogg Vorbis 22,05 kHz pod wymaganym rozszerzeniem `.WAV`. Przed budową można nadać wersję semver i opisać zmiany. Historia wydań, pełne archiwa ZIP i ich SHA-256 są zapisywane lokalnie; manifest w każdym archiwum zawiera wersję, zakres kwestii i sumy kontrolne plików.
+
+Wydanie typu `Aktualizacja` również zawiera pełny, samodzielny instalator, ale zapisuje wybraną wersję bazową jako informację o ścieżce wydania. TP2 zachowuje tę samą nazwę i kolejność czterech komponentów, by WeiDU rozpoznawało istniejącą instalację i jej aktualizację. Nie jest to delta; użytkownik może przejść bezpośrednio do wybranej wersji bez pobierania wcześniejszych aktualizacji. Aplikacja jedynie tworzy archiwum do pobrania i nie uruchamia instalatora ani nie modyfikuje katalogu gry. W trakcie budowy panel pokazuje etap, aktualny StrRef i ostatnie wpisy dziennika; historia zadania trzyma maksymalnie 80 zdarzeń. Porównywane są snapshoty tekstów, wykluczeń oraz plików źródłowych audio; zmiana danych przerywa wydanie zamiast zapisać niespójny ZIP. Instalator należy przetestować na kopii gry i używać zgodnie z prawami do materiałów źródłowych.
 
 ## API
 
