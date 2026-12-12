@@ -51,29 +51,78 @@ def test_original_filter_preview_and_override(width):
             page.select_option("#dubbingFilter", "original")
         assert "page=1&" in sent.value.url
         card = page.locator("[data-line=test]")
+        voiceSampleCard = card.locator("[data-voice-line]")
+        assert "voice-use-compact" in voiceSampleCard.get_attribute("class")
+        assert "Ustaw jako próbkę" in voiceSampleCard.inner_text()
+        assert "Anna" in voiceSampleCard.get_attribute("aria-label")
         assert card.locator("[data-select]").is_disabled()
         assert page.locator("#selectPageButton").is_disabled()
         assert not card.locator("[data-exclude]").count()
         assert card.locator(".original-dubbing audio").get_attribute("src") == "/api/game-voices/ANA000/audio"
         assert "ANA000" in card.inner_text()
+        with page.expect_request("**/api/dialogues?*voice_structure=mixed*") as filtered:
+            page.select_option("#voiceStructureFilter", "mixed")
+        assert "voice_structure=mixed" in filtered.value.url
+        page.evaluate("""() => {
+            window.dialogueRefreshCalls = 0;
+            const originalRenderDialogues = renderDialogues;
+            renderDialogues = (...args) => { window.dialogueRefreshCalls += 1; return originalRenderDialogues(...args); };
+        }""")
+        with page.expect_request("**/api/selection/without-audio") as selection:
+            page.click("#selectMixedWithoutAudioButton")
+        assert selection.value.post_data_json["voice_structure"] == "mixed"
+        page.wait_for_function("() => byId('operationProgress').hidden")
+        page.evaluate("dialogueRefreshCalls = 0")
         assert page.evaluate("""() => ['.toolbar-filter-group','.original-dubbing'].every(selector => {
             const node = document.querySelector(selector);
             return node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth;
         })""")
+        page.evaluate("""() => {
+            window.originalDubbingPlayer = document.querySelector('[data-line=test] .original-dubbing audio');
+            Object.defineProperty(originalDubbingPlayer, 'paused', { configurable:true, get() { return !this.__playing; } });
+            Object.defineProperty(originalDubbingPlayer, 'currentTime', { configurable:true, get() { return this.__testTime || 0; }, set(value) { this.__testTime = value; } });
+            originalDubbingPlayer.play = () => { originalDubbingPlayer.__playing = true; return Promise.resolve(); };
+            originalDubbingPlayer.pause = () => { originalDubbingPlayer.__playing = false; originalDubbingPlayer.dispatchEvent(new Event('pause')); };
+            originalDubbingPlayer.currentTime = 3.5;
+            window.releaseSummaryRefresh = null;
+            refreshSummary = () => new Promise(resolve => { window.releaseSummaryRefresh = resolve; });
+        }""")
         with page.expect_request("**/api/dialogues/test/translation") as update:
-            card.locator("[data-replace-original]").evaluate("node => node.click()")
+            card.locator("[data-replace-original]").click()
         assert update.value.post_data_json == {"replace_original": True}
+        page.wait_for_function("() => typeof releaseSummaryRefresh === 'function'")
+        page.evaluate("originalDubbingPlayer.play(); releaseSummaryRefresh()")
+        page.wait_for_function("() => !document.querySelector('[data-line=test] [data-replace-original]').disabled")
+        playback = page.evaluate("""() => {
+            const player = document.querySelector('[data-line=test] .original-dubbing audio');
+            return { sameNode:player === originalDubbingPlayer, connected:player.isConnected, paused:player.paused, time:player.currentTime, refreshes:dialogueRefreshCalls };
+        }""")
+        assert playback == {"sameNode": True, "connected": True, "paused": False, "time": 3.5, "refreshes": 0}
+        page.evaluate("originalDubbingPlayer.pause()")
+        page.wait_for_function("() => dialogueRefreshCalls > 0")
         page.wait_for_function("() => byId('protectedOriginals').textContent.includes('112')")
         page.evaluate("""() => {
-            ui.items = [{ ...ui.items[0], dubbing_protected:false, replace_original:true, excluded:false }];
+            ui.items = [{ ...ui.items[0], dubbing_protected:false, replace_original:true, excluded:false, reviewable_audio:true, status:'stale' }];
             renderDialogues();
         }""")
         assert card.locator("[data-select]").is_enabled()
         assert card.locator("[data-replace-original]").is_checked()
         assert card.locator("[data-exclude]").is_visible()
+        exclusionCard = card.locator("[data-exclude]")
+        assert "package-exclusion-button" in exclusionCard.get_attribute("class")
+        assert "Wyklucz z paczki" in exclusionCard.inner_text()
+        assert exclusionCard.locator("small").count() == 0
+        approvalCard = card.locator("[data-review]")
+        assert "audio-approval-button" in approvalCard.get_attribute("class")
+        assert "Zatwierdź zapisane audio" in approvalCard.inner_text()
+        assert approvalCard.locator("small").count() == 0
+        assert not card.locator(".audio-row [data-review]").count()
+        page.evaluate("() => { refreshSummary = async () => { throw new Error('summary unavailable'); }; }")
         with page.expect_request("**/api/dialogues/test/translation") as update:
-            card.locator("[data-replace-original]").evaluate("node => node.click()")
+            with page.expect_request("**/api/dialogues?*"):
+                card.locator("[data-replace-original]").evaluate("node => node.click()")
         assert update.value.post_data_json == {"replace_original": False}
         page.click("#clearFiltersButton")
         assert page.input_value("#dubbingFilter") == ""
+        assert page.input_value("#voiceStructureFilter") == ""
         browser.close()

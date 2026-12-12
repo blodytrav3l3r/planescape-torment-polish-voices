@@ -1,6 +1,6 @@
 # Plan wdrożenia: projektowanie i zarządzanie głosami
 
-**Status:** plan na przyszłość; funkcje Voice Design nie są jeszcze wdrożone.
+**Status:** wdrożone w bieżącym drzewie roboczym; niezatwierdzone commitem.
 **Stan aplikacji przejrzany:** 12 grudnia 2026 r.
 **Zakres:** projektowanie kandydackich próbek głosu z opisu oraz zarządzanie nimi w istniejących widokach Biblioteki głosów. Dokument nie zmienia zachowania syntezy dialogów.
 
@@ -12,7 +12,17 @@ Użytkownik ma móc opisać nowy głos, wygenerować kilka kandydackich próbek 
 
 Voice Design bez referencji jest dostępny wyłącznie dla VoxCPM2. Reverb-TTS nadal wymaga aktywnego WAV oraz dokładnej transkrypcji. Jeżeli wygenerowany kandydat będzie później używany przez Reverb, transkrypcję próbki trzeba pokazać użytkownikowi i pozwolić mu ją poprawić.
 
-## 2. Stan aplikacji, do którego dopasowujemy plan
+## Realizacja
+
+- Dodano osobny endpoint projektowania próbki, który przekazuje angielski opis jako prefiks VoxCPM2 oraz polski tekst próbki, bez `reference_wav_path`. Używa ustawień jakości zapisanych dla wybranej postaci, ale ich nie zapisuje ani nie zmienia.
+- Przy wybranym Reverb aplikacja tymczasowo ładuje VoxCPM2, pokazuje etapy oczekiwania, zwalniania, ładowania, generowania i przywracania, a następnie odtwarza poprzedni stan silnika. Wybrany silnik dialogów pozostaje bez zmian.
+- Kandydat WAV z opisem, wersją VoxCPM2 2.0.3 i snapshotem jakości trafia do istniejących list próbek postaci i całego projektu. Nie aktywuje się automatycznie.
+- Karta Voice Design pozwala odsłuchać próbkę, poprawić tekst transkrypcji i jawnie go potwierdzić. Aktywacja lub przypisanie przy Reverb jest blokowane do czasu potwierdzenia. Potwierdzenie aktualizuje również profile już korzystające z próbki.
+- Zachowano zgodność ze starszymi rekordami próbek. Weryfikacja obejmuje pięć testów API; test przeglądarkowy jest opcjonalny i został pominięty w tym środowisku. Nie wykonywano odsłuchu próbki wygenerowanej na docelowym CUDA.
+
+Pozostał ręczny odbiór audio na docelowej karcie CUDA: wygenerować próbkę, odsłuchać ją, potwierdzić transkrypcję, aktywować i sprawdzić dialog z aktywnego WAV.
+
+## 2. Stan aplikacji przed wdrożeniem
 
 | Obszar | Status obecny | Co pozostaje do zrobienia |
 |---|---|---|

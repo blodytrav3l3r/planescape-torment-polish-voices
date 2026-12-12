@@ -77,6 +77,7 @@ VOICE_QUALITY_VERSION = 7
 TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS"}
 REVERB_REVISION = "v1.0.0"
 MAX_SAMPLE_TEXT = 1200
+MAX_VOICE_DESCRIPTION = 500
 MAX_PREVIEW_TEXT = 240
 PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
@@ -255,6 +256,23 @@ def valid_voice_controls_shape(controls: Any) -> bool:
     return all(key not in controls or isinstance(controls[key], bool) for key in ("normalize", "retry_badcase", "reverb_remasking"))
 
 
+def valid_voice_design_sample_shape(sample: dict[str, Any]) -> bool:
+    description = sample.get("description")
+    spoken_text = sample.get("spoken_text")
+    transcript = sample.get("transcript")
+    return (
+        isinstance(description, str) and 0 < len(description.strip()) <= MAX_VOICE_DESCRIPTION
+        and isinstance(spoken_text, str) and 0 < len(spoken_text.strip()) <= MAX_SAMPLE_TEXT
+        and isinstance(transcript, str) and len(transcript) <= 4000
+        and isinstance(sample.get("transcript_verified"), bool)
+        and sample.get("model_id") == "openbmb/VoxCPM2"
+        and isinstance(sample.get("model_version"), str) and bool(sample["model_version"])
+        and sample.get("engine_id") == "voxcpm2"
+        and sample.get("language") == "pl"
+        and (not sample["transcript_verified"] or bool(transcript.strip()))
+    )
+
+
 def valid_persisted_state_shape(state: Any) -> bool:
     if not isinstance(state, dict):
         return False
@@ -315,11 +333,15 @@ def valid_persisted_state_shape(state: Any) -> bool:
             isinstance(sample, dict)
             and isinstance(sample.get("id"), str)
             and isinstance(sample.get("text"), str)
-            and ("origin" not in sample or sample["origin"] in {"external", "active-reference"})
+            and ("origin" not in sample or sample["origin"] in {"external", "active-reference", "voice-design"})
             and ("filename" not in sample or isinstance(sample["filename"], str))
             and ("created_at" not in sample or isinstance(sample["created_at"], str))
             and ("preview" not in sample or isinstance(sample["preview"], bool))
             and ("controls" not in sample or valid_voice_controls_shape(sample["controls"]))
+            and all(isinstance(sample.get(key), str) for key in ("description", "spoken_text", "transcript") if key in sample)
+            and ("transcript_verified" not in sample or isinstance(sample["transcript_verified"], bool))
+            and all(isinstance(sample.get(key), str) for key in ("model_id", "model_version") if key in sample)
+            and (sample.get("origin") != "voice-design" or valid_voice_design_sample_shape(sample))
             for sample in samples
         )
         for speaker_id, samples in state.get("voice_samples", {}).items()
@@ -440,6 +462,8 @@ AUDIO_CONVERSION_CANCEL_EVENTS: dict[str, threading.Event] = {}
 AUDIO_CONVERSION_LOCK = threading.RLock()
 AUDIO_LIBRARY_PROGRESS_LOCK = threading.RLock()
 AUDIO_LIBRARY_PROGRESS: dict[str, dict[str, Any]] = {}
+VOICE_DESIGN_PROGRESS_LOCK = threading.RLock()
+VOICE_DESIGN_PROGRESS: dict[str, Any] = {"id": None, "active": False, "stage": "idle", "message": "", "updated_at": None}
 PACKAGE_JOBS: dict[str, dict[str, Any]] = {}
 AUDIO_VERSION_DELETION_JOBS: dict[str, dict[str, Any]] = {}
 AUDIO_VERSION_SELECTION_JOBS: dict[str, dict[str, Any]] = {}
@@ -741,6 +765,14 @@ def samples_for_character(speaker_id: str, state: dict[str, Any] | None = None) 
     ]
 
 
+def confirmed_voice_sample_transcript(sample: dict[str, Any]) -> str:
+    if sample.get("origin") == "voice-design":
+        if sample.get("transcript_verified") is not True:
+            return ""
+        return str(sample.get("transcript", "")).strip()
+    return str(sample.get("text", "")).strip()
+
+
 def valid_voice_profile_id(speaker_id: str) -> bool:
     return speaker_id == NARRATOR_PROFILE_ID or speaker_id in CHARACTER_BY_ID
 
@@ -954,6 +986,17 @@ def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]
         for segment in split_voice_segments(text, speaker_id)
         if clean_tts_text(segment["text"])
     ]
+
+
+def line_voice_structure(line: dict[str, Any], state: dict[str, Any]) -> str:
+    roles = {segment["role"] for segment in line_voice_segments(line, effective_polish_text(line, state))}
+    if roles == {"narrator", "character"}:
+        return "mixed"
+    if roles == {"narrator"}:
+        return "narrator"
+    if roles == {"character"}:
+        return "character"
+    return "none"
 
 
 def line_synthesis_segments(line: dict[str, Any], text: str, engine_id: str) -> list[dict[str, Any]]:
@@ -3325,6 +3368,7 @@ def dialogues(
     hide_polish_audio: bool = False,
     long_resref_only: bool = False,
     audio_status: str | None = None,
+    voice_structure: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(35, ge=1, le=100),
 ) -> dict[str, Any]:
@@ -3335,6 +3379,8 @@ def dialogues(
         raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
     if dubbing not in {None, "original", "protected", "override", "none"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
+    if voice_structure not in {None, "", "mixed", "narrator", "character"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
     if speaker_id:
         candidate_lines = LINES_BY_CHARACTER.get(speaker_id, [])
     elif group_id == "silent":
@@ -3363,6 +3409,8 @@ def dialogues(
         filtered = [line for line in filtered if not has_saved_generated_audio(line, state)]
     if long_resref_only:
         filtered = [line for line in filtered if len(str(line.get("resref") or "")) > 8]
+    if voice_structure:
+        filtered = [line for line in filtered if line_voice_structure(line, state) == voice_structure]
     if missing_only:
         filtered = [line for line in filtered if not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state) and line["strref"] not in excluded]
     if normalized_query:
@@ -3499,6 +3547,7 @@ def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[
     long_resref_only = payload.get("long_resref_only", False)
     audio_status = payload.get("audio_status", "")
     dubbing = payload.get("dubbing", "")
+    voice_structure = payload.get("voice_structure", "")
     if not isinstance(speaker_id, str) or not isinstance(group_id, str):
         raise HTTPException(status_code=400, detail="Nieprawidłowy zakres zaznaczania.")
     speaker_id = speaker_id or None
@@ -3518,6 +3567,8 @@ def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[
         raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
     if dubbing not in {"", "original", "protected", "override", "none"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
+    if not isinstance(voice_structure, str) or voice_structure not in {"", "mixed", "narrator", "character"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
     if audio_status is not None:
         return {"selected": len(state_snapshot()["selected_ids"]), "matched": 0}
 
@@ -3529,6 +3580,7 @@ def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[
             if (not speaker_id or line["speaker_id"] == speaker_id)
             and (not group_id or line["group_id"] == group_id)
             and (not long_resref_only or len(str(line.get("resref") or "")) > 8)
+            and (not voice_structure or line_voice_structure(line, current) == voice_structure)
             and (not dubbing or (dubbing == "original" and line["strref"] in ORIGINAL_SOUNDS) or (dubbing == "protected" and line["strref"] in ORIGINAL_SOUNDS and line["strref"] in excluded_strrefs(current)) or (dubbing == "override" and line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in excluded_strrefs(current)) or (dubbing == "none" and line["strref"] not in ORIGINAL_SOUNDS))
             and (not missing_only or (not has_polish_text(effective_polish_text(line, current)) and not is_silent_strref(line, current) and line["strref"] not in excluded))
             and (not normalized_query or normalized_query in line["english_text"].casefold() or normalized_query in effective_polish_text(line, current).casefold() or normalized_query in str(line["strref"]) or normalized_query in line["speaker_name"].casefold())
@@ -4202,11 +4254,238 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
         record_runtime_stats("sample", {"task_seconds": perf_counter() - started_at})
 
 
+@app.post("/api/voices/{speaker_id}/samples/design")
+def design_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    description, text = validate_voice_design_request(speaker_id, payload)
+    state = state_snapshot()
+    profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id, state) or {}
+    controls = voice_controls_for_speaker(speaker_id, profile.get("controls", project_default_voice_controls(speaker_id, state)))
+    started_at = perf_counter()
+    destination: Path | None = None
+    progress_id = begin_voice_design_progress()
+    if not progress_id:
+        raise HTTPException(status_code=409, detail="Projektowanie próbki głosu już trwa.")
+    set_voice_design_progress(progress_id, "waiting", "Czekam na dostępność silnika audio…")
+    try:
+        with temporary_voxcpm2_for_voice_design(progress_id) as model:
+            audio = finish_generated_audio(tracked_generate(model, "sample", voice_design_options(description, text, controls)), model.sample_rate)
+            sample_id = uuid.uuid4().hex
+            destination = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            temporary = destination.with_name(destination.stem + ".tmp.wav")
+            try:
+                sf.write(temporary, audio, model.sample_rate, subtype="PCM_16", format="WAV")
+                temporary.replace(destination)
+            except Exception:
+                temporary.unlink(missing_ok=True)
+                raise
+            elapsed = perf_counter() - started_at
+        sample = voice_design_sample_record(sample_id, description, text, controls, elapsed)
+        update_state(lambda current: {
+            **current,
+            "voice_samples": {**current["voice_samples"], speaker_id: [*current["voice_samples"].get(speaker_id, []), sample]},
+        })
+        record_runtime_stats("sample", {"files": 1})
+        set_voice_design_progress(progress_id, "complete", "Próbka utworzona; poprzedni stan silnika przywrócony.", active=False)
+        return {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"}
+    except HTTPException:
+        if destination:
+            destination.unlink(missing_ok=True)
+        set_voice_design_progress(progress_id, "error", "Nie udało się rozpocząć projektowania próbki.", active=False)
+        raise
+    except Exception as error:
+        if destination:
+            destination.unlink(missing_ok=True)
+        LOGGER.exception("Nie udało się zaprojektować próbki głosu dla %s.", speaker_id)
+        set_voice_design_progress(progress_id, "error", str(error), active=False)
+        raise HTTPException(status_code=500, detail=f"Nie udało się zaprojektować próbki głosu VoxCPM2: {error}") from error
+    finally:
+        record_runtime_stats("sample", {"task_seconds": perf_counter() - started_at})
+
+
+def validate_voice_design_request(speaker_id: str, payload: dict[str, Any]) -> tuple[str, str]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    description, text = payload.get("description"), payload.get("text")
+    if not isinstance(description, str) or not description.strip() or len(description.strip()) > MAX_VOICE_DESCRIPTION:
+        raise HTTPException(status_code=400, detail=f"Wpisz angielski opis głosu o długości do {MAX_VOICE_DESCRIPTION} znaków.")
+    if not isinstance(text, str) or not text.strip() or len(text.strip()) > MAX_SAMPLE_TEXT:
+        raise HTTPException(status_code=400, detail=f"Wpisz polski tekst próbki o długości do {MAX_SAMPLE_TEXT} znaków.")
+    return description.strip(), text.strip()
+
+
+def voice_design_options(description: str, text: str, controls: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "text": f"({description}){text}",
+        "inference_timesteps": controls["inference_steps"],
+        "cfg_value": controls["cfg_value"],
+        "normalize": controls["normalize"],
+        "retry_badcase": controls["retry_badcase"],
+        "retry_badcase_max_times": controls["retry_badcase_max_times"],
+        "retry_badcase_ratio_threshold": controls["retry_badcase_ratio_threshold"],
+    }
+
+
+def voice_design_sample_record(sample_id: str, description: str, text: str, controls: dict[str, Any], elapsed: float) -> dict[str, Any]:
+    return {
+        "id": sample_id, "text": text, "spoken_text": text, "description": description,
+        "transcript": "", "transcript_verified": False, "language": "pl",
+        "origin": "voice-design", "model_id": "openbmb/VoxCPM2", "model_version": "2.0.3", "engine_id": "voxcpm2",
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "controls": controls, "preview": False, "generation_seconds": round(elapsed, 1),
+    }
+
+
+def begin_voice_design_progress() -> str | None:
+    global VOICE_DESIGN_PROGRESS
+    with VOICE_DESIGN_PROGRESS_LOCK:
+        if VOICE_DESIGN_PROGRESS["active"]:
+            return None
+        progress_id = uuid.uuid4().hex
+        VOICE_DESIGN_PROGRESS = {**VOICE_DESIGN_PROGRESS, "id": progress_id, "active": True, "stage": "waiting", "message": "", "updated_at": time()}
+        return progress_id
+
+
+def set_voice_design_progress(progress_id: str, stage: str, message: str, active: bool = True) -> None:
+    global VOICE_DESIGN_PROGRESS
+    with VOICE_DESIGN_PROGRESS_LOCK:
+        if VOICE_DESIGN_PROGRESS.get("id") == progress_id:
+            VOICE_DESIGN_PROGRESS = {**VOICE_DESIGN_PROGRESS, "active": active, "stage": stage, "message": message, "updated_at": time()}
+
+
+def restore_voice_design_engine(previous_status: dict[str, Any], previous_engine: str, previous_loaded: bool, previous_model: Any) -> None:
+    if previous_loaded:
+        if TTS_MODEL is previous_model:
+            return
+        if TTS_MODEL is not None:
+            set_model_status("unloading", engine_id="voxcpm2")
+            release_tts_model()
+        engine_id = previous_status.get("engine_id", previous_engine)
+        set_model_status("loading", engine_id=engine_id, last_error=None)
+        (load_reverb if engine_id == "reverb" else load_voxcpm)()
+        return
+    if TTS_MODEL is not None:
+        set_model_status("unloading", engine_id="voxcpm2")
+        release_tts_model()
+    status = previous_status.get("status", "unloaded")
+    status = status if status in {"unloaded", "error"} else "unloaded"
+    set_model_status(status, engine_id=previous_status.get("engine_id", previous_engine), loaded_at=None, device=None, last_error=previous_status.get("last_error") if status == "error" else None)
+
+
+def load_voxcpm_for_voice_design(progress_id: str, previous_status: dict[str, Any], previous_engine: str, previous_loaded: bool, previous_model: Any) -> Any:
+    if previous_loaded and previous_status.get("engine_id") == "voxcpm2":
+        return previous_model
+    if TTS_MODEL is not None:
+        set_voice_design_progress(progress_id, "unloading", "Zwalniam dotychczasowy silnik audio…")
+        set_model_status("unloading", engine_id=previous_status.get("engine_id", previous_engine))
+        release_tts_model()
+    set_voice_design_progress(progress_id, "loading", "Wczytuję VoxCPM2 tymczasowo…")
+    set_model_status("loading", engine_id="voxcpm2", last_error=None)
+    return load_voxcpm()
+
+
+@contextmanager
+def temporary_voxcpm2_for_voice_design(progress_id: str) -> Iterator[Any]:
+    job_locked = transition_locked = generation_locked = False
+    previous_engine = state_snapshot().get("tts_engine", "voxcpm2")
+    previous_status: dict[str, Any] = {}
+    previous_model = None
+    previous_loaded = False
+    try:
+        JOB_LOCK.acquire()
+        job_locked = True
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie aktywnego generowania dialogów.")
+        MODEL_TRANSITION_LOCK.acquire()
+        transition_locked = True
+        if not GENERATION_LOCK.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Silnik audio jest zajęty. Spróbuj ponownie po zakończeniu bieżącej operacji.")
+        generation_locked = True
+        with MODEL_STATE_LOCK:
+            previous_status = {**MODEL_STATUS}
+        if previous_status.get("status") in {"loading", "unloading"}:
+            raise HTTPException(status_code=409, detail="Poczekaj, aż bieżąca zmiana stanu modelu się zakończy.")
+        previous_model = TTS_MODEL
+        previous_loaded = previous_status.get("status") == "loaded" and previous_model is not None
+        JOB_LOCK.release()
+        job_locked = False
+        model = load_voxcpm_for_voice_design(progress_id, previous_status, previous_engine, previous_loaded, previous_model)
+        set_voice_design_progress(progress_id, "generating", "Projektuję próbkę głosu z opisu…")
+        yield model
+    finally:
+        try:
+            if generation_locked and transition_locked and previous_status:
+                set_voice_design_progress(progress_id, "restoring", "Przywracam poprzedni stan silnika…")
+                restore_voice_design_engine(previous_status, previous_engine, previous_loaded, previous_model)
+        except Exception as error:
+            LOGGER.exception("Nie udało się przywrócić poprzedniego stanu silnika po projektowaniu głosu.")
+            set_model_status("error", engine_id=previous_status.get("engine_id", previous_engine), loaded_at=None, device=None, last_error=str(error))
+            raise RuntimeError("Nie udało się przywrócić poprzedniego stanu silnika po projektowaniu głosu.") from error
+        finally:
+            if generation_locked:
+                GENERATION_LOCK.release()
+            if transition_locked:
+                MODEL_TRANSITION_LOCK.release()
+            if job_locked:
+                JOB_LOCK.release()
+
+
+@app.get("/api/voice-design/status")
+def voice_design_status() -> dict[str, Any]:
+    with VOICE_DESIGN_PROGRESS_LOCK:
+        return {**VOICE_DESIGN_PROGRESS}
+
+
+@app.put("/api/voices/{speaker_id}/samples/{sample_id}/transcript")
+def confirm_voice_sample_transcript(speaker_id: str, sample_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    transcript = payload.get("transcript")
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    if not isinstance(transcript, str) or not transcript.strip() or len(transcript.strip()) > 4000:
+        raise HTTPException(status_code=400, detail="Wpisz dokładną transkrypcję próbki (maksymalnie 4000 znaków).")
+
+    def update_transcript(current: dict[str, Any]) -> dict[str, Any]:
+        samples = current["voice_samples"].get(speaker_id, [])
+        if not any(sample["id"] == sample_id for sample in samples):
+            raise HTTPException(status_code=404, detail="Nie znaleziono próbki głosu.")
+        updated_samples = [
+            {**sample, "transcript": transcript.strip(), "transcript_verified": True}
+            if sample["id"] == sample_id and sample.get("origin") == "voice-design"
+            else sample
+            for sample in samples
+        ]
+        target = next(sample for sample in updated_samples if sample["id"] == sample_id)
+        if target.get("origin") != "voice-design":
+            raise HTTPException(status_code=400, detail="Transkrypcja jest już dostępna w ustawieniach importowanej próbki.")
+        profiles = {
+            profile_speaker_id: {**profile, "transcript": transcript.strip()}
+            if profile.get("source_sample_id") == sample_id
+            and (
+                profile.get("source_sample_speaker_id") == speaker_id
+                or (profile.get("source_sample_speaker_id") is None and profile_speaker_id == speaker_id)
+            )
+            else profile
+            for profile_speaker_id, profile in current["voice_profiles"].items()
+        }
+        return {
+            **current,
+            "voice_profiles": profiles,
+            "voice_samples": {**current["voice_samples"], speaker_id: updated_samples},
+        }
+
+    update_state(update_transcript)
+    return {"speaker_id": speaker_id, "sample_id": sample_id, "transcript": transcript.strip(), "transcript_verified": True}
+
+
 @app.post("/api/voices/{speaker_id}/samples/{sample_id}/activate")
 def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    sample = next((item for item in state_snapshot()["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
+    state = state_snapshot()
+    sample = next((item for item in state["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
+    transcript = confirmed_voice_sample_transcript(sample) if sample else ""
+    if sample and sample.get("origin") == "voice-design" and state.get("tts_engine") == "reverb" and not transcript:
+        raise HTTPException(status_code=409, detail="Przed aktywacją dla Reverb odsłuchaj próbkę i potwierdź jej dokładną transkrypcję.")
     source = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
     if not sample or source.parent != (VOICE_SAMPLE_DIR / speaker_id).resolve() or not source.is_file():
         raise HTTPException(status_code=404, detail="Nie znaleziono wygenerowanej próbki.")
@@ -4218,7 +4497,7 @@ def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
     current = state_snapshot()["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
-    profile = {"kind": "upload", "filename": filename, "transcript": sample["text"], "reference_language": sample.get("language", "pl"), "controls": voice_controls_for_speaker(speaker_id, sample.get("controls", current.get("controls", project_default_voice_controls(speaker_id)))), "source_sample_id": sample_id}
+    profile = {"kind": "upload", "filename": filename, "transcript": transcript, "reference_language": sample.get("language", "pl"), "controls": voice_controls_for_speaker(speaker_id, sample.get("controls", current.get("controls", project_default_voice_controls(speaker_id)))), "source_sample_id": sample_id}
     update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
     return voice_profile_view(speaker_id)
 
@@ -4240,10 +4519,13 @@ def assign_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio w bibliotece.")
 
     current_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id, state) or {}
+    transcript = confirmed_voice_sample_transcript(sample)
+    if sample.get("origin") == "voice-design" and state.get("tts_engine") == "reverb" and not transcript:
+        raise HTTPException(status_code=409, detail="Przed przypisaniem dla Reverb odsłuchaj próbkę i potwierdź jej dokładną transkrypcję.")
     profile = {
         "kind": "upload",
         "filename": Path(sample.get("filename") or f"{sample_id}.wav").name,
-        "transcript": sample["text"],
+        "transcript": transcript,
         "reference_language": sample.get("language", "pl"),
         "controls": voice_controls_for_speaker(speaker_id, current_profile.get("controls", project_default_voice_controls(speaker_id, state))),
         "source_sample_speaker_id": source_speaker_id,

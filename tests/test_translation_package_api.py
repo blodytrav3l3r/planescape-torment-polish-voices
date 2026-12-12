@@ -91,6 +91,49 @@ def test_speaker_filter_preserves_manifest_order_and_pagination(monkeypatch, tmp
     assert response["items"][0]["id"] == expected_lines[0]["id"]
 
 
+def test_voice_structure_filter_finds_mixed_lines_and_keeps_pagination(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = server.LINES[0]
+    server.update_translation(line["id"], {"text": 'Narrator speaks. "The character replies."'})
+    state = server.state_snapshot()
+    mixed = [
+        line for line in server.LINES
+        if {segment["role"] for segment in server.line_voice_segments(line, server.effective_polish_text(line, state))}
+        == {"narrator", "character"}
+    ]
+
+    response = server.dialogues(voice_structure="mixed", page=1, page_size=1)
+
+    assert response["total"] == len(mixed)
+    assert response["pages"] == len(mixed)
+    assert len(response["items"]) == 1
+    assert all({segment["role"] for segment in row["voice_segments"]} == {"narrator", "character"} for row in response["items"])
+
+
+def test_voice_structure_bulk_selection_skips_protected_mixed_lines(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    mixed_line = server.LINES[0]
+    server.update_translation(mixed_line["id"], {"text": 'Narrator speaks. "The character replies."'})
+    state = server.state_snapshot()
+    monkeypatch.setattr(server, "ORIGINAL_SOUNDS", {mixed_line["strref"]: "TEST001"})
+    monkeypatch.setattr(server, "has_saved_generated_audio", lambda line, state: False)
+
+    result = server.select_dialogues_without_audio({"voice_structure": "mixed"})
+    assert result["matched"] == 0
+    assert mixed_line["id"] not in server.state_snapshot()["selected_ids"]
+
+    server.update_translation(mixed_line["id"], {"replace_original": True})
+    result = server.select_dialogues_without_audio({"voice_structure": "mixed"})
+    assert mixed_line["id"] in server.state_snapshot()["selected_ids"]
+
+
+def test_voice_structure_filter_rejects_unknown_value(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    with pytest.raises(server.HTTPException, match="struktury głosów"):
+        server.dialogues(voice_structure="unexpected")
+
+
 def test_silent_lines_are_available_as_a_dedicated_group(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     monkeypatch.setattr(server, "PROJECT_SILENT_STRREFS", {4002})

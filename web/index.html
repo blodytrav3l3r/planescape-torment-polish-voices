@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=39">
+  <link rel="stylesheet" href="/static/styles.css?v=43">
   <link rel="stylesheet" href="/static/voice-controls.css?v=28">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=1">
@@ -26,6 +26,18 @@
         <h2 id="interfaceLoadingLogTitle">Dziennik wczytywania</h2>
         <ol id="interfaceLoadingLog" aria-live="polite"></ol>
       </section>
+    </div>
+  </div>
+  <div class="list-loading-popup" id="listLoadingPopup" role="status" aria-live="polite" aria-busy="false" hidden>
+    <div class="list-loading-card card-surface">
+      <span class="label">PLANESCAPE · VOICE STUDIO</span>
+      <span class="list-loading-spinner" aria-hidden="true"></span>
+      <strong id="listLoadingTitle">Wczytuję listę…</strong>
+      <p>Trwa pobieranie danych. Widok odświeży się po zakończeniu.</p>
+      <div class="list-loading-track" role="progressbar" aria-label="Postęp wczytywania listy" aria-valuetext="Wczytywanie trwa">
+        <span></span>
+      </div>
+      <small id="listLoadingDetails">Aktywne listy: 1</small>
     </div>
   </div>
   <div class="app-shell">
@@ -132,6 +144,12 @@
                 <button id="missingFilterButton" class="button button-quiet" aria-pressed="false">Brak polskiego tekstu</button>
                 <button id="polishAudioFilterButton" class="button button-quiet" aria-pressed="false" title="Ukryj kwestie, dla których istnieje zapisane polskie nagranie">Ukryj z polskim audio</button>
                 <button id="longResrefFilterButton" class="button button-quiet" aria-pressed="false" title="Pokaż kwestie, których oryginalny ResRef przekracza limit 8 znaków">Długie ResRefy</button>
+                <select id="voiceStructureFilter" aria-label="Struktura głosów w kwestii" title="W kwestiach mieszanych AI domyślnie generuje osobno narrację i wypowiedź postaci">
+                  <option value="">Głosy w kwestii · wszystkie</option>
+                  <option value="mixed">Narrator + postać</option>
+                  <option value="narrator">Tylko narrator</option>
+                  <option value="character">Tylko postać</option>
+                </select>
                 <select id="dubbingFilter" aria-label="Oryginalny polski dubbing">
                   <option value="">Dubbing z gry · wszystkie</option>
                   <option value="original">Ma polski dubbing z gry</option>
@@ -145,6 +163,7 @@
                 <span class="toolbar-group-label">ZAZNACZ</span>
                 <button id="selectPageButton" class="button button-quiet">Zaznacz stronę</button>
                 <button id="selectWithoutAudioButton" class="button button-quiet" title="Zastąp zaznaczenie w bieżącym zakresie kwestiami gotowymi do paczki, które nie mają zapisanego polskiego audio">Zaznacz bez polskiego audio</button>
+                <button id="selectMixedWithoutAudioButton" class="button button-quiet" title="AI wygeneruje oba segmenty osobnymi głosami. Chroniony dubbing zostanie pominięty.">Zaznacz mieszane bez audio</button>
                 <button id="clearAllSelectionButton" class="button button-quiet" hidden>Odznacz całość</button>
                 <button id="selectCharacterButton" class="button button-quiet" hidden></button>
               </div>
@@ -361,6 +380,13 @@
               <summary>Dodaj lub wygeneruj próbkę</summary>
               <section class="voice-library-create" aria-labelledby="voiceLibraryCreateTitle">
               <div class="voice-sample-library-heading"><div><span class="label">NOWA PRÓBKA</span><strong id="voiceLibraryCreateTitle">Wygeneruj polski wariant głosu</strong><small>Próbka trafi do biblioteki tej postaci. Ustaw ją jako aktywną, aby używać jej globalnie przy generowaniu.</small></div></div>
+              <section class="voice-design-maker" aria-labelledby="voiceDesignTitle">
+                <div class="voice-sample-library-heading"><div><span class="label">VOXCPM2 · BEZ REFERENCJI WAV</span><strong id="voiceDesignTitle">Zaprojektuj głos z opisu</strong><small>Opis prowadzi do stworzenia kandydackiej próbki WAV. Dialogi nadal będą generowane z aktywnego pliku audio.</small></div></div>
+                <label><span class="label">OPIS GŁOSU · ENGLISH</span><textarea id="voiceDesignDescription" maxlength="500" rows="2" placeholder="A calm, low-pitched voice with measured, deliberate delivery"></textarea></label>
+                <label><span class="label">TEKST WYPOWIADANY · POLSKI</span><textarea id="voiceDesignText" maxlength="1200" rows="2" placeholder="Wpisz polski tekst, który ma zostać nagrany."></textarea></label>
+                <div class="voice-design-actions"><small>Użyje jakości z ustawień wybranej postaci. Nie zmieni jej profilu ani silnika dialogów.</small><button id="designVoiceSample" type="button" class="button button-primary">Utwórz próbkę głosu</button></div>
+                <div id="voiceDesignProgress" class="voice-design-progress" role="status" aria-live="polite" hidden></div>
+              </section>
               <div class="voice-sample-maker">
                 <label><span class="label">TEKST POLSKIEJ PRÓBKI</span><textarea id="voiceSampleText" maxlength="1200" rows="2" placeholder="Wpisz tekst do próbnego nagrania"></textarea></label>
                 <div class="voice-sample-buttons"><button id="previewVoiceSample" class="button button-quiet">Szybki podgląd · 10 kroków</button><button id="generateVoiceSample" class="button button-primary">Generuj w jakości ustawionej suwakiem</button></div>
@@ -481,8 +507,8 @@
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/i18n.js?v=24" defer></script>
+  <script src="/static/i18n.js?v=28" defer></script>
   <script src="/static/game-voices.js?v=4" defer></script>
-  <script src="/static/app.js?v=63" defer></script>
+  <script src="/static/app.js?v=66" defer></script>
 </body>
 </html>
