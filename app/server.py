@@ -34,6 +34,7 @@ from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
 from app.atomic_files import interprocess_file_lock, replace_file_with_retry
+from app.original_dubbing import original_sounds
 import soundfile as sf
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from app import game_voices, game_voice_library, game_voice_mapping
@@ -265,6 +266,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "polish_text_overrides": dict,
         "excluded_strrefs": list,
         "included_strrefs": list,
+        "replace_original_strrefs": list,
         "tts_engine": str,
         "global_inference_steps": int,
         "voice_quality_version": int,
@@ -287,7 +289,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
     for key in ("selected_ids", "approved_ids"):
         if not all(isinstance(line_id, str) for line_id in state.get(key, [])):
             return False
-    for key in ("excluded_strrefs", "included_strrefs"):
+    for key in ("excluded_strrefs", "included_strrefs", "replace_original_strrefs"):
         if not all(isinstance(value, (int, str)) and not isinstance(value, bool) and str(value).isdigit() for value in state.get(key, [])):
             return False
     if not all(isinstance(key, str) and isinstance(value, str) for key, value in state.get("polish_text_overrides", {}).items()):
@@ -354,6 +356,11 @@ PROJECT_TRANSLATIONS = load_project_translations()
 PROJECT_POLISH_TEXT_OVERRIDES = PROJECT_TRANSLATIONS["translations"]
 PROJECT_EXCLUDED_STRREFS = set(PROJECT_TRANSLATIONS["excluded_strrefs"])
 PROJECT_SILENT_STRREFS = set(PROJECT_TRANSLATIONS["silent_strrefs"])
+try:
+    ORIGINAL_SOUNDS = original_sounds(GAME_ROOT_AT_START)
+except (OSError, ValueError, struct.error) as error:
+    LOGGER.warning("Nie udało się odczytać oryginalnego polskiego dubbingu: %s", error)
+    ORIGINAL_SOUNDS = {}
 LINES = MANIFEST["lines"]
 LINE_BY_ID = {line["id"]: line for line in LINES}
 CHARACTER_BY_ID = {character["speaker_id"]: character for character in MANIFEST["characters"]}
@@ -387,7 +394,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -396,14 +403,17 @@ def read_state() -> dict[str, Any]:
         raise RuntimeError(f"Nie można wczytać stanu aplikacji: {STATE_PATH}") from error
     if not valid_persisted_state_shape(state):
         raise RuntimeError(f"Nieprawidłowy format stanu aplikacji: {STATE_PATH}")
+    replaced = {int(value) for value in state.get("replace_original_strrefs", [])}
+    valid_ids = {line["id"] for line in LINES if line["strref"] not in ORIGINAL_SOUNDS or line["strref"] in replaced}
     return {
-        "selected_ids": state.get("selected_ids", []),
+        "selected_ids": [value for value in state.get("selected_ids", []) if value in valid_ids],
         "approved_ids": state.get("approved_ids", []),
         "voice_profiles": state.get("voice_profiles", {}),
         "voice_samples": state.get("voice_samples", {}),
         "polish_text_overrides": state.get("polish_text_overrides", {}),
         "excluded_strrefs": state.get("excluded_strrefs", []),
         "included_strrefs": state.get("included_strrefs", []),
+        "replace_original_strrefs": sorted(replaced & {line["strref"] for line in LINES}),
         "tts_engine": state.get("tts_engine", "voxcpm2"),
         "global_inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS),
         "voice_quality_version": state.get("voice_quality_version", 1),
@@ -1353,7 +1363,9 @@ def canonical_character_lines(speaker_id: str) -> list[dict[str, Any]]:
 def excluded_strrefs(state: dict[str, Any]) -> set[int]:
     excluded = {int(value) for value in state.get("excluded_strrefs", [])}
     included = {int(value) for value in state.get("included_strrefs", [])}
-    return excluded | (PROJECT_EXCLUDED_STRREFS - included)
+    replaced = {int(value) for value in state.get("replace_original_strrefs", [])}
+    protected = set(ORIGINAL_SOUNDS) - replaced
+    return excluded | (PROJECT_EXCLUDED_STRREFS - included) | protected
 
 
 def pilot_path(line: dict[str, Any]) -> Path | None:
@@ -1391,6 +1403,8 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     polish_text = effective_polish_text(line, state)
     audio = active_audio(line, state)
     excluded = line["strref"] in excluded_strrefs(state)
+    original_dubbing = ORIGINAL_SOUNDS.get(line["strref"])
+    manually_excluded = line["strref"] in {int(value) for value in state.get("excluded_strrefs", [])} or (line["strref"] in PROJECT_EXCLUDED_STRREFS and line["strref"] not in {int(value) for value in state.get("included_strrefs", [])})
     voice_segments = [
         {
             **segment,
@@ -1406,6 +1420,11 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         "silent_audio": is_silent_strref(line, state),
         "translation_overridden": str(line["strref"]) in state["polish_text_overrides"] or str(line["strref"]) in PROJECT_POLISH_TEXT_OVERRIDES,
         "excluded": excluded,
+        "original_dubbing": original_dubbing,
+        "dubbing_protected": bool(original_dubbing and line["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])}),
+        "replace_original": bool(original_dubbing and line["strref"] in {int(value) for value in state.get("replace_original_strrefs", [])}),
+        "manually_excluded": manually_excluded,
+        "original_dubbing_url": f"/api/game-voices/{original_dubbing}/audio" if original_dubbing else None,
         "resref_exceeds_limit": len(str(line.get("resref") or "")) > 8,
         "package_resref": package_resref(line),
         "selected": line["id"] in state["selected_ids"],
@@ -1839,7 +1858,8 @@ def package_readiness(
         blockers.append({"code": "unsupported_resref", "count": len(unsupported_resrefs), "message": "Długie źródłowe ResRefy nie mają zatwierdzonego mapowania do ośmiu znaków."})
     if not WEIDU_EXE.is_file():
         blockers.append({"code": "missing_weidu", "count": 1, "message": "Nie znaleziono lokalnego WeiDU w .tools/weidu-v250."})
-    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
+    protected_originals = sum(line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])} for line in rows)
+    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "ready": not blockers, "blockers": blockers}
 
 
 def write_package_scaffold(work_dir: Path, version: str = "0.1") -> tuple[Path, Path, Path, list[str]]:
@@ -3123,7 +3143,10 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
         raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator żądania kompilacji.")
     release = validate_package_release(payload)
     startup_state = state_snapshot()
-    included_total = sum(line["strref"] not in excluded_strrefs(startup_state) for line in canonical_package_lines())
+    package_lines = canonical_package_lines()
+    excluded = excluded_strrefs(startup_state)
+    included_total = sum(line["strref"] not in excluded for line in package_lines)
+    protected_total = sum(line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in startup_state.get("replace_original_strrefs", [])} for line in package_lines)
     with JOB_LOCK:
         if project_jobs_active():
             raise HTTPException(status_code=409, detail="Generowanie, konwersja lub kompilacja już trwa.")
@@ -3135,13 +3158,14 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
             "queued_at": time(),
             "client_request_id": client_request_id,
             "total": included_total,
+            "protected_originals": protected_total,
             "completed": 0,
             "event_count": 1,
             "events": [{
                 "id": 1,
                 "time": datetime.now().astimezone().strftime("%H:%M:%S"),
                 "level": "info",
-                "message": "Zadanie przyjęte; uruchamiam proces kompilacji.",
+                "message": f"Zadanie przyjęte. Zachowam {protected_total} oryginalnych kwestii z polskim dubbingiem.",
             }],
             **release,
         }
@@ -3297,6 +3321,7 @@ def dialogues(
     group_id: str | None = None,
     q: str = "",
     missing_only: bool = False,
+    dubbing: str | None = None,
     hide_polish_audio: bool = False,
     long_resref_only: bool = False,
     audio_status: str | None = None,
@@ -3308,6 +3333,8 @@ def dialogues(
     excluded = excluded_strrefs(state)
     if audio_status not in {None, "review", "approved"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
+    if dubbing not in {None, "original", "protected", "override", "none"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
     if speaker_id:
         candidate_lines = LINES_BY_CHARACTER.get(speaker_id, [])
     elif group_id == "silent":
@@ -3320,6 +3347,14 @@ def dialogues(
         filtered = [line for line in candidate_lines if is_silent_strref(line, state)]
     else:
         filtered = [line for line in candidate_lines if not group_id or line["group_id"] == group_id]
+    if dubbing == "original":
+        filtered = [line for line in filtered if line["strref"] in ORIGINAL_SOUNDS]
+    elif dubbing == "protected":
+        filtered = [line for line in filtered if line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])}]
+    elif dubbing == "override":
+        filtered = [line for line in filtered if line["strref"] in ORIGINAL_SOUNDS and line["strref"] in {int(value) for value in state.get("replace_original_strrefs", [])}]
+    elif dubbing == "none":
+        filtered = [line for line in filtered if line["strref"] not in ORIGINAL_SOUNDS]
     if audio_status == "review":
         filtered = [line for line in filtered if line["id"] not in state["approved_ids"] and has_saved_generated_audio(line, state)]
     elif audio_status == "approved":
@@ -3354,6 +3389,26 @@ def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dic
     line = LINE_BY_ID.get(line_id)
     if not line:
         raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    if "replace_original" in payload:
+        replacing = payload["replace_original"]
+        if not isinstance(replacing, bool) or line["strref"] not in ORIGINAL_SOUNDS:
+            raise HTTPException(status_code=400, detail="Nieprawidłowe ustawienie zastępowania oryginalnego dubbingu.")
+        with JOB_LOCK:
+            if project_jobs_active():
+                raise HTTPException(status_code=409, detail="Nie można zmienić ochrony dubbingu podczas aktywnego zadania.")
+
+            def transform(current: dict[str, Any]) -> dict[str, Any]:
+                replacements = {int(value) for value in current.get("replace_original_strrefs", [])}
+                if replacing:
+                    replacements.add(line["strref"])
+                else:
+                    replacements.discard(line["strref"])
+                selected = [item_id for item_id in current["selected_ids"] if LINE_BY_ID[item_id]["strref"] != line["strref"]]
+                approved = [item_id for item_id in current["approved_ids"] if LINE_BY_ID[item_id]["strref"] != line["strref"]]
+                return {**current, "replace_original_strrefs": sorted(replacements), "selected_ids": selected, "approved_ids": approved}
+
+            updated = update_state(transform)
+        return line_view(line, updated)
     strref_key = str(line["strref"])
     if isinstance(payload.get("text"), str):
         text = payload["text"].strip()
@@ -3443,6 +3498,7 @@ def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[
     missing_only = payload.get("missing_only", False)
     long_resref_only = payload.get("long_resref_only", False)
     audio_status = payload.get("audio_status", "")
+    dubbing = payload.get("dubbing", "")
     if not isinstance(speaker_id, str) or not isinstance(group_id, str):
         raise HTTPException(status_code=400, detail="Nieprawidłowy zakres zaznaczania.")
     speaker_id = speaker_id or None
@@ -3460,6 +3516,8 @@ def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[
         audio_status = None
     if audio_status not in {None, "review", "approved"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
+    if dubbing not in {"", "original", "protected", "override", "none"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
     if audio_status is not None:
         return {"selected": len(state_snapshot()["selected_ids"]), "matched": 0}
 
@@ -3471,6 +3529,7 @@ def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[
             if (not speaker_id or line["speaker_id"] == speaker_id)
             and (not group_id or line["group_id"] == group_id)
             and (not long_resref_only or len(str(line.get("resref") or "")) > 8)
+            and (not dubbing or (dubbing == "original" and line["strref"] in ORIGINAL_SOUNDS) or (dubbing == "protected" and line["strref"] in ORIGINAL_SOUNDS and line["strref"] in excluded_strrefs(current)) or (dubbing == "override" and line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in excluded_strrefs(current)) or (dubbing == "none" and line["strref"] not in ORIGINAL_SOUNDS))
             and (not missing_only or (not has_polish_text(effective_polish_text(line, current)) and not is_silent_strref(line, current) and line["strref"] not in excluded))
             and (not normalized_query or normalized_query in line["english_text"].casefold() or normalized_query in effective_polish_text(line, current).casefold() or normalized_query in str(line["strref"]) or normalized_query in line["speaker_name"].casefold())
             and (audio_status is None or (audio_status == "review" and line["id"] not in current["approved_ids"] and has_saved_generated_audio(line, current)) or (audio_status == "approved" and line["id"] in current["approved_ids"] and has_saved_generated_audio(line, current)))
@@ -4345,6 +4404,8 @@ def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, An
             and not is_silent_strref(LINE_BY_ID[line_id], state)
         ]
         if not eligible:
+            if any(LINE_BY_ID[line_id]["strref"] in ORIGINAL_SOUNDS and LINE_BY_ID[line_id]["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])} for line_id in requested_ids):
+                raise HTTPException(status_code=400, detail="Wybrane kwestie mają oryginalny polski dubbing. Odsłuchaj go albo jawnie zezwól na zastąpienie AI.")
             raise HTTPException(status_code=400, detail="Wybrane kwestie nie mają polskiego tekstu.")
 
         required_speakers = {
