@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/static/voice-controls.css?v=28">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=1">
+  <link rel="stylesheet" href="/static/original-dubbing.css?v=1">
 </head>
 <body>
   <div class="page-loading-bar" id="pageLoadingBar" role="progressbar" aria-label="Wczytywanie pracowni" aria-valuetext="Wczytuję aplikację"><span></span></div>
@@ -131,6 +132,13 @@
                 <button id="missingFilterButton" class="button button-quiet" aria-pressed="false">Brak polskiego tekstu</button>
                 <button id="polishAudioFilterButton" class="button button-quiet" aria-pressed="false" title="Ukryj kwestie, dla których istnieje zapisane polskie nagranie">Ukryj z polskim audio</button>
                 <button id="longResrefFilterButton" class="button button-quiet" aria-pressed="false" title="Pokaż kwestie, których oryginalny ResRef przekracza limit 8 znaków">Długie ResRefy</button>
+                <select id="dubbingFilter" aria-label="Oryginalny polski dubbing">
+                  <option value="">Dubbing z gry · wszystkie</option>
+                  <option value="original">Ma polski dubbing z gry</option>
+                  <option value="protected">Chroniony dubbing</option>
+                  <option value="override">Zastąpienie AI dozwolone</option>
+                  <option value="none">Bez polskiego dubbingu</option>
+                </select>
                 <button id="clearFiltersButton" class="button button-quiet filter-reset" hidden>Wyczyść filtry</button>
               </div>
               <div class="toolbar-selection-group" aria-label="Zaznaczanie kwestii">
@@ -159,6 +167,10 @@
                 <div class="mod-build-section-heading"><div><span class="label">KONTROLA ZAWARTOŚCI</span><h3 id="packageReadinessHeading">Gotowość projektu</h3></div></div>
                 <div class="mod-package-status-filters" role="group" aria-label="Podsumowanie zawartości moda">
                   <span class="mod-status-chip">Pełny zakres projektu</span><span class="mod-status-chip">4 stałe komponenty WeiDU</span><span class="mod-status-chip">Wynik gry: OGG mono · 22,05 kHz · .WAV</span>
+                </div>
+                <div class="originals-summary">
+                  <span>Chronione kwestie z polskim dubbingiem</span> <strong id="protectedOriginals">—</strong>
+                  <small>Paczka pomija chronione kwestie. Nie cofa zmian wprowadzonych przez wcześniej zainstalowane mody.</small>
                 </div>
                 <div id="packageReadiness" class="package-readiness">Sprawdzam teksty i nagrania…</div>
               </div>
@@ -469,8 +481,8 @@
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/i18n.js?v=23" defer></script>
+  <script src="/static/i18n.js?v=24" defer></script>
   <script src="/static/game-voices.js?v=4" defer></script>
-  <script src="/static/app.js?v=62" defer></script>
+  <script src="/static/app.js?v=63" defer></script>
 </body>
 </html>

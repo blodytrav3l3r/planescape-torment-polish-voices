@@ -1168,7 +1168,7 @@ function updateClearFiltersButton() {
   const active = Boolean(
     ui.speakerId || ui.groupId || ui.search.trim() || ui.characterSearch.trim() ||
     byId("dialogueSearch").value.trim() || byId("characterSearch").value.trim() ||
-    ui.missingOnly || ui.hidePolishAudio || ui.longResrefOnly || ui.audioStatus || ui.referenceReviewOnly
+    ui.missingOnly || ui.hidePolishAudio || ui.longResrefOnly || ui.audioStatus || byId("dubbingFilter").value || ui.referenceReviewOnly
   );
   byId("clearFiltersButton").hidden = !active;
 }
@@ -1178,6 +1178,7 @@ async function refreshPackageReadiness(onProgress) {
     ? await apiWithProgressStream("/api/package/readiness/progress", onProgress)
     : await api("/api/package/readiness");
   ui.packageReady = Boolean(data.ready);
+  byId("protectedOriginals").textContent = formatNumber(data.protected_originals);
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
   byId("packageReadiness").textContent = data.ready
     ? formatNumber(data.included) + " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded) + ". Można zbudować instalator."
@@ -2370,6 +2371,7 @@ async function refreshDialogues(onProgress) {
   if (ui.hidePolishAudio) query.set("hide_polish_audio", "true");
   if (ui.longResrefOnly) query.set("long_resref_only", "true");
   if (ui.audioStatus) query.set("audio_status", ui.audioStatus);
+  if (byId("dubbingFilter").value) query.set("dubbing", byId("dubbingFilter").value);
   let result;
   try {
     result = await api("/api/dialogues?" + query.toString(), { signal: requestController.signal }, onProgress);
@@ -2394,6 +2396,45 @@ function audioControl(url, label) {
   return '<audio controls preload="none" src="' + escapeHtml(url) + '" aria-label="' + escapeHtml(label) + '"></audio>';
 }
 
+function gameDubbingControl(line) {
+  if (!line.original_dubbing) return "";
+  const code = line.original_dubbing;
+  const player = audioControl("/api/game-voices/" + encodeURIComponent(code) + "/audio",
+    localizedText("Polski dubbing z gry") + " · " + line.speaker_name + " · " + code);
+  const title = line.dubbing_protected ? "Chroniony dubbing" : "Zastąpienie AI dozwolone";
+  return '<section class="original-dubbing"><div><strong>' + escapeHtml(localizedText(title)) + '</strong> · '
+    + escapeHtml(code) + '<small>Odsłuchaj oryginał. Nagranie może obejmować tylko część kwestii.</small></div>'
+    + player + '<label><input type="checkbox" data-replace-original="' + escapeHtml(line.id) + '"'
+    + (line.replace_original ? " checked" : "") + '><span>Zezwól AI na zastąpienie tej kwestii</span></label></section>';
+}
+
+async function changeOriginalProtection(input) {
+  const replacing = input.checked;
+  input.disabled = true;
+  try {
+    await api("/api/dialogues/" + encodeURIComponent(input.dataset.replaceOriginal) + "/translation", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ replace_original: replacing }),
+    });
+  } catch (error) {
+    input.checked = !replacing;
+    input.disabled = false;
+    showToast(error.message, true);
+    return;
+  }
+  try {
+    await Promise.all([refreshDialogues(), refreshSummary(), refreshPackageReadiness(), refreshCharacters()]);
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    input.disabled = false;
+  }
+}
+
+function selectablePageLines() {
+  return ui.items.filter((line) => !line.polish_text_missing && !line.excluded && !line.silent_audio);
+}
+
 function renderDialogues() {
   byId("resultCount").textContent = formatNumber(ui.total) + " kwestii";
   byId("pageLabel").textContent = "Strona " + ui.page + " z " + ui.pages;
@@ -2401,7 +2442,9 @@ function renderDialogues() {
   byId("dialoguePageInput").max = String(ui.pages);
   byId("previousPage").disabled = ui.page <= 1;
   byId("nextPage").disabled = ui.page >= ui.pages;
-  byId("selectPageButton").textContent = ui.items.length && ui.items.every((item) => item.selected) ? "Odznacz stronę" : "Zaznacz stronę";
+  const selectable = selectablePageLines();
+  byId("selectPageButton").disabled = !selectable.length;
+  byId("selectPageButton").textContent = selectable.length && selectable.every((item) => item.selected) ? "Odznacz stronę" : "Zaznacz stronę";
   const list = byId("dialogueList");
   if (!ui.items.length) {
     list.innerHTML = '<div class="loading-card card-surface">Brak kwestii dla wybranych filtrów.</div>';
@@ -2413,19 +2456,20 @@ function renderDialogues() {
     const statusTitle = status === "stale" ? ' title="Zachowane audio różni się od aktualnego podpisu tekstu lub ustawień. Po odsłuchu możesz je zatwierdzić i użyć w paczce."' : "";
     const conflict = line.mapping_conflict ? '<span class="conflict-tag" title="Do paczki trafi ResRef ' + escapeHtml(line.canonical_resref || "brak") + ', ostatnio przypisany w TP2 moda EN.">STRREF WSPÓŁDZIELONY · ' + escapeHtml(line.canonical_speaker_id || "brak wyboru") + ' / ' + escapeHtml(line.canonical_resref || "brak") + '</span>' : "";
     const longResref = line.resref_exceeds_limit ? '<span class="long-resref-tag" title="Oryginalny ResRef moda EN: ' + escapeHtml(line.resref) + '. Do paczki zostanie użyty bezkolizyjny ResRef: ' + escapeHtml(line.package_resref) + '.">RESREF ŹRÓDŁOWY ' + escapeHtml(line.resref) + ' → PACZKA ' + escapeHtml(line.package_resref) + '</span>' : "";
-    const translationStatus = line.excluded ? '<span class="conflict-tag">WYKLUCZONA Z PACZKI</span>' : line.silent_audio ? '<span class="group-tag">PUSTY WĘZEŁ · KROPKA · CISZA</span>' : line.polish_text_missing ? '<span class="conflict-tag">BRAK POLSKIEGO TEKSTU</span>' : line.translation_overridden ? '<span class="group-tag">TEKST POPRAWIONY</span>' : "";
+    const translationStatus = line.dubbing_protected && !line.manually_excluded ? "" : line.excluded ? '<span class="conflict-tag">WYKLUCZONA Z PACZKI</span>' : line.silent_audio ? '<span class="group-tag">PUSTY WĘZEŁ · KROPKA · CISZA</span>' : line.polish_text_missing ? '<span class="conflict-tag">BRAK POLSKIEGO TEKSTU</span>' : line.translation_overridden ? '<span class="group-tag">TEKST POPRAWIONY</span>' : "";
     const selectedDisabled = line.polish_text_missing || line.excluded || line.silent_audio;
     const translationValue = line.polish_text_missing ? "" : line.polish_text || "";
     const translationPlaceholder = line.polish_text_missing ? ' placeholder="Wpisz brakujące polskie tłumaczenie…"' : "";
     const translationClass = line.polish_text_missing ? " missing-translation" : "";
-    const translationControls = '<div class="translation-editor"><textarea class="translation-input' + translationClass + '" data-translation-text="' + escapeHtml(line.id) + '" rows="2" maxlength="4000" aria-label="Tekst polski dla StrRef ' + line.strref + '"' + translationPlaceholder + '>' + escapeHtml(translationValue) + '</textarea><div><button class="button button-quiet" data-save-translation="' + escapeHtml(line.id) + '">Zapisz polski tekst</button><button class="text-button" data-exclude="' + escapeHtml(line.id) + '" data-excluded="' + (line.excluded ? "true" : "false") + '">' + (line.excluded ? "Przywróć do paczki" : "Wyklucz z paczki") + '</button></div></div>';
+    const exclusionControl = line.dubbing_protected ? "" : '<button class="text-button" data-exclude="' + escapeHtml(line.id) + '" data-excluded="' + (line.excluded ? "true" : "false") + '">' + (line.excluded ? "Przywróć do paczki" : "Wyklucz z paczki") + '</button>';
+    const translationControls = '<div class="translation-editor"><textarea class="translation-input' + translationClass + '" data-translation-text="' + escapeHtml(line.id) + '" rows="2" maxlength="4000" aria-label="Tekst polski dla StrRef ' + line.strref + '"' + translationPlaceholder + '>' + escapeHtml(translationValue) + '</textarea><div><button class="button button-quiet" data-save-translation="' + escapeHtml(line.id) + '">Zapisz polski tekst</button>' + exclusionControl + '</div></div>';
     const group = '<span class="group-tag">' + escapeHtml(line.group_name) + '</span>';
     const voiceRoute = line.voice_segments?.length > 1 || line.voice_segments?.some((segment) => segment.role === "narrator")
       ? '<span class="voice-route-tag" title="Głosy używane w kolejności podczas generowania">GŁOSY · ' + escapeHtml(line.voice_segments.map((segment) => segment.speaker_name).join(" → ")) + '</span>'
       : "";
     const useVoice = '<button class="voice-use" data-voice-line="' + escapeHtml(line.id) + '" title="Ustaw oryginalne nagranie jako próbkę tej postaci">Ustaw jako próbkę postaci</button>';
     const approveLabel = status === "approved" ? "Cofnij zatwierdzenie" : status === "stale" ? "Zatwierdź zapisane audio" : "Zatwierdź tę próbkę";
-    const canApprove = status === "approved" || (line.reviewable_audio && status !== "queued" && status !== "generating");
+    const canApprove = !line.dubbing_protected && (status === "approved" || (line.reviewable_audio && status !== "queued" && status !== "generating"));
     const approve = canApprove ? '<button class="approve-button' + (status === "approved" ? " is-approved" : "") + '" data-review="' + escapeHtml(line.id) + '" data-approved="' + (status === "approved") + '" title="' + (status === "stale" ? "Odsłuchaj zachowane nagranie i zatwierdź je do paczki mimo różnicy ustawień." : "") + '">' + approveLabel + '</button>' : "";
     const canRegenerate = line.reviewable_audio && !line.polish_text_missing && !line.excluded && !line.silent_audio;
     const regenerate = canRegenerate ? '<button class="regenerate-button" data-regenerate-line="' + escapeHtml(line.id) + '" aria-label="Wygeneruj ponownie polskie audio dla STRREF ' + line.strref + '" title="Wygeneruj ponownie. Zastąpi zapisane audio po udanej syntezie."' + (ui.jobId ? " disabled" : "") + '>Ponów</button>' : "";
@@ -2434,14 +2478,15 @@ function renderDialogues() {
     const generated = line.generated_audio_url ? audioControl(line.generated_audio_url, (status === "stale" ? "Zapisane polskie audio (nieaktualne): " : "Polskie audio: ") + line.speaker_name) : line.silent_audio ? '<span class="audio-empty">cisza · plik powstanie w paczce</span>' : '<span class="audio-empty">nie wygenerowano</span>';
     return '<article class="dialogue-card card-surface" data-line="' + escapeHtml(line.id) + '">' +
       '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + voiceRoute + conflict + longResref + translationStatus + '<span class="status-tag ' + status + '"' + statusTitle + '>' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
-      '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST ŹRÓDŁOWY · pl_PL/dialog.tlk</span></div><div class="line-text">' + escapeHtml(line.source_polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' + translationControls +
-      '<div class="audio-row"><div class="audio-cell"><span class="label">ORYGINAŁ</span>' + original + '</div><div class="' + polishAudioCellClass + '"><span class="label">POLSKI PODGLĄD</span>' + generated + regenerate + approve + '</div></div></article>';
+      '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST ŹRÓDŁOWY · pl_PL/dialog.tlk</span></div><div class="line-text">' + escapeHtml(line.source_polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' + translationControls + gameDubbingControl(line) +
+      '<div class="audio-row"><div class="audio-cell"><span class="label">MOD EN</span>' + original + '</div><div class="' + polishAudioCellClass + '"><span class="label">POLSKI PODGLĄD</span>' + generated + regenerate + approve + '</div></div></article>';
   }).join("");
   list.querySelectorAll("[data-select]").forEach((checkbox) => checkbox.addEventListener("change", () => updateSelection([checkbox.dataset.select], checkbox.checked)));
   list.querySelectorAll("[data-voice-line]").forEach((button) => button.addEventListener("click", () => setVoiceFromLine(button.dataset.voiceLine)));
   list.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", () => reviewLine(button.dataset.review, button.dataset.approved !== "true")));
   list.querySelectorAll("[data-regenerate-line]").forEach((button) => button.addEventListener("click", () => startGeneration([button.dataset.regenerateLine])));
   list.querySelectorAll("[data-save-translation]").forEach((button) => button.addEventListener("click", () => saveTranslation(button.dataset.saveTranslation)));
+  list.querySelectorAll("[data-replace-original]").forEach((input) => input.addEventListener("change", () => changeOriginalProtection(input)));
   list.querySelectorAll("[data-exclude]").forEach((button) => button.addEventListener("click", () => excludeTranslation(button.dataset.exclude, button.dataset.excluded !== "true")));
 }
 
@@ -2506,6 +2551,7 @@ async function selectWithoutPolishAudio() {
       missing_only: ui.missingOnly,
       long_resref_only: ui.longResrefOnly,
       audio_status: ui.audioStatus,
+      dubbing: byId("dubbingFilter").value,
     };
     const result = await api("/api/selection/without-audio", {
       method: "PUT",
@@ -2946,6 +2992,7 @@ async function pollPackageBuild() {
     const stageLabels = { queued: "Oczekuję na kompilację…", starting: "Uruchamiam worker i wczytuję dane projektu…", preparing: "Sprawdzam snapshot wydania…", building: "Przygotowuję audio i pliki WeiDU…", manifest: "Weryfikuję manifest wydania…", archiving: "Archiwizuję pliki…", verifying: "Weryfikuję archiwum…", verified: "Wydanie gotowe" };
     const stageLabel = localizedText(job.state === "cancelling" ? "Anulowanie kompilacji…" : stageLabels[job.stage] || stageLabels[job.state] || "Kompiluję paczkę…");
     byId("packageStage").textContent = stageLabel;
+    if (Number.isInteger(job.protected_originals)) byId("protectedOriginals").textContent = formatNumber(job.protected_originals);
     byId("packageStatus").textContent = formatNumber(job.completed || 0) + " / " + formatNumber(job.total || 0) + " kwestii · v" + escapeHtml(job.version || "");
     const current = job.current;
     byId("packageCurrent").textContent = current?.strref
@@ -3082,7 +3129,13 @@ document.querySelectorAll("[data-audio-filter]").forEach((button) => {
     refreshDialogues().catch((error) => showToast(error.message, true));
   });
 });
+byId("dubbingFilter").addEventListener("change", () => {
+  ui.page = 1;
+  updateClearFiltersButton();
+  refreshDialogues().catch((error) => showToast(error.message, true));
+});
 byId("clearFiltersButton").addEventListener("click", () => {
+  byId("dubbingFilter").value = "";
   window.clearTimeout(ui.searchTimer);
   ui.speakerId = "";
   ui.groupId = "";
@@ -3112,8 +3165,9 @@ byId("clearFiltersButton").addEventListener("click", () => {
   showToast("Wyczyszczono filtry. Zaznaczenie kwestii do generowania pozostało bez zmian.");
 });
 byId("selectPageButton").addEventListener("click", () => {
-  const selected = !(ui.items.length && ui.items.every((item) => item.selected));
-  updateSelection(ui.items.map((item) => item.id), selected).catch((error) => showToast(error.message, true));
+  const selectable = selectablePageLines();
+  const selected = !selectable.every((item) => item.selected);
+  updateSelection(selectable.map((item) => item.id), selected).catch((error) => showToast(error.message, true));
 });
 byId("selectWithoutAudioButton").addEventListener("click", () => selectWithoutPolishAudio().catch((error) => showToast(error.message, true)));
 byId("selectCharacterButton").addEventListener("click", () => {
