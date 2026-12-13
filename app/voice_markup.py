@@ -8,19 +8,34 @@ from typing import Any
 
 INLINE_VOICE_STYLES = {
     "szept": "Speak this span in a quiet whisper, keeping every Polish word clear.",
+    "syk": "Use a restrained, breathy hissing delivery while keeping every Polish word clear.",
     "krzyk": "Speak this span with strong projection, without distorting the words.",
     "spokojnie": "Speak this span calmly, with a measured and even delivery.",
+    "stanowczo": "Speak this span with firm, deliberate emphasis, without shouting.",
     "radośnie": "Speak this span with warm, restrained happiness.",
     "smutno": "Speak this span with restrained sadness and clear pronunciation.",
     "gniewnie": "Speak this span with controlled anger and firm emphasis.",
     "przestraszenie": "Speak this span with apprehension and slight tension.",
     "ironicznie": "Speak this span with subtle, dry irony.",
+    "czule": "Speak this span with gentle, affectionate warmth.",
+    "ciekawie": "Speak this span with natural curiosity and a light upward inflection.",
+    "niechętnie": "Speak this span with reluctance, without contempt or unclear diction.",
+    "obrzydliwie": "Speak this span with restrained disgust, keeping the words clear.",
+    "drżąco": "Speak this span with a slight vocal tremble, without caricature.",
+    "płaczliwie": "Speak this span with restrained tears in the voice, without adding sobs.",
+    "rozbawienie": "Speak this span with a light smile or chuckle in the voice, without adding words.",
+    "wolno": "Speak this span at a slightly slower, deliberate pace.",
+    "szybko": "Speak this span at a brisk but clearly intelligible pace.",
 }
 INLINE_TAG_PATTERN = re.compile(r"<(\/?)((?:" + "|".join(map(re.escape, INLINE_VOICE_STYLES)) + r"))>", re.IGNORECASE)
+UNKNOWN_TAG_PATTERN = re.compile(r"</?[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż_][^<>]*>")
 
 
 def parse_inline_voice_styles(text: str) -> list[dict[str, Any]]:
     """Split text by paired style tags. Nested and malformed tags are rejected."""
+    for candidate in UNKNOWN_TAG_PATTERN.finditer(text):
+        if not INLINE_TAG_PATTERN.fullmatch(candidate.group()):
+            raise ValueError(f"Nieznany znacznik wykonania: {candidate.group()}.")
     spans: list[dict[str, Any]] = []
     cursor = 0
     active_style: str | None = None

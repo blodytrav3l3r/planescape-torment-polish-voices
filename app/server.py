@@ -82,20 +82,32 @@ MAX_SAMPLE_TEXT = 1200
 MAX_VOICE_DESCRIPTION = 500
 MAX_PREVIEW_TEXT = 240
 MAX_ACTING_INSTRUCTION = 240
-ACTING_INTENTS = {"neutral", "happy", "sad", "angry", "afraid", "ironic"}
-ACTING_DELIVERIES = {"neutral", "whisper", "raised", "calm", "firm"}
+ACTING_INTENTS = {"neutral", "happy", "sad", "angry", "afraid", "ironic", "tender", "curious", "reluctant", "disgusted", "determined"}
+ACTING_DELIVERIES = {"neutral", "whisper", "hiss", "raised", "calm", "firm", "trembling", "breathy", "crying", "laughing", "slow", "quick"}
 ACTING_INTENT_INSTRUCTIONS = {
     "happy": "Convey warm, restrained happiness while keeping the character's identity.",
     "sad": "Convey quiet sadness without exaggerating or losing clear Polish pronunciation.",
     "angry": "Sound firmly angry and controlled, without shouting unless the text calls for it.",
     "afraid": "Convey apprehension and tension while keeping the words clear.",
     "ironic": "Use a subtly ironic, dry delivery without turning it into comedy.",
+    "tender": "Convey gentle tenderness and warmth without becoming sentimental.",
+    "curious": "Convey natural curiosity with light, conversational emphasis.",
+    "reluctant": "Convey reluctance without contempt, while keeping the words clear.",
+    "disgusted": "Convey restrained disgust without exaggeration or unclear diction.",
+    "determined": "Convey calm determination with confident, deliberate phrasing.",
 }
 ACTING_DELIVERY_INSTRUCTIONS = {
     "whisper": "Speak in a quiet whisper.",
+    "hiss": "Use a restrained, breathy hissing delivery while keeping every Polish word clear.",
     "raised": "Raise the voice with clear projection, without forcing the sound.",
     "calm": "Speak calmly with an even, relaxed pace.",
     "firm": "Speak with firm, deliberate emphasis.",
+    "trembling": "Use a slight vocal tremble, without caricature.",
+    "breathy": "Use a light, natural breathiness while keeping the words clear.",
+    "crying": "Sound tearful but keep the words clear; do not add sobs that are not in the text.",
+    "laughing": "Use a light smile or chuckle in the voice without adding words.",
+    "slow": "Speak at a slightly slower, deliberate pace.",
+    "quick": "Speak at a brisk but clearly intelligible pace.",
 }
 PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
@@ -1104,7 +1116,7 @@ def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]
 def line_voice_segments_with_cues(line: dict[str, Any], text: str) -> list[dict[str, Any]]:
     segments = line_voice_segments(line, text)
     speaker_id = line.get("canonical_speaker_id") or line["speaker_id"]
-    cues = acting_cues_for_segments(line.get("english_text", ""), segments, speaker_id)
+    cues = acting_cues_for_segments(line.get("english_text", ""), segments, speaker_id, line.get("speaker_name"))
     return [
         {**segment, **({"source_acting_cue": cue} if cue else {})}
         for segment, cue in zip(segments, cues)
@@ -1525,12 +1537,17 @@ def generation_signature(
                     "intent": direction.get("intent", "neutral"),
                     "delivery": direction.get("delivery", "neutral"),
                     "custom_instruction": direction.get("custom_instruction", ""),
+                    "instruction": acting_instruction(direction),
                     "source_cue": direction.get("label", "") if direction is segment.get("source_acting_cue") else "",
                 })
         if performance_directions:
             payload["performance_directions"] = performance_directions
         inline_spans = [
-            {"segment_index": segment_index, "style": span["style"]}
+            {
+                "segment_index": segment_index,
+                "style": span["style"],
+                "instruction": INLINE_VOICE_STYLES[span["style"]],
+            }
             for segment_index, segment in enumerate(segments)
             for span in parse_inline_voice_styles(segment["text"])
             if span["style"]

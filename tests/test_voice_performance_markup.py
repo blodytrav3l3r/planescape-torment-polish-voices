@@ -2,7 +2,7 @@ import pytest
 
 from app.acting_cues import acting_cues_for_segments
 from app import server
-from app.voice_markup import parse_inline_voice_styles, strip_inline_voice_styles
+from app.voice_markup import INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
 from app.voice_segments import split_voice_segments
 
 
@@ -14,6 +14,29 @@ def test_inline_style_markup_splits_speech_into_neutral_and_whispered_spans():
         {"text": "to ciszej", "style": "szept"},
         {"text": " teraz.", "style": None},
     ]
+
+
+def test_sibilant_marker_splits_the_span_and_keeps_the_spoken_words():
+    text = "Powiedział <syk>zostań tutaj</syk>."
+
+    assert parse_inline_voice_styles(text) == [
+        {"text": "Powiedział ", "style": None},
+        {"text": "zostań tutaj.", "style": "syk"},
+    ]
+    assert strip_inline_voice_styles(text) == "Powiedział zostań tutaj."
+
+
+def test_reluctant_and_disgusted_inline_styles_have_distinct_instructions():
+    reluctant = INLINE_VOICE_STYLES["niechętnie"]
+    disgusted = INLINE_VOICE_STYLES["obrzydliwie"]
+
+    assert "with reluctance" in reluctant
+    assert "restrained disgust" in disgusted
+
+
+def test_inline_style_markup_rejects_unknown_tags_instead_of_exporting_them():
+    with pytest.raises(ValueError, match="Nieznany znacznik"):
+        parse_inline_voice_styles("Powiedz <nieznany>to</nieznany>.")
 
 
 def test_inline_style_markup_is_removed_from_export_text():
@@ -33,11 +56,60 @@ def test_clear_english_narration_cue_is_approved_for_matching_character_segment(
     cues = acting_cues_for_segments(english, segments, "ignus")
 
     assert cues[1] == {
-        "label": "Szept w narracji EN",
+        "label": "Automatyczna wskazówka z narracji EN",
         "intent": "neutral",
         "delivery": "whisper",
         "custom_instruction": "",
     }
+
+
+def test_automatic_cues_capture_explicit_emotion_and_hiss_for_the_named_speaker():
+    english = 'Ignus, furious and trembling, hisses, "I remember."'
+    polish = 'Ignus, wściekły i drżący, syczy: „Pamiętam.”'
+    segments = split_voice_segments(polish, "ignus")
+
+    cues = acting_cues_for_segments(english, segments, "ignus", "Ignus")
+
+    assert cues[1]["intent"] == "angry"
+    assert cues[1]["delivery"] == "hiss"
+    assert "hissing delivery" in server.acting_instruction(cues[1])
+
+
+@pytest.mark.parametrize(
+    ("english", "expected_intent"),
+    [
+        ('Ignus looks terrified and says, "Stay back."', "afraid"),
+        ('Ignus, heartbroken, whispers, "I remember."', "sad"),
+        ('Ignus answers sarcastically, "Of course."', "ironic"),
+        ('Ignus speaks tenderly: "You are safe."', "tender"),
+        ('Ignus reluctantly says, "Fine."', "reluctant"),
+        ('Ignus speaks with revulsion: "Get away."', "disgusted"),
+    ],
+)
+def test_explicit_narration_maps_emotion_to_character_segment(english, expected_intent):
+    segments = split_voice_segments('Ignus mówi: „Zostań.”', "ignus")
+
+    cues = acting_cues_for_segments(english, segments, "ignus", "Ignus")
+
+    assert cues[1]["intent"] == expected_intent
+
+
+def test_automatic_cue_does_not_assign_another_characters_delivery():
+    english = 'Morte shouts, "Stay back."'
+    segments = split_voice_segments('Ignus mówi: „Zostań.”', "ignus")
+
+    cues = acting_cues_for_segments(english, segments, "ignus", "Ignus")
+
+    assert cues[1] is None
+
+
+def test_automatic_emotion_cue_does_not_apply_to_a_different_named_actor():
+    english = 'Ignus watches as Morte shouts, "Stay back."'
+    segments = split_voice_segments('Ignus mówi: „Zostań.”', "ignus")
+
+    cues = acting_cues_for_segments(english, segments, "ignus", "Ignus")
+
+    assert cues[1] is None
 
 
 def test_ambiguous_or_misaligned_english_context_does_not_infer_a_cue():
@@ -84,6 +156,26 @@ def test_synthesis_splits_inline_whisper_and_uses_approved_english_cue_by_defaul
     source_direction = server.applicable_acting_direction(character_segments[0], {"acting_directions": {}})
     assert any(segment["inline_style"] == "szept" and segment["text"].startswith("to dobrze") for segment in character_segments)
     assert source_direction["delivery"] == "whisper"
+
+
+def test_sibilant_markup_generates_a_controlled_hiss_instruction():
+    line = {
+        "id": "inline-demo",
+        "speaker_id": "dakkon",
+        "speaker_name": "Dakkon",
+        "canonical_speaker_id": "dakkon",
+        "english_text": 'Dakkon says, "Stay."',
+    }
+    state = {"voice_profiles": {}, "acting_directions": {}, "tts_engine": "voxcpm2"}
+    segments = server.line_synthesis_segments(line, '"<syk>Zostań.</syk>"', "voxcpm2")
+    sibilant = next(segment for segment in segments if segment["inline_style"] == "syk")
+    profile = {"controls": {**server.DEFAULT_VOICE_CONTROLS, "mode": "controlled"}}
+    options = server.generation_options(
+        sibilant["text"], profile, server.Path("reference.wav"),
+        performance_instruction=sibilant["inline_instruction"],
+    )
+
+    assert "hissing delivery" in options["text"]
 
 
 def test_inline_style_markers_are_rejected_for_reverb():
@@ -141,6 +233,18 @@ def test_automatic_narration_cues_only_change_controlled_voxcpm_signatures(monke
 
     assert server.generation_signature(line, translation, state) != server.generation_signature(without_cue, translation, state)
     assert server.generation_signature(line, translation, reverb_state) == server.generation_signature(without_cue, translation, reverb_state)
+
+
+def test_inline_instruction_changes_generation_signature(monkeypatch):
+    line = next(item for item in server.LINES if item["id"] == "dakkon-audio")
+    state = server.state_snapshot()
+    text = '"<syk>Zostań.</syk>"'
+    initial_signature = server.generation_signature(line, text, state)
+    monkeypatch.setattr(server, "INLINE_VOICE_STYLES", {**server.INLINE_VOICE_STYLES, "syk": "Use a softer hiss."})
+
+    changed_signature = server.generation_signature(line, text, state)
+
+    assert changed_signature != initial_signature
 
 
 @pytest.mark.parametrize(

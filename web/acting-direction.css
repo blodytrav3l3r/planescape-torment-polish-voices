@@ -1,6 +1,6 @@
 .acting-direction{margin:8px 0 0;padding:8px 16px;border:1px solid #303b34;border-radius:6px;background:#141a17}
 .acting-direction>summary{display:flex;align-items:center;justify-content:space-between;gap:16px;color:#d7c18e;font-size:11px;font-weight:600;cursor:pointer;list-style-position:inside}
-.acting-direction>summary span{color:var(--muted);font-size:10px;font-weight:400;text-align:right}
+.acting-direction>summary .acting-cue-summary{max-width:65%;padding:5px 8px;border:1px solid #48533f;border-radius:4px;background:#1a211b;color:#d7c18e;font-size:10px;font-weight:500;line-height:1.35;text-align:right}
 .acting-direction-content{display:grid;gap:8px;margin-top:8px}
 .acting-direction-segment{display:grid;gap:8px;padding:8px 16px;border:1px solid #303b34;border-radius:5px;background:#19211c}
 .acting-direction-segment-heading{display:grid;gap:4px;min-width:0}
@@ -17,8 +17,9 @@
 .acting-direction-actions .button{padding:8px}
 .acting-source-cue{padding:8px 12px;border-left:2px solid var(--gold);background:#1b211a}
 .inline-voice-tools{display:grid;gap:8px;margin:8px 0;padding:8px 12px;border:1px solid #303b34;border-radius:5px;background:#151c18}
-.inline-voice-tools>summary{color:#d7c18e;font:9px var(--mono);letter-spacing:.04em;cursor:pointer}
+.inline-voice-tools>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#d7c18e;font:9px var(--mono);letter-spacing:.04em;cursor:pointer}
+.inline-voice-tools>summary span{flex:0 0 auto;color:var(--muted);font-size:8px;letter-spacing:0}
 .inline-voice-tools>div{display:flex;flex-wrap:wrap;gap:8px}
 .inline-voice-tools .button{padding:6px 10px}
 .inline-voice-tools small{color:var(--muted);font-size:10px;line-height:1.5}
-@media(max-width:560px){.acting-direction>summary{align-items:flex-start;flex-direction:column;gap:4px}.acting-direction>summary span{text-align:left}.acting-direction-fields{grid-template-columns:1fr}.acting-direction-fields .acting-direction-custom{grid-column:auto}.acting-direction-actions .button{width:100%}}
+@media(max-width:560px){.acting-direction>summary{align-items:flex-start;flex-direction:column;gap:8px}.acting-direction>summary .acting-cue-summary{max-width:100%;text-align:left}.acting-direction-fields{grid-template-columns:1fr}.acting-direction-fields .acting-direction-custom{grid-column:auto}.acting-direction-actions .button{width:100%}}

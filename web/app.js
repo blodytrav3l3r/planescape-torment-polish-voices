@@ -2693,28 +2693,31 @@ function renderDialoguePageControls() {
 function renderActingDirectionPanel(line, expandedLines) {
   if (!line.voice_segments?.length) return "";
   const isExpanded = expandedLines.has(line.id) ? " open" : "";
+  const intentLabels = {
+    neutral: "Domyślne", happy: "Radośnie", sad: "Smutno", angry: "Gniewnie", afraid: "Przestraszenie",
+    ironic: "Ironicznie", tender: "Czule", curious: "Z ciekawością", reluctant: "Z niechęcią", disgusted: "Z obrzydzeniem", determined: "Stanowczo",
+  };
+  const deliveryLabels = {
+    neutral: "Domyślne", whisper: "Szept", hiss: "Sycząco", raised: "Podniesiony głos", calm: "Spokojnie", firm: "Stanowczo",
+    trembling: "Drżąco", breathy: "Lekko oddechowo", crying: "Płaczliwie", laughing: "Z uśmiechem w głosie", slow: "Wolniej", quick: "Szybciej",
+  };
+  const cueSummary = (cue) => [
+    cue.intent && cue.intent !== "neutral" ? localizedText(intentLabels[cue.intent] || cue.intent) : "",
+    cue.delivery && cue.delivery !== "neutral" ? localizedText(deliveryLabels[cue.delivery] || cue.delivery) : "",
+  ].filter(Boolean).join(" · ");
+  const automaticCues = line.voice_segments.map((segment) => segment.source_acting_cue).filter(Boolean);
+  const summary = automaticCues.length
+    ? localizedText("Automatycznie:") + " " + automaticCues.map(cueSummary).filter(Boolean).join(" / ")
+    : localizedText("Domyślne wykonanie");
   const segments = line.voice_segments.map((segment) => {
     const direction = segment.acting_direction || { intent: "neutral", delivery: "neutral", custom_instruction: "" };
     const disabled = segment.acting_direction_supported ? "" : " disabled";
     const sourceCue = segment.source_acting_cue
-      ? '<p class="acting-direction-note acting-source-cue">' + escapeHtml(localizedText("Wskazówka z narracji EN, stosowana domyślnie:")) + ' ' + escapeHtml(localizedText(segment.source_acting_cue.label)) + '. ' + escapeHtml(localizedText("Ręczne ustawienia wykonania zastępują tę podpowiedź.")) + '</p>'
+      ? '<p class="acting-direction-note acting-source-cue">' + escapeHtml(localizedText("Automatycznie z narracji EN:")) + ' ' + escapeHtml(cueSummary(segment.source_acting_cue) || localizedText("neutralnie")) + '. ' + escapeHtml(localizedText("Ręczne ustawienia wykonania zastępują tę podpowiedź.")) + '</p>'
       : "";
     const option = (value, label, selected) => '<option value="' + value + '"' + (selected ? " selected" : "") + '>' + escapeHtml(localizedText(label)) + "</option>";
-    const intentOptions = [
-      option("neutral", "Domyślne", direction.intent === "neutral"),
-      option("happy", "Radośnie", direction.intent === "happy"),
-      option("sad", "Smutno", direction.intent === "sad"),
-      option("angry", "Gniewnie", direction.intent === "angry"),
-      option("afraid", "Przestraszenie", direction.intent === "afraid"),
-      option("ironic", "Ironicznie", direction.intent === "ironic"),
-    ].join("");
-    const deliveryOptions = [
-      option("neutral", "Domyślne", direction.delivery === "neutral"),
-      option("whisper", "Szept", direction.delivery === "whisper"),
-      option("raised", "Podniesiony głos", direction.delivery === "raised"),
-      option("calm", "Spokojnie", direction.delivery === "calm"),
-      option("firm", "Stanowczo", direction.delivery === "firm"),
-    ].join("");
+    const intentOptions = Object.entries(intentLabels).map(([value, label]) => option(value, label, direction.intent === value)).join("");
+    const deliveryOptions = Object.entries(deliveryLabels).map(([value, label]) => option(value, label, direction.delivery === value)).join("");
     return '<section class="acting-direction-segment" data-acting-segment="' + segment.segment_index + '">' +
       '<div class="acting-direction-segment-heading"><strong>' + escapeHtml(segment.speaker_name) + '</strong><span>' + escapeHtml((segment.text || "").slice(0, 115)) + ((segment.text || "").length > 115 ? "…" : "") + '</span></div>' +
       '<div class="acting-direction-fields"><label>' + escapeHtml(localizedText("Intencja wypowiedzi")) + '<select data-acting-intent' + disabled + '>' + intentOptions + '</select></label>' +
@@ -2724,7 +2727,7 @@ function renderActingDirectionPanel(line, expandedLines) {
       (!segment.acting_direction_supported ? '<p class="acting-direction-note">' + escapeHtml(localizedText("Sterowanie ekspresją działa dla VoxCPM2 w trybie kontrolowanym. W trybie wiernym lub Reverb wykonanie wynika z próbki referencyjnej.")) + '</p>' : '') +
       '<div class="acting-direction-actions"><button class="button button-quiet" data-save-acting="' + escapeHtml(line.id) + '" data-segment-index="' + segment.segment_index + '"' + disabled + '>' + escapeHtml(localizedText("Zapisz wykonanie")) + '</button></div></section>';
   }).join("");
-  return '<details class="acting-direction" data-acting-panel-line="' + escapeHtml(line.id) + '"' + isExpanded + '><summary>' + escapeHtml(localizedText("Kierunek wykonania")) + '<span>' + escapeHtml(localizedText("Ustawienia dotyczą osobno każdego segmentu kwestii.")) + '</span></summary><div class="acting-direction-content">' + segments + '</div></details>';
+  return '<details class="acting-direction" data-acting-panel-line="' + escapeHtml(line.id) + '"' + isExpanded + '><summary>' + escapeHtml(localizedText("Kierunek wykonania")) + '<span class="acting-cue-summary">' + escapeHtml(summary) + '</span></summary><div class="acting-direction-content">' + segments + '</div></details>';
 }
 
 function renderDialogues() {
@@ -2759,9 +2762,16 @@ function renderDialogues() {
     const canApprove = !line.dubbing_protected && (status === "approved" || (line.reviewable_audio && status !== "queued" && status !== "generating"));
     const approve = canApprove ? '<button class="button dialogue-action audio-approval-button' + (status === "approved" ? " is-approved" : "") + '" data-review="' + escapeHtml(line.id) + '" data-approved="' + (status === "approved") + '" aria-label="' + escapeHtml(localizedText(approveLabel) + " · STRREF " + line.strref) + '" title="' + escapeHtml(localizedText(approveLabel)) + '"><span aria-hidden="true">' + (status === "approved" ? "↶" : "✓") + '</span> ' + escapeHtml(localizedText(approveLabel)) + '</button>' : "";
     const styleToolsDisabled = line.inline_voice_markup_supported ? "" : " disabled";
-    const inlineVoiceTools = '<details class="inline-voice-tools"><summary>' + escapeHtml(localizedText("Oznacz zaznaczony fragment · tylko VoxCPM2 kontrolowany")) + '</summary><div>' +
-      [["szept", "Szept"], ["krzyk", "Krzyk"], ["spokojnie", "Spokojnie"], ["radośnie", "Radośnie"], ["smutno", "Smutno"], ["gniewnie", "Gniewnie"]].map(([style, label]) => '<button class="button button-quiet" type="button" data-wrap-voice-style="' + style + '"' + styleToolsDisabled + '>' + escapeHtml(localizedText(label)) + '</button>').join("") +
-      '</div><small>' + escapeHtml(localizedText("Zaznacz fragment, dodaj znacznik i zapisz tekst. Znaczniki nie trafią do moda.")) + '</small></details>';
+    const inlineStyles = [
+      ["szept", "Szept"], ["syk", "Sycząco"], ["krzyk", "Krzyk"], ["spokojnie", "Spokojnie"], ["stanowczo", "Stanowczo"],
+      ["radośnie", "Radośnie"], ["smutno", "Smutno"], ["gniewnie", "Gniewnie"], ["przestraszenie", "Przestraszenie"],
+      ["ironicznie", "Ironicznie"], ["czule", "Czule"], ["ciekawie", "Z ciekawością"], ["niechętnie", "Z niechęcią"], ["obrzydliwie", "Z obrzydzeniem"],
+      ["drżąco", "Drżąco"], ["płaczliwie", "Płaczliwie"], ["rozbawienie", "Z uśmiechem w głosie"], ["wolno", "Wolniej"], ["szybko", "Szybciej"],
+    ];
+    const hasInlineVoiceMarker = /<(?:szept|syk|krzyk|spokojnie|stanowczo|radośnie|smutno|gniewnie|przestraszenie|ironicznie|czule|ciekawie|niechętnie|obrzydliwie|drżąco|płaczliwie|rozbawienie|wolno|szybko)>/i.test(translationValue);
+    const inlineVoiceTools = '<details class="inline-voice-tools"' + (hasInlineVoiceMarker ? ' data-has-inline-marker="true"' : '') + '><summary>' + escapeHtml(localizedText(hasInlineVoiceMarker ? "Znaczniki ekspresji w tekście" : "Dodaj znacznik do zaznaczonego fragmentu")) + '<span>' + escapeHtml(localizedText("VoxCPM2 · tryb kontrolowany")) + '</span></summary><div>' +
+      inlineStyles.map(([style, label]) => '<button class="button button-quiet" type="button" data-wrap-voice-style="' + style + '"' + styleToolsDisabled + '>' + escapeHtml(localizedText(label)) + '</button>').join("") +
+      '</div><small>' + escapeHtml(localizedText("Zaznacz fragment tekstu, wybierz sposób wykonania i zapisz polski tekst. Znaczniki nie trafią do moda.")) + '</small></details>';
     const translationControls = '<div class="translation-editor"><textarea class="translation-input' + translationClass + '" data-translation-text="' + escapeHtml(line.id) + '" rows="2" maxlength="4000" aria-label="Tekst polski dla StrRef ' + line.strref + '"' + translationPlaceholder + '>' + escapeHtml(translationValue) + '</textarea>' + inlineVoiceTools + '<div class="translation-editor-actions"><button class="button button-quiet" data-save-translation="' + escapeHtml(line.id) + '">Zapisz polski tekst</button><div class="translation-decision-actions">' + exclusionControl + approve + '</div></div></div>';
     const actingDirection = renderActingDirectionPanel(line, expandedActingLines);
     const canRegenerate = line.reviewable_audio && !line.polish_text_missing && !line.excluded && !line.silent_audio;

@@ -37,6 +37,25 @@ def test_acting_direction_is_applied_only_to_target_voxcpm_segment():
     assert faithful["text"] == "Wróć."
 
 
+@pytest.mark.parametrize(
+    ("intent", "delivery", "instruction"),
+    [
+        ("tender", "hiss", "gentle tenderness"),
+        ("disgusted", "trembling", "restrained disgust"),
+        ("reluctant", "neutral", "reluctance without contempt"),
+        ("curious", "breathy", "natural curiosity"),
+        ("determined", "slow", "deliberate phrasing"),
+        ("happy", "laughing", "light smile or chuckle"),
+        ("sad", "crying", "Sound tearful"),
+        ("neutral", "quick", "brisk but clearly intelligible"),
+    ],
+)
+def test_extended_acting_controls_create_bounded_style_instructions(intent, delivery, instruction):
+    result = server.acting_instruction({"intent": intent, "delivery": delivery})
+
+    assert instruction in result
+
+
 def test_direction_changes_signature_only_when_active_for_controlled_voxcpm(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     line = next(item for item in server.LINES if item["id"] == "dakkon-audio")
@@ -88,6 +107,19 @@ def test_acting_direction_endpoint_validates_segment_and_persists(monkeypatch, t
     with pytest.raises(HTTPException) as error:
         server.update_acting_direction(line["id"], {"segment_index": 99})
     assert error.value.status_code == 400
+
+
+def test_acting_direction_endpoint_accepts_first_class_hiss(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = next(item for item in server.LINES if item["id"] == "dakkon-audio")
+
+    response = server.update_acting_direction(line["id"], {
+        "segment_index": 0, "intent": "tender", "delivery": "hiss",
+    })
+
+    direction = response["voice_segments"][0]["acting_direction"]
+    assert direction["intent"] == "tender"
+    assert direction["delivery"] == "hiss"
 
 
 def test_translation_edit_clears_segment_directions_for_all_strref_occurrences(monkeypatch, tmp_path):
