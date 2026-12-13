@@ -91,9 +91,10 @@ english_root = "D:/ModSources/EN"
 [paths]
 generated_audio = "../generated/audio"
 manifest = "../manifests/generated/dialogues.json"
+asr_model = "../models/asr/whisper-large-v3-turbo"
 ```
 
-Ścieżki względne są rozwiązywane względem katalogu pliku konfiguracyjnego. Konfiguracja obsługuje lokalizację gry, źródeł moda, manifestu i wygenerowanego audio. Stan pracowni, importowane referencje oraz próbki pozostają domyślnie pod katalogami projektu wskazanymi w tabeli danych. Nie dodawaj `config/local.toml` do Git.
+Ścieżki względne są rozwiązywane względem katalogu pliku konfiguracyjnego. Konfiguracja obsługuje lokalizację gry, źródeł moda, manifestu, wygenerowanego audio i lokalnego modelu transkrypcji. Stan pracowni, importowane referencje oraz próbki pozostają domyślnie pod katalogami projektu wskazanymi w tabeli danych. Nie dodawaj `config/local.toml` do Git.
 
 ## Instalacja i uruchomienie
 
@@ -154,12 +155,16 @@ Kopie `config/local.toml`, `manifests/generated/`, `models/voices/`, `generated/
 
 ## Praca w interfejsie
 
-Interfejs ma cztery główne widoki:
+Interfejs ma sześć głównych widoków:
 
 1. **Kwestie** — wyszukiwarka dialogów, filtry, wybór postaci/grupy, zaznaczanie do paczki, generowanie, odsłuch, poprawa tekstu i zatwierdzanie.
 2. **Ustawienia głosu** — referencja dla postaci lub Narratora, regulacja wymowy i stylu, generowanie próbnych wypowiedzi oraz wycinanie fragmentów audio.
 3. **Biblioteka głosów** — importowane i wygenerowane warianty przypisane do postaci; można je odsłuchać i ustawić aktywną referencją.
 4. **Pliki audio** — stronicowana biblioteka wygenerowanych kwestii i narzędzia konwersji.
+5. **Dubbing hybrydowy** — osobna biblioteka kwestii z polskim dubbingiem gry, lokalne rozpoznawanie, filtry statusu i postaci, kontrola gotowości, seryjna kolejka i ręczny przegląd podziału na oryginał oraz fragmenty AI.
+6. **Budowanie moda** — gotowość, metadane wydania, lokalna kompilacja oraz historia artefaktów.
+
+W Dubbingu hybrydowym wybierz kwestie, sprawdź raport przed kolejką i obserwuj jej postęp. Kolejka obsługuje maksymalnie 250 kwestii naraz, działa sekwencyjnie i zapisuje stan lokalnie. Po restarcie serwera bieżąca kwestia jest ponawiana od początku. Transkrypcja i podział wymagają ręcznego potwierdzenia; kandydat audio trzeba odsłuchać i jawnie aktywować, a następnie zatwierdzić zwykłą kontrolą audio.
 
 Przycisk `EN` / `PL` w prawym górnym rogu przełącza język interfejsu. Wybór jest zapamiętywany lokalnie w przeglądarce. Teksty dialogów, nazwy postaci, transkrypcje, logi i dane wpisane przez użytkownika pozostają bez zmian.
 

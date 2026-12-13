@@ -10,7 +10,8 @@
   <link rel="stylesheet" href="/static/voice-controls.css?v=32">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=1">
-  <link rel="stylesheet" href="/static/original-dubbing.css?v=1">
+  <link rel="stylesheet" href="/static/original-dubbing.css?v=2">
+  <link rel="stylesheet" href="/static/hybrid-studio.css?v=3">
   <link rel="stylesheet" href="/static/acting-direction.css?v=3">
 </head>
 <body>
@@ -115,6 +116,7 @@
         <button type="button" class="studio-tab" data-studio-tab="voices">Ustawienia głosów</button>
         <button type="button" class="studio-tab" data-studio-tab="voice-library">Biblioteka głosów</button>
         <button type="button" class="studio-tab" data-studio-tab="audio-tools">Pliki audio</button>
+        <button type="button" class="studio-tab" data-studio-tab="hybrid-dubbing">Dubbing hybrydowy</button>
         <button type="button" class="studio-tab" data-studio-tab="mod-build">Budowanie moda</button>
       </nav>
       <div class="workspace">
@@ -179,6 +181,54 @@
           <div class="selection-bar" id="selectionBar"><span><b id="selectedLabel">0</b> zaznaczonych</span><button id="clearSelectionButton" class="text-button">Wyczyść zaznaczenie</button></div>
           <div class="dialogue-list" id="dialogueList"><div class="loading-card card-surface">Przygotowuję polskie kwestie…</div></div>
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony"><label for="dialoguePageInput">Idź do</label><input id="dialoguePageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony dialogów"><button type="button" class="button button-quiet" id="dialoguePageGo">Idź</button></div><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
+        </section>
+        <section class="hybrid-studio card-surface" id="hybridDubbingView" aria-labelledby="hybridStudioHeading" hidden>
+          <header class="hybrid-studio-header">
+            <div><span class="label">ORYGINALNY DUBBING · LOKALNE ROZPOZNAWANIE · UZUPEŁNIENIE AI</span><h2 id="hybridStudioHeading">Dubbing hybrydowy</h2><p>Zachowaj polskie nagranie z gry i dograj AI wyłącznie brakujące fragmenty. Rozpoznanie wymaga sprawdzenia przed generowaniem.</p></div>
+          </header>
+          <section class="hybrid-model-panel card-surface" id="hybridModelSection" aria-labelledby="hybridModelHeading">
+            <header><div><span class="label">MODEL ASR · STAN I ZASOBY</span><h3 id="hybridModelHeading">Whisper large-v3-turbo</h3><p id="hybridModelSummary">Model rozpoznaje polski dubbing na tym komputerze. Audio nie jest wysyłane do sieci.</p></div><strong id="hybridModelState" class="hybrid-model-state" data-state="checking" role="status">Sprawdzam…</strong></header>
+            <div class="hybrid-model-stat-grid" role="group" aria-label="Statystyki modelu Whisper">
+              <article class="hybrid-model-stat"><span>WAGI MODELU</span><strong id="hybridModelInstalled">Sprawdzam…</strong></article>
+              <article class="hybrid-model-stat"><span>URZĄDZENIE</span><strong id="hybridModelDevice">Ustali się po wczytaniu</strong></article>
+              <article class="hybrid-model-stat"><span>ROZMIAR MODELU</span><strong id="hybridModelSize">Około 1,62 GB</strong></article>
+              <article class="hybrid-model-stat"><span>WOLNE MIEJSCE</span><strong id="hybridModelDisk">Sprawdzam…</strong></article>
+              <article class="hybrid-model-stat hybrid-model-revision"><span>PRZYPINANA REWIZJA</span><strong id="hybridModelRevision">Sprawdzam…</strong></article>
+            </div>
+            <div id="hybridModelProgressWrap" class="hybrid-model-progress-wrap" hidden><div class="hybrid-queue-progress-heading"><span id="hybridModelProgressLabel">Przygotowuję…</span><strong id="hybridModelProgressValue">0%</strong></div><div class="hybrid-progress-track" role="progressbar" aria-label="Pobieranie modelu Whisper" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="hybridModelProgressBar"></span></div></div>
+            <p id="hybridModelError" class="hybrid-model-error" hidden></p>
+            <div class="hybrid-model-controls">
+              <div class="hybrid-model-location"><span class="label">LOKALIZACJA WAG</span><span id="hybridModelPath">Katalog modelu…</span></div>
+              <div class="hybrid-model-actions"><button type="button" class="button button-primary" id="hybridModelInstall">Pobierz model · ok. 1,62 GB</button><button type="button" class="button button-quiet" id="hybridModelCancel" hidden>Anuluj pobieranie</button><button type="button" class="button button-quiet" id="hybridModelLoad" hidden>Wczytaj model</button><button type="button" class="button button-quiet" id="hybridModelUnload" hidden>Zwolnij pamięć modelu</button></div>
+            </div>
+            <small>Wagi pobiorą się tylko po kliknięciu. Po instalacji rozpoznawanie działa offline.</small>
+          </section>
+          <div class="hybrid-studio-metrics" id="hybridStudioMetrics" aria-label="Podsumowanie dubbingu hybrydowego"></div>
+          <section class="hybrid-queue-panel" aria-labelledby="hybridQueueHeading">
+            <header><div><span class="label">KOLEJKA LOKALNA</span><h3 id="hybridQueueHeading">Zadania i postęp</h3></div><div class="hybrid-queue-actions"><button type="button" class="button button-quiet" id="hybridCancelCurrent" hidden>Anuluj bieżącą kwestię</button><button type="button" class="button button-danger" id="hybridCancelQueue" hidden>Anuluj kolejkę</button><button type="button" class="button button-quiet" id="hybridRetryQueue" hidden>Ponów błędne</button><button type="button" class="button button-quiet" id="hybridRefreshQueue">Odśwież</button></div></header>
+            <div id="hybridQueueContent" aria-live="polite"><p class="hybrid-empty">Brak aktywnych zadań.</p></div>
+          </section>
+          <section class="hybrid-browser" aria-labelledby="hybridBrowserHeading">
+            <header><div><span class="label">KWESTIE Z POLSKIM DUBBINGIEM GRY</span><h3 id="hybridBrowserHeading">Przegląd i kontrola</h3></div><div class="hybrid-browser-tools"><span class="count-badge" id="hybridResultsCount">— kwestii</span><button type="button" class="button button-quiet" id="hybridRefreshLines">Odśwież listę</button></div></header>
+            <div class="hybrid-filters">
+              <label class="search-field"><span>⌕</span><input id="hybridSearch" type="search" maxlength="160" placeholder="STRREF, ResRef, postać, tekst…" autocomplete="off"></label>
+              <label><span class="label">STATUS</span><select id="hybridStatusFilter"><option value="all">Wszystkie statusy</option><option value="unprocessed">Do rozpoznania</option><option value="queued">W kolejce</option><option value="running">W toku</option><option value="needs_review">Do sprawdzenia</option><option value="ready">Gotowe do generowania</option><option value="candidate">Kandydat do odsłuchu</option><option value="promoted">Aktywne · czeka na zatwierdzenie audio</option><option value="stale">Nieaktualne</option><option value="error">Błąd</option></select></label>
+              <label><span class="label">POSTAĆ</span><select id="hybridSpeakerFilter"><option value="">Wszystkie postacie</option></select></label>
+              <label><span class="label">GRUPA</span><select id="hybridGroupFilter"><option value="">Wszystkie grupy</option></select></label>
+              <label><span class="label">SORTOWANIE</span><select id="hybridSortFilter"><option value="status">Priorytet pracy</option><option value="strref">STRREF rosnąco</option><option value="character">Postać A–Z</option><option value="review">Do sprawdzenia najpierw</option></select></label>
+            </div>
+            <div class="hybrid-batch-toolbar">
+              <label class="hybrid-select-all"><input id="hybridSelectPage" type="checkbox"><span>Zaznacz tę stronę</span></label>
+              <span id="hybridSelectedCount">0 zaznaczonych</span>
+              <button type="button" class="button button-quiet" id="hybridClearSelection" disabled>Wyczyść wybór</button>
+              <button type="button" class="button button-quiet" id="hybridTranscribeSelected" disabled>Rozpoznaj zaznaczone</button>
+              <button type="button" class="button button-primary" id="hybridComposeSelected" disabled>Generuj potwierdzone</button>
+            </div>
+            <div id="hybridPreflightPanel" class="hybrid-preflight" hidden aria-live="polite"></div>
+            <div id="hybridLineList" class="hybrid-line-list" aria-live="polite"><div class="hybrid-empty">Wczytuję kwestie…</div></div>
+            <nav class="hybrid-pagination" aria-label="Strony dubbingu hybrydowego"><button type="button" class="button button-quiet" id="hybridPreviousPage" disabled>← Wstecz</button><span id="hybridPageLabel">Strona 1 z 1</span><div class="pagination-jump"><label for="hybridPageInput">Idź do</label><input id="hybridPageInput" type="number" min="1" max="1" value="1" step="1" aria-label="Numer strony dubbingu hybrydowego"><button type="button" class="button button-quiet" id="hybridPageGo">Idź</button></div><button type="button" class="button button-quiet" id="hybridNextPage" disabled>Dalej →</button></nav>
+          </section>
+          <section id="hybridDetailPanel" class="hybrid-detail-panel" aria-labelledby="hybridDetailHeading" hidden></section>
         </section>
         <section class="mod-build-view card-surface" id="modBuildView" aria-labelledby="modBuildHeading" hidden>
           <header class="mod-build-header"><div><span class="label">WYDAWANIE · WEIDU · HISTORIA</span><h2 id="modBuildHeading">Budowanie moda</h2><p>Przygotuj pełne wydanie albo samodzielną aktualizację moda. Aplikacja tworzy archiwum do pobrania i nie instaluje go w grze.</p></div><span class="count-badge" id="packageReleaseCount">0 wydań</span></header>

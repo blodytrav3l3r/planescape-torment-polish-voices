@@ -35,6 +35,8 @@ from urllib.parse import urlsplit
 
 from app.atomic_files import interprocess_file_lock, replace_file_with_retry
 from app.original_dubbing import original_sounds
+from app import hybrid_dubbing
+from app.asr_runtime import AsrModelRuntime
 from app.acting_cues import acting_cues_for_segments
 from app.voice_markup import GAME_NOTE_PATTERN, INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
 import soundfile as sf
@@ -64,6 +66,14 @@ MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "..
 GAME_ROOT_AT_START = configured_path(CONFIG, "game", "root", CONFIG_DIR, "../game")
 PENDING_GAME_ROOT = GAME_ROOT_AT_START
 GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
+HYBRID_ASR_MODEL_PATH = configured_path(CONFIG, "paths", "asr_model", CONFIG_DIR, "../models/asr/whisper-large-v3-turbo")
+HYBRID_RECORDS_PATH = STATE_PATH.with_name(STATE_PATH.stem + "-hybrid-dubbing.json")
+HYBRID_QUEUE_PATH = STATE_PATH.with_name(STATE_PATH.stem + "-hybrid-queue.json")
+HYBRID_QUEUE_LOCK_PATH = HYBRID_QUEUE_PATH.with_suffix(".lock")
+HYBRID_WORKER_LOCK_PATH = HYBRID_QUEUE_PATH.with_name(HYBRID_QUEUE_PATH.stem + "-worker.lock")
+HYBRID_CANDIDATE_DIR = STATE_PATH.parent / "hybrid-dubbing-candidates"
+HYBRID_CANDIDATE_STORAGE_LIMIT = 512 * 1024 * 1024
+HYBRID_ASR_MODEL_ID = "openai/whisper-large-v3-turbo"
 PACKAGE_DIR = ROOT / "generated" / "packages"
 PACKAGE_RELEASE_LOCK = threading.RLock()
 PACKAGE_JOB_LOG_LIMIT = 80
@@ -524,6 +534,18 @@ CANCEL_EVENTS: dict[str, threading.Event] = {}
 AUDIO_CONVERSION_JOBS: dict[str, dict[str, Any]] = {}
 AUDIO_CONVERSION_CANCEL_EVENTS: dict[str, threading.Event] = {}
 AUDIO_CONVERSION_LOCK = threading.RLock()
+HYBRID_DUBBING_LOCK = threading.RLock()
+ASR_RUNTIME_LOCK = threading.RLock()
+ASR_MODEL_RUNTIMES: dict[str, AsrModelRuntime] = {}
+ASR_MODEL_RUNTIMES[str(HYBRID_ASR_MODEL_PATH)] = AsrModelRuntime(HYBRID_ASR_MODEL_PATH, operation_lock=GENERATION_LOCK)
+HYBRID_DUBBING_JOBS: dict[str, dict[str, Any]] = {}
+HYBRID_DUBBING_CANCEL_EVENTS: dict[str, threading.Event] = {}
+HYBRID_BATCH_LOCK = threading.RLock()
+HYBRID_BATCH_STATE: dict[str, Any] | None = None
+HYBRID_BATCH_CANCEL_EVENTS: dict[str, threading.Event] = {}
+HYBRID_BATCH_CHILDREN: dict[str, str] = {}
+HYBRID_BATCH_THREAD: threading.Thread | None = None
+HYBRID_BATCH_MAX_ITEMS = 250
 AUDIO_LIBRARY_PROGRESS_LOCK = threading.RLock()
 AUDIO_LIBRARY_PROGRESS: dict[str, dict[str, Any]] = {}
 VOICE_DESIGN_PROGRESS_LOCK = threading.RLock()
@@ -1800,11 +1822,26 @@ def line_status(line: dict[str, Any], state: dict[str, Any]) -> str:
     return "stale" if has_saved_generated_audio(line, state) else "waiting"
 
 
-def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+def line_view(line: dict[str, Any], state: dict[str, Any], hybrid_records: dict[str, Any] | None = None) -> dict[str, Any]:
     polish_text = effective_polish_text(line, state)
     audio = active_audio(line, state)
     excluded = line["strref"] in excluded_strrefs(state)
     original_dubbing = ORIGINAL_SOUNDS.get(line["strref"])
+    hybrid_record = (hybrid_records if hybrid_records is not None else _hybrid_record_items()).get(line["id"])
+    if isinstance(hybrid_record, dict):
+        candidate_id = hybrid_record.get("candidate_id")
+        try:
+            candidate_directory = _hybrid_candidate_directory(line["id"])
+        except ValueError:
+            candidate_directory = None
+        candidate_path = (candidate_directory / f"{candidate_id}.wav").resolve() if candidate_directory and isinstance(candidate_id, str) else None
+        hybrid_record = {
+            key: hybrid_record.get(key)
+            for key in ("state", "transcript", "words", "segments", "match_ratio", "matched_words", "target_words", "unmatched_source_words", "unmatched_source_words_unknown", "unmatched_source_words_acknowledged", "error", "model_id", "candidate_id", "updated_at")
+            if key in hybrid_record
+        }
+        if candidate_path and candidate_path.parent == (HYBRID_CANDIDATE_DIR / line["id"]).resolve() and candidate_path.is_file():
+            hybrid_record["candidate_url"] = f"/api/game-dubbing/{line['id']}/candidate/audio"
     status = line_status(line, state)
     approved_with_old_settings = status == "approved" and not current_generated_audio(line, state)
     manually_excluded = line["strref"] in {int(value) for value in state.get("excluded_strrefs", [])} or (line["strref"] in PROJECT_EXCLUDED_STRREFS and line["strref"] not in {int(value) for value in state.get("included_strrefs", [])})
@@ -1849,6 +1886,7 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         "generated_audio_url": f"/api/media/generated/{line['id']}" if audio else None,
         "voice_segments": voice_segments,
         "inline_voice_markup_supported": inline_voice_markup_supported,
+        "hybrid_dubbing": hybrid_record,
     }
 
 
@@ -2484,14 +2522,20 @@ def write_local_game_root(game_root: Path) -> None:
         raise HTTPException(status_code=500, detail="Nie udało się bezpiecznie zapisać lokalnej konfiguracji gry.") from error
 
 
-def project_jobs_active() -> bool:
+def project_jobs_active(include_hybrid_batch: bool = True) -> bool:
     with AUDIO_CONVERSION_LOCK:
         conversion_active = any(job["state"] in ACTIVE_GENERATION_STATES for job in AUDIO_CONVERSION_JOBS.values())
+    with HYBRID_DUBBING_LOCK:
+        hybrid_active = any(job["state"] in ACTIVE_GENERATION_STATES for job in HYBRID_DUBBING_JOBS.values())
     with JOB_LOCK:
         refresh_package_jobs()
         package_build_active = any(job["state"] in {"queued", "running", "cancelling"} for job in PACKAGE_JOBS.values())
+    hybrid_batch_jobs = _hybrid_batch_data().get("jobs", {}) if include_hybrid_batch else {}
+    batch_active = any(job.get("state") in {"queued", "running", "cancelling"} for job in hybrid_batch_jobs.values())
     return (
         any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values())
+        or hybrid_active
+        or batch_active
         or package_build_active
         or any(job["state"] in {"queued", "running"} for job in AUDIO_VERSION_DELETION_JOBS.values())
         or any(job["state"] in {"queued", "running"} for job in AUDIO_VERSION_SELECTION_JOBS.values())
@@ -2626,6 +2670,11 @@ app = FastAPI(
     default_response_class=UnicodeJsonResponse,
 )
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+
+@app.on_event("startup")
+def resume_hybrid_dubbing_queue() -> None:
+    _start_hybrid_batch_worker()
 
 
 @app.get("/api/config/game")
@@ -3758,6 +3807,993 @@ async def characters_with_progress(request: Request) -> StreamingResponse:
     return _stream_progress_response(request, _characters_data, "startup-characters")
 
 
+def _hybrid_record_items() -> dict[str, Any]:
+    records = hybrid_dubbing.read_transcriptions(HYBRID_RECORDS_PATH)["items"]
+    legacy_line_ids = [line_id for line_id, record in records.items() if isinstance(record, dict) and "unmatched_source_words" not in record]
+    if not legacy_line_ids:
+        return records
+    state = state_snapshot()
+    normalized = dict(records)
+    for line_id in legacy_line_ids:
+        record = records[line_id]
+        line = LINE_BY_ID.get(line_id)
+        source_words = record.get("words")
+        analyzable_words = isinstance(source_words, list) and all(
+            isinstance(word, dict) and isinstance(word.get("text"), str) for word in source_words
+        )
+        usable_word_count = sum(bool(word["text"].strip()) for word in source_words) if analyzable_words else 0
+        if not line or not analyzable_words or usable_word_count == 0:
+            normalized[line_id] = {
+                **record, "unmatched_source_words": [],
+                "unmatched_source_words_unknown": True,
+                "unmatched_source_words_acknowledged": False,
+            }
+            continue
+        proposal = hybrid_dubbing.propose_hybrid_segments(
+            effective_polish_text(line, state), source_words,
+            speaker_id=line.get("canonical_speaker_id") or line["speaker_id"],
+        )
+        normalized[line_id] = {
+            **record,
+            "unmatched_source_words": proposal["unmatched_source_words"],
+            "unmatched_source_words_unknown": False,
+            "unmatched_source_words_acknowledged": False,
+        }
+    return normalized
+
+
+def _hybrid_source_mismatch_requires_ack(record: dict[str, Any]) -> bool:
+    return bool(record.get("unmatched_source_words") or record.get("unmatched_source_words_unknown"))
+
+
+def _hybrid_batch_data(recover: bool = False) -> dict[str, Any]:
+    global HYBRID_BATCH_STATE
+    with HYBRID_BATCH_LOCK:
+        with interprocess_file_lock(HYBRID_QUEUE_LOCK_PATH):
+            state = hybrid_dubbing.read_queue(HYBRID_QUEUE_PATH, set(LINE_BY_ID))
+            if not recover:
+                HYBRID_BATCH_STATE = state
+                return copy.deepcopy(state)
+            recovered_jobs = {}
+            for job_id, job in state["jobs"].items():
+                if job.get("state") not in {"queued", "running", "cancelling"}:
+                    recovered_jobs[job_id] = job
+                    continue
+                items = [
+                    {**item, "state": "queued", "stage": "queued", "percent": 0}
+                    if item.get("state") in {"running", "queued"} else item
+                    for item in job["items"]
+                ]
+                recovered_jobs[job_id] = {
+                    **job, "items": items, "state": "queued", "stage": "recovered",
+                    "message": "Wznowiono kolejkę po ponownym uruchomieniu aplikacji.",
+                    "current_line_id": None, "current_item": None,
+                }
+            updated_state = {**state, "jobs": recovered_jobs}
+            if recovered_jobs != state["jobs"]:
+                updated_state = hybrid_dubbing.write_queue(HYBRID_QUEUE_PATH, updated_state)
+            HYBRID_BATCH_STATE = updated_state
+            return copy.deepcopy(HYBRID_BATCH_STATE)
+
+
+def _persist_hybrid_batch(job_id: str, transform: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+    global HYBRID_BATCH_STATE
+    with HYBRID_BATCH_LOCK:
+        with interprocess_file_lock(HYBRID_QUEUE_LOCK_PATH):
+            state = hybrid_dubbing.read_queue(HYBRID_QUEUE_PATH, set(LINE_BY_ID))
+            job = state["jobs"].get(job_id)
+            if not job:
+                raise RuntimeError("Nie znaleziono kolejki dubbingu hybrydowego.")
+            updated = {**transform(copy.deepcopy(job)), "updated_at": time()}
+            jobs = {**state["jobs"], job_id: updated}
+            terminal = {"completed", "partial", "failed", "cancelled", "interrupted"}
+            terminal_jobs = sorted(
+                (item for item in jobs.values() if item.get("state") in terminal),
+                key=lambda item: float(item.get("updated_at", 0)), reverse=True,
+            )
+            retained = {item["id"] for item in terminal_jobs[:10]}
+            jobs = {key: item for key, item in jobs.items() if item.get("state") not in terminal or key in retained}
+            updated_state = {**state, "jobs": jobs}
+            updated_state = hybrid_dubbing.write_queue(HYBRID_QUEUE_PATH, updated_state)
+            HYBRID_BATCH_STATE = updated_state
+            return copy.deepcopy(updated)
+
+
+def _hybrid_queue_snapshot() -> dict[str, Any]:
+    state = _hybrid_batch_data()
+    jobs = sorted(state["jobs"].values(), key=lambda item: float(item.get("created_at", 0)), reverse=True)
+    active = next((job for job in jobs if job.get("state") in {"queued", "running", "cancelling"}), None)
+    return {"active": active, "jobs": jobs[:30]}
+
+
+def _hybrid_line_preflight(operation: str, line_ids: list[str]) -> list[dict[str, Any]]:
+    records = _hybrid_record_items()
+    state = state_snapshot()
+    result = []
+    for line_id in line_ids:
+        line = LINE_BY_ID.get(line_id)
+        reason = None
+        if not line:
+            reason = "Nie znaleziono kwestii w lokalnym indeksie."
+        elif line["strref"] not in ORIGINAL_SOUNDS:
+            reason = "Ta kwestia nie ma polskiego nagrania z gry."
+        elif not has_polish_text(effective_polish_text(line, state)):
+            reason = "Brakuje polskiego tekstu kwestii."
+        else:
+            record = records.get(line_id, {})
+            if operation == "transcribe" and record.get("state") in {"needs_review", "ready", "candidate", "promoted"} and not record.get("unmatched_source_words_unknown"):
+                reason = "Ta kwestia ma już zapisane rozpoznanie. Otwórz je do sprawdzenia."
+            elif operation == "compose":
+                confirmed_error = record.get("state") == "error" and record.get("segments_confirmed_at")
+                if record.get("state") != "ready" and not confirmed_error:
+                    reason = "Najpierw sprawdź i potwierdź podział tej kwestii."
+                elif _hybrid_source_mismatch_requires_ack(record) and not record.get("unmatched_source_words_acknowledged"):
+                    reason = "Rozpoznano dodatkowe słowa z oryginału. Potwierdź świadomie, że mają zostać pominięte."
+                elif not any(segment.get("source") == "ai" for segment in record.get("segments", [])):
+                    reason = "W tej kwestii nie ma fragmentu do wygenerowania przez AI."
+        result.append({"line_id": line_id, "strref": line.get("strref") if line else None, "eligible": reason is None, "reason": reason})
+    if operation == "transcribe" and not hybrid_dubbing.model_directory_status(HYBRID_ASR_MODEL_PATH)["ready"]:
+        return [{**item, "eligible": False, "reason": "Brakuje lokalnych wag Whisper large-v3-turbo."} for item in result]
+    return result
+
+
+def _update_hybrid_batch_from_child(child_id: str, update: dict[str, Any]) -> None:
+    with HYBRID_DUBBING_LOCK:
+        parent_id = HYBRID_BATCH_CHILDREN.get(child_id)
+    if not parent_id:
+        return
+    def transform(job: dict[str, Any]) -> dict[str, Any]:
+        child = HYBRID_DUBBING_JOBS.get(child_id, {})
+        line_id = child.get("line_id")
+        items = [
+            {**item, "stage": update.get("stage", item.get("stage")), "percent": int(update.get("percent", 0)), "message": update.get("message", "")}
+            if item.get("line_id") == line_id and item.get("state") == "running" else item
+            for item in job["items"]
+        ]
+        current_index = next((index for index, item in enumerate(items) if item.get("line_id") == line_id), 0)
+        current_percent = int(update.get("percent", 0))
+        finished_count = sum(item.get("state") in {"completed", "failed", "skipped", "cancelled"} for item in items)
+        return {
+            **job, "items": items, "current_line_id": line_id, "current_item": current_index + 1,
+            "stage": update.get("stage", job.get("stage")),
+            "percent": min(99, round((finished_count + current_percent / 100) / max(1, len(items)) * 100)),
+            "message": update.get("message") or "Przetwarzam kwestię…",
+        }
+    _persist_hybrid_batch(parent_id, transform)
+
+
+def _start_hybrid_batch_worker() -> None:
+    global HYBRID_BATCH_THREAD
+    _hybrid_batch_data()
+    with HYBRID_BATCH_LOCK:
+        if HYBRID_BATCH_THREAD and HYBRID_BATCH_THREAD.is_alive():
+            return
+        state = HYBRID_BATCH_STATE or {"jobs": {}}
+        if not any(job.get("state") in {"queued", "running", "cancelling"} for job in state["jobs"].values()):
+            return
+        HYBRID_BATCH_THREAD = threading.Thread(target=_run_hybrid_batch_worker_owned, daemon=True, name="hybrid-batch-worker")
+        HYBRID_BATCH_THREAD.start()
+
+
+def _run_hybrid_batch_worker_owned() -> None:
+    try:
+        with interprocess_file_lock(HYBRID_WORKER_LOCK_PATH):
+            global HYBRID_BATCH_STATE
+            HYBRID_BATCH_STATE = None
+            _hybrid_batch_data(recover=True)
+            _run_hybrid_batch_worker()
+    except Exception:
+        LOGGER.exception("Pracownik kolejki dubbingu hybrydowego zatrzymał się po błędzie.")
+
+
+def _run_hybrid_batch_worker() -> None:
+    while True:
+        snapshot = _hybrid_queue_snapshot()
+        job = next((item for item in snapshot["jobs"] if item.get("state") == "queued"), None)
+        if not job:
+            return
+        job_id = job["id"]
+        _persist_hybrid_batch(job_id, lambda current: {**current, "state": "running", "stage": "queued", "message": "Przygotowuję następną kwestię."})
+        _run_hybrid_batch_job(job_id)
+
+
+def _run_hybrid_batch_job(job_id: str, transcriber: hybrid_dubbing.LocalWhisperTranscriber | None = None) -> None:
+    job = _hybrid_queue_snapshot()["active"]
+    if not job or job.get("id") != job_id:
+        return
+    batch_cancel = HYBRID_BATCH_CANCEL_EVENTS.setdefault(job_id, threading.Event())
+    operation = job["operation"]
+    for index, item in enumerate(job["items"]):
+        if item.get("state") != "queued":
+            continue
+        if batch_cancel.is_set() or job.get("cancel_requested"):
+            break
+        line_id = item["line_id"]
+        preflight = _hybrid_line_preflight(operation, [line_id])[0]
+        if not preflight["eligible"]:
+            _persist_hybrid_batch(job_id, lambda current, i=index, reason=preflight["reason"]: {
+                **current, "items": [{**row, "state": "skipped", "error": reason} if n == i else row for n, row in enumerate(current["items"])],
+                "skipped": current.get("skipped", 0) + 1,
+            })
+            continue
+        while project_jobs_active(include_hybrid_batch=False) and not batch_cancel.is_set():
+            _persist_hybrid_batch(job_id, lambda current: {**current, "stage": "waiting_for_engine", "message": "Czekam na wolny silnik audio…"})
+            sleep(1)
+        if batch_cancel.is_set():
+            break
+        line = LINE_BY_ID[line_id]
+        child_id = uuid.uuid4().hex
+        cancel_event = threading.Event()
+        child_job = {"id": child_id, "line_id": line_id, "strref": line["strref"], "state": "running", "stage": "starting", "percent": 0, "message": "Przygotowuję lokalne zadanie.", "started_at": time(), "updated_at": time()}
+        with HYBRID_DUBBING_LOCK:
+            HYBRID_DUBBING_JOBS[child_id] = child_job
+            HYBRID_DUBBING_CANCEL_EVENTS[child_id] = cancel_event
+            HYBRID_BATCH_CHILDREN[child_id] = job_id
+        _persist_hybrid_batch(job_id, lambda current, i=index, cid=child_id, lid=line_id: {
+            **current, "current_line_id": lid, "current_item": i + 1,
+            "items": [{**row, "state": "running", "stage": "starting", "percent": 0} if n == i else row for n, row in enumerate(current["items"])],
+            "message": f"{operation == 'transcribe' and 'Rozpoznaję' or 'Generuję brakujące fragmenty'} · STRREF {line['strref']}.",
+        })
+        cancel_watch_stop = threading.Event()
+        cancel_watch = threading.Thread(
+            target=_watch_hybrid_batch_cancel,
+            args=(job_id, cancel_event, cancel_watch_stop),
+            daemon=True,
+            name=f"hybrid-cancel-watch-{job_id[:8]}",
+        )
+        cancel_watch.start()
+        try:
+            if operation == "transcribe":
+                _run_hybrid_transcription(child_id, line_id, cancel_event, transcriber)
+            else:
+                record = _hybrid_record_items().get(line_id, {})
+                if record.get("state") == "error" and record.get("segments_confirmed_at"):
+                    _save_hybrid_record(line_id, {**record, "state": "ready", "error": None})
+                _run_hybrid_composition(child_id, line_id, cancel_event)
+        finally:
+            cancel_watch_stop.set()
+            cancel_watch.join(timeout=1)
+        with HYBRID_DUBBING_LOCK:
+            child_state = HYBRID_DUBBING_JOBS.get(child_id, {}).get("state", "failed")
+            HYBRID_BATCH_CHILDREN.pop(child_id, None)
+        item_state = "completed" if child_state == "completed" else "cancelled" if child_state == "cancelled" else "failed"
+        error = HYBRID_DUBBING_JOBS.get(child_id, {}).get("message") if item_state == "failed" else None
+        _persist_hybrid_batch(job_id, lambda current, i=index, result=item_state, detail=error: {
+            **current, "items": [{**row, "state": result, "percent": 100 if result == "completed" else row.get("percent", 0), "error": detail} if n == i else row for n, row in enumerate(current["items"])],
+            result: current.get(result, 0) + 1,
+            "current_line_id": None,
+        })
+        current = _hybrid_batch_data()["jobs"].get(job_id, {})
+        if current.get("cancel_current_requested"):
+            _persist_hybrid_batch(job_id, lambda value: {
+                **value,
+                "cancel_current_requested": False,
+                "state": "cancelling" if value.get("cancel_requested") else "running",
+                "stage": "cancelling" if value.get("cancel_requested") else "queued",
+            })
+        if current.get("cancel_requested"):
+            break
+    current = _hybrid_batch_data()["jobs"].get(job_id, {})
+    if current.get("cancel_requested"):
+        final_state = "cancelled"
+    elif any(item.get("state") == "queued" for item in current.get("items", [])):
+        final_state = "queued"
+    elif current.get("failed") or current.get("skipped"):
+        final_state = "partial"
+    else:
+        final_state = "completed"
+    _persist_hybrid_batch(job_id, lambda value: {
+        **value, "state": final_state, "stage": final_state, "percent": 100 if final_state != "queued" else value.get("percent", 0),
+        "message": {"completed": "Kolejka zakończona.", "partial": "Kolejka zakończona z pominiętymi lub błędnymi kwestiami.", "cancelled": "Kolejkę przerwano.", "queued": "Pozostałe pozycje czekają na ponowienie."}.get(final_state, "Kolejka zakończona."),
+        "finished_at": time() if final_state != "queued" else None,
+    })
+    HYBRID_BATCH_CANCEL_EVENTS.pop(job_id, None)
+
+
+def _watch_hybrid_batch_cancel(job_id: str, cancel_event: threading.Event, stop_event: threading.Event) -> None:
+    while not stop_event.wait(0.25):
+        job = _hybrid_batch_data().get("jobs", {}).get(job_id, {})
+        if job.get("cancel_requested") or job.get("cancel_current_requested"):
+            cancel_event.set()
+            return
+
+
+def _hybrid_candidate_directory(line_id: str, *, create: bool = False) -> Path:
+    root = HYBRID_CANDIDATE_DIR.resolve()
+    directory = (root / line_id).resolve()
+    if not directory.is_relative_to(root):
+        raise ValueError("Nieprawidłowy katalog lokalnego kandydata hybrydowego.")
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
+        directory = directory.resolve()
+        if not directory.is_relative_to(root):
+            raise ValueError("Nieprawidłowy katalog lokalnego kandydata hybrydowego.")
+    return directory
+
+
+def _prune_hybrid_candidate_files(line_id: str, keep_candidate_id: str | None = None) -> None:
+    try:
+        directory = _hybrid_candidate_directory(line_id)
+    except ValueError:
+        return
+    if not directory.is_dir():
+        return
+    keep_name = f"{keep_candidate_id}.wav" if keep_candidate_id else None
+    for candidate_path in directory.glob("*.wav"):
+        if candidate_path.name == keep_name or candidate_path.resolve().parent != directory:
+            continue
+        try:
+            candidate_path.unlink()
+        except OSError as error:
+            LOGGER.warning("Nie udało się usunąć zastąpionego kandydata hybrydowego %s: %s", candidate_path.name, error)
+
+
+def _save_hybrid_record(line_id: str, record: dict[str, Any]) -> dict[str, Any]:
+    with HYBRID_DUBBING_LOCK:
+        data = hybrid_dubbing.read_transcriptions(HYBRID_RECORDS_PATH)
+        updated_record = {**record, "updated_at": datetime.now().astimezone().isoformat()}
+        updated = {**data, "items": {**data["items"], line_id: updated_record}}
+        hybrid_dubbing.write_transcriptions(HYBRID_RECORDS_PATH, updated)
+        return copy.deepcopy(updated_record)
+
+
+def _hybrid_job_update(job_id: str, **updates: Any) -> dict[str, Any]:
+    with HYBRID_DUBBING_LOCK:
+        job = HYBRID_DUBBING_JOBS.get(job_id)
+        if not job:
+            raise RuntimeError("Nie znaleziono zadania hybrydowego dubbingu.")
+        updated = {**job, **updates, "updated_at": datetime.now().astimezone().isoformat()}
+        HYBRID_DUBBING_JOBS[job_id] = updated
+    _update_hybrid_batch_from_child(job_id, updated)
+    return copy.deepcopy(updated)
+
+
+def _hybrid_line(line_id: str) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    if not line or line["strref"] not in ORIGINAL_SOUNDS:
+        raise HTTPException(status_code=404, detail="Ta kwestia nie ma polskiego nagrania z gry.")
+    return line
+
+
+def _hybrid_line_job_active(line_id: str) -> bool:
+    with HYBRID_DUBBING_LOCK:
+        return any(
+            job.get("line_id") == line_id and job.get("state") in ACTIVE_GENERATION_STATES
+            for job in HYBRID_DUBBING_JOBS.values()
+        )
+
+
+def _run_hybrid_transcription(job_id: str, line_id: str, cancel_event: threading.Event, transcriber: hybrid_dubbing.LocalWhisperTranscriber | None = None) -> None:
+    line = LINE_BY_ID[line_id]
+    try:
+        if cancel_event.is_set():
+            _hybrid_job_update(job_id, state="cancelled", stage="cancelled", finished_at=time())
+            return
+        state = state_snapshot()
+        text = effective_polish_text(line, state)
+        resref = ORIGINAL_SOUNDS[line["strref"]]
+        source_wav = game_voices.wav(GAME_ROOT_AT_START, resref)
+        duration = sf.info(io.BytesIO(source_wav)).duration
+        if not math.isfinite(duration) or duration <= 0 or duration > 60 or len(source_wav) > hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES:
+            raise ValueError("Oryginalny plik musi mieć maksymalnie 60 sekund i 16 MB.")
+        model_status = hybrid_dubbing.model_directory_status(HYBRID_ASR_MODEL_PATH)
+        if not model_status["ready"]:
+            raise hybrid_dubbing.LocalModelUnavailable("Brakuje lokalnych wag Whisper. Skopiuj kompletny model large-v3-turbo do: " + str(HYBRID_ASR_MODEL_PATH))
+        _hybrid_job_update(job_id, state="running", stage="transcription", percent=5, message="Wczytuję lokalny model Whisper.")
+        record = {
+            **_hybrid_record_items().get(line_id, {}),
+            "state": "transcribing", "source_resref": resref,
+            "source_sha256": hashlib.sha256(source_wav).hexdigest(),
+            "target_sha256": text_hash(text), "model_id": HYBRID_ASR_MODEL_ID,
+            "language": "pl", "created_at": datetime.now().astimezone().isoformat(),
+        }
+        _save_hybrid_record(line_id, record)
+        if cancel_event.is_set():
+            _hybrid_job_update(job_id, state="cancelled", stage="cancelled", finished_at=time())
+            _save_hybrid_record(line_id, {**record, "state": "cancelled"})
+            return
+        progress_callback = lambda stage: _hybrid_job_update(
+            job_id,
+            stage=stage,
+            percent=10 if stage == "loading_model" else 35,
+            message="Wczytuję lokalny model Whisper." if stage == "loading_model" else "Rozpoznaję polski dubbing.",
+        )
+        result = (
+            _asr_runtime().transcribe(source_wav, progress_callback=progress_callback)
+            if transcriber is None
+            else transcriber.transcribe(source_wav, progress_callback=progress_callback)
+        )
+        if cancel_event.is_set():
+            _hybrid_job_update(job_id, state="cancelled", stage="cancelled", finished_at=time())
+            _save_hybrid_record(line_id, {**record, "state": "cancelled"})
+            return
+        proposal = hybrid_dubbing.propose_hybrid_segments(
+            text, result["words"], speaker_id=line.get("canonical_speaker_id") or line["speaker_id"],
+        )
+        completed = {
+            **record, "state": "needs_review", "duration": duration,
+            "fingerprint": hybrid_dubbing.source_fingerprint(source_wav, text, HYBRID_ASR_MODEL_ID),
+            "transcript": result["text"], "words": result["words"],
+            "timestamp_method": result["timestamp_method"], **proposal,
+        }
+        _save_hybrid_record(line_id, completed)
+        _hybrid_job_update(job_id, state="completed", stage="review", percent=100, message="Transkrypcja gotowa do sprawdzenia.", result={"line_id": line_id}, finished_at=time())
+    except Exception as error:
+        LOGGER.exception("Transkrypcja polskiego dubbingu nie powiodła się dla STRREF %s.", line["strref"])
+        failed = {**_hybrid_record_items().get(line_id, {}), "state": "error", "error": str(error)[:800]}
+        _save_hybrid_record(line_id, failed)
+        _hybrid_job_update(job_id, state="failed", stage="error", message=str(error)[:800], finished_at=time())
+
+
+def _run_hybrid_composition(job_id: str, line_id: str, cancel_event: threading.Event) -> None:
+    line = LINE_BY_ID[line_id]
+    record = _hybrid_record_items().get(line_id, {})
+    try:
+        state = state_snapshot()
+        text = effective_polish_text(line, state)
+        resref = ORIGINAL_SOUNDS[line["strref"]]
+        source_wav = game_voices.wav(GAME_ROOT_AT_START, resref)
+        fingerprint = hybrid_dubbing.source_fingerprint(source_wav, text, HYBRID_ASR_MODEL_ID)
+        if record.get("state") != "ready" or record.get("fingerprint") != fingerprint:
+            raise RuntimeError("Zapisany podział jest nieaktualny. Ponownie przeanalizuj lub zatwierdź kwestię.")
+        if _hybrid_source_mismatch_requires_ack(record) and not record.get("unmatched_source_words_acknowledged"):
+            raise RuntimeError("Dodatkowe słowa z nagrania nie zostały świadomie rozstrzygnięte.")
+        segments = hybrid_dubbing.validate_hybrid_segments(record.get("segments"), duration=float(record.get("duration", 0)))
+        if not segments:
+            raise RuntimeError("Podział kwestii jest nieprawidłowy.")
+        ai_segments = [segment for segment in segments if segment["source"] == "ai"]
+        if not ai_segments:
+            raise RuntimeError("Wszystkie słowa pochodzą z nagrania gry. Nie ma fragmentów do wygenerowania.")
+        generated_audio: dict[int, tuple[Any, int]] = {}
+        _hybrid_job_update(job_id, state="running", stage="loading_tts", percent=1, message="Czekam na silnik audio.", total=len(ai_segments), completed=0)
+        with GENERATION_LOCK:
+            if cancel_event.is_set():
+                raise GenerationCancelled()
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
+            engine_id = state.get("tts_engine", "voxcpm2")
+            model = load_selected_engine()
+            for index, segment in enumerate(segments):
+                if segment["source"] != "ai":
+                    continue
+                if cancel_event.is_set():
+                    raise GenerationCancelled()
+                speaker_id = segment["speaker_id"]
+                profile, reference_path, _ = profile_reference(speaker_id, state)
+                if not profile or not reference_path:
+                    raise RuntimeError("Brakuje aktywnego głosu dla: " + ("narratora" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(speaker_id, {}).get("speaker_name", speaker_id)))
+                with synthesis_reference(profile, reference_path) as local_reference:
+                    options = engine_generation_options(engine_id, model, segment["text"], profile, local_reference)
+                    rendered = tracked_generate(model, "dialogue", options, job_id)
+                import numpy
+
+                samples = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)
+                if samples.size < max(1, round(model.sample_rate * 0.1)):
+                    raise RuntimeError("Silnik zwrócił pusty lub zbyt krótki brakujący fragment.")
+                generated_audio[index] = (samples, model.sample_rate)
+                estimated_duration = sum(
+                    float(segment["end"]) - float(segment["start"])
+                    if segment["source"] == "game"
+                    else len(generated_audio[position][0]) / generated_audio[position][1]
+                    for position, segment in enumerate(segments)
+                    if segment["source"] == "game" or position in generated_audio
+                ) + max(0, len(segments) - 1) * 0.08
+                if estimated_duration > hybrid_dubbing.MAX_CANDIDATE_DURATION_SECONDS:
+                    raise RuntimeError("Wynik przekroczył limit 120 sekund. Skróć podział i spróbuj ponownie.")
+                completed_count = len(generated_audio)
+                _hybrid_job_update(job_id, stage="synthesis", percent=round(completed_count * 85 / len(ai_segments)), completed=completed_count, current_text=segment["text"][:120])
+        _hybrid_job_update(job_id, stage="composition", percent=90, message="Łączę zachowane i wygenerowane fragmenty.")
+        candidate = hybrid_dubbing.compose_candidate_wav(source_wav, segments, generated_audio)
+        if len(candidate) > 16 * 1024 * 1024:
+            raise ValueError("Złożony kandydat przekracza limit 16 MB.")
+        candidate_root = HYBRID_CANDIDATE_DIR.resolve()
+        existing_bytes = sum(
+            path.stat().st_size
+            for path in candidate_root.rglob("*.wav")
+            if path.is_file() and path.resolve().is_relative_to(candidate_root)
+        ) if candidate_root.is_dir() else 0
+        if existing_bytes + len(candidate) > HYBRID_CANDIDATE_STORAGE_LIMIT:
+            raise ValueError("Lokalne kandydaty zajmują już 512 MB. Przejmij lub usuń wcześniejsze kandydaty przed kolejnym składaniem.")
+        candidate_id = uuid.uuid4().hex
+        candidate_directory = _hybrid_candidate_directory(line_id, create=True)
+        destination = candidate_directory / f"{candidate_id}.wav"
+        temporary = destination.with_name(destination.stem + ".tmp.wav")
+        try:
+            temporary.write_bytes(candidate)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        updated_record = {
+            **record, "state": "candidate", "candidate_id": candidate_id,
+            "candidate_sha256": hashlib.sha256(candidate).hexdigest(),
+            "candidate_size": len(candidate), "candidate_duration": sf.info(io.BytesIO(candidate)).duration,
+            "engine_id": engine_id, "voice_signature": generation_signature(line, text, state),
+            "manifest_segments": segments, "error": None,
+        }
+        try:
+            _save_hybrid_record(line_id, updated_record)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+        _prune_hybrid_candidate_files(line_id, candidate_id)
+        _hybrid_job_update(job_id, state="completed", stage="review", percent=100, message="Kandydat hybrydowy gotowy do odsłuchu.", result={"line_id": line_id}, finished_at=time())
+    except GenerationCancelled:
+        _save_hybrid_record(line_id, {**record, "state": "ready"})
+        _hybrid_job_update(job_id, state="cancelled", stage="cancelled", message="Składanie przerwano.", finished_at=time())
+    except Exception as error:
+        LOGGER.exception("Składanie hybrydowego audio nie powiodło się dla STRREF %s.", line["strref"])
+        _save_hybrid_record(line_id, {**record, "state": "error", "error": str(error)[:800]})
+        _hybrid_job_update(job_id, state="failed", stage="error", message=str(error)[:800], finished_at=time())
+
+
+def _asr_runtime() -> AsrModelRuntime:
+    model_path = HYBRID_ASR_MODEL_PATH.expanduser().resolve()
+    key = str(model_path)
+    with ASR_RUNTIME_LOCK:
+        runtime = ASR_MODEL_RUNTIMES.get(key)
+        if runtime is None:
+            runtime = AsrModelRuntime(model_path, operation_lock=GENERATION_LOCK)
+            ASR_MODEL_RUNTIMES[key] = runtime
+        return runtime
+
+
+@app.get("/api/game-dubbing/status")
+def game_dubbing_status() -> dict[str, Any]:
+    with HYBRID_DUBBING_LOCK:
+        active_job = next((copy.deepcopy(job) for job in HYBRID_DUBBING_JOBS.values() if job["state"] in ACTIVE_GENERATION_STATES), None)
+    return {
+        "asr_model": _asr_runtime().status(),
+        "offline": True,
+        "active": active_job,
+    }
+
+
+@app.post("/api/game-dubbing/model/install")
+def install_game_dubbing_model() -> dict[str, Any]:
+    result = _asr_runtime().start_download()
+    if not result["accepted"] and result.get("state") == "error":
+        raise HTTPException(status_code=503, detail=_asr_runtime().status().get("error") or "Nie można rozpocząć instalacji modelu.")
+    return {**result, "model": _asr_runtime().status()}
+
+
+@app.post("/api/game-dubbing/model/cancel")
+def cancel_game_dubbing_model_install() -> dict[str, Any]:
+    result = _asr_runtime().cancel_download()
+    return {**result, "model": _asr_runtime().status()}
+
+
+@app.post("/api/game-dubbing/model/load")
+def load_game_dubbing_model() -> dict[str, Any]:
+    result = _asr_runtime().start_load()
+    if not result["accepted"] and result.get("state") == "missing":
+        raise HTTPException(status_code=409, detail="Najpierw pobierz lokalny model Whisper.")
+    return {**result, "model": _asr_runtime().status()}
+
+
+@app.post("/api/game-dubbing/model/unload")
+def unload_game_dubbing_model() -> dict[str, Any]:
+    return {**_asr_runtime().unload(), "model": _asr_runtime().status()}
+
+
+@app.get("/api/game-dubbing/lines")
+def game_dubbing_lines(
+    status: str = "all",
+    speaker_id: str = "",
+    group_id: str = "",
+    q: str = Query("", max_length=160),
+    sort: str = "strref",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+) -> dict[str, Any]:
+    allowed_statuses = {"all", "unprocessed", "needs_review", "ready", "queued", "running", "candidate", "promoted", "stale", "error"}
+    if status not in allowed_statuses:
+        raise HTTPException(status_code=400, detail="Nieznany status dubbingu hybrydowego.")
+    if sort not in {"status", "strref", "character", "review"}:
+        raise HTTPException(status_code=400, detail="Nieznane sortowanie kwestii dubbingu hybrydowego.")
+    state = state_snapshot()
+    records = _hybrid_record_items()
+    queue = _hybrid_queue_snapshot()
+    queued_lines = {
+        item.get("line_id"): item.get("state")
+        for job in queue["jobs"] if job.get("state") in {"queued", "running", "cancelling"}
+        for item in job.get("items", []) if item.get("state") in {"queued", "running"}
+    }
+    needle = q.strip().casefold()
+    lines = []
+    status_counts = {value: 0 for value in allowed_statuses if value != "all"}
+    for line in sorted(LINE_BY_ID.values(), key=lambda item: int(item["strref"])):
+        if line["strref"] not in ORIGINAL_SOUNDS or (speaker_id and line["speaker_id"] != speaker_id) or (group_id and line.get("group_id") != group_id):
+            continue
+        record = records.get(line["id"], {})
+        current_text = effective_polish_text(line, state)
+        record_status = record.get("state") or "unprocessed"
+        if record.get("target_sha256") and record.get("target_sha256") != text_hash(current_text):
+            record_status = "stale"
+        if line["id"] in queued_lines:
+            record_status = "queued" if queued_lines[line["id"]] == "queued" else "running"
+        if record_status not in status_counts:
+            record_status = "error" if record.get("state") == "error" else "unprocessed"
+        status_counts[record_status] += 1
+        if status != "all" and record_status != status:
+            continue
+        if needle:
+            search_text = " ".join((str(line["strref"]), ORIGINAL_SOUNDS[line["strref"]], line.get("speaker_name", ""), line.get("english_text", ""), current_text, record.get("transcript", ""))).casefold()
+            if needle not in search_text:
+                continue
+        lines.append((line, record, record_status))
+    priority = {"needs_review": 0, "stale": 1, "error": 2, "unprocessed": 3, "ready": 4, "candidate": 5, "promoted": 6, "queued": 7, "running": 8}
+    if sort in {"status", "review"}:
+        lines.sort(key=lambda entry: (priority.get(entry[2], 99), int(entry[0]["strref"])))
+    elif sort == "character":
+        lines.sort(key=lambda entry: (str(entry[0].get("speaker_name", "")).casefold(), int(entry[0]["strref"])))
+    total = len(lines)
+    start = (page - 1) * page_size
+    page_lines = lines[start:start + page_size]
+    return {
+        "items": [
+            {**line_view(line, state, records), "hybrid_status": row_status, "hybrid_error": record.get("error"), "hybrid_match_ratio": record.get("match_ratio")}
+            for line, record, row_status in page_lines
+        ],
+        "page": page, "page_size": page_size, "total": total,
+        "pages": max(1, (total + page_size - 1) // page_size), "status_counts": status_counts,
+        "model": _asr_runtime().status(),
+        "offline": True,
+    }
+
+
+@app.get("/api/game-dubbing/queue")
+def get_game_dubbing_queue() -> dict[str, Any]:
+    return _hybrid_queue_snapshot()
+
+
+@app.post("/api/game-dubbing/preflight")
+def preflight_game_dubbing_batch(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    operation = payload.get("operation")
+    line_ids = payload.get("line_ids")
+    if operation not in {"transcribe", "compose"} or not isinstance(line_ids, list) or not line_ids:
+        raise HTTPException(status_code=400, detail="Wybierz działanie i co najmniej jedną kwestię.")
+    if len(line_ids) > HYBRID_BATCH_MAX_ITEMS or any(not isinstance(value, str) or len(value) > 160 for value in line_ids):
+        raise HTTPException(status_code=400, detail=f"Jedna kolejka może zawierać maksymalnie {HYBRID_BATCH_MAX_ITEMS} kwestii.")
+    if len(set(line_ids)) != len(line_ids):
+        raise HTTPException(status_code=400, detail="Lista zawiera powtórzone kwestie.")
+    return {"operation": operation, "items": _hybrid_line_preflight(operation, line_ids)}
+
+
+@app.post("/api/game-dubbing/queue")
+def create_game_dubbing_batch(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    global HYBRID_BATCH_STATE
+    operation = payload.get("operation")
+    line_ids = payload.get("line_ids")
+    if operation not in {"transcribe", "compose"} or not isinstance(line_ids, list) or not line_ids:
+        raise HTTPException(status_code=400, detail="Wybierz działanie i co najmniej jedną kwestię.")
+    if len(line_ids) > HYBRID_BATCH_MAX_ITEMS or any(not isinstance(value, str) or len(value) > 160 for value in line_ids):
+        raise HTTPException(status_code=400, detail=f"Jedna kolejka może zawierać maksymalnie {HYBRID_BATCH_MAX_ITEMS} kwestii.")
+    if len(set(line_ids)) != len(line_ids):
+        raise HTTPException(status_code=400, detail="Lista zawiera powtórzone kwestie.")
+    if project_jobs_active():
+        raise HTTPException(status_code=409, detail="Poczekaj na zakończenie innego zadania projektu.")
+    items = _hybrid_line_preflight(operation, line_ids)
+    blocked = [item for item in items if not item["eligible"]]
+    if blocked:
+        return JSONResponse(status_code=409, content={"detail": "Część kwestii nie jest gotowa do tej operacji.", "items": items})
+    job_id = uuid.uuid4().hex
+    now = time()
+    job = {
+        "id": job_id, "operation": operation, "state": "queued", "stage": "queued",
+        "message": "Kolejka została dodana.", "items": [
+            {"line_id": item["line_id"], "strref": item["strref"], "state": "queued", "stage": "queued", "percent": 0}
+            for item in items
+        ],
+        "total": len(items), "completed": 0, "failed": 0, "skipped": 0,
+        "created_at": now, "updated_at": now, "percent": 0,
+    }
+    with HYBRID_BATCH_LOCK:
+        with interprocess_file_lock(HYBRID_QUEUE_LOCK_PATH):
+            state = hybrid_dubbing.read_queue(HYBRID_QUEUE_PATH, set(LINE_BY_ID))
+            if any(value.get("state") in {"queued", "running", "cancelling"} for value in state["jobs"].values()):
+                raise HTTPException(status_code=409, detail="Kolejka hybrydowa już działa. Poczekaj na jej zakończenie.")
+            jobs = {**state["jobs"], job_id: job}
+            terminal_jobs = sorted(
+                (item for item in jobs.values() if item.get("state") in {"completed", "partial", "failed", "cancelled", "interrupted"}),
+                key=lambda item: float(item.get("updated_at", 0)), reverse=True,
+            )
+            retained = {item["id"] for item in terminal_jobs[:10]}
+            jobs = {key: item for key, item in jobs.items() if item.get("state") not in {"completed", "partial", "failed", "cancelled", "interrupted"} or key in retained}
+            updated_state = {**state, "jobs": jobs}
+            updated_state = hybrid_dubbing.write_queue(HYBRID_QUEUE_PATH, updated_state)
+            HYBRID_BATCH_STATE = updated_state
+            HYBRID_BATCH_CANCEL_EVENTS[job_id] = threading.Event()
+    _start_hybrid_batch_worker()
+    return {"job": job}
+
+
+@app.post("/api/game-dubbing/queue/{job_id}/cancel")
+def cancel_game_dubbing_batch(job_id: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    mode = payload.get("mode", "all")
+    if mode not in {"current", "all"}:
+        raise HTTPException(status_code=400, detail="Nieznany tryb anulowania kolejki.")
+    state = _hybrid_batch_data()
+    job = state["jobs"].get(job_id)
+    if not job or job.get("state") not in {"queued", "running", "cancelling"}:
+        raise HTTPException(status_code=404, detail="Nie znaleziono aktywnej kolejki.")
+    if mode == "all":
+        HYBRID_BATCH_CANCEL_EVENTS.setdefault(job_id, threading.Event()).set()
+    child_id = next((child for child, parent in HYBRID_BATCH_CHILDREN.items() if parent == job_id), None)
+    if mode == "current" and not child_id and not job.get("current_line_id"):
+        raise HTTPException(status_code=409, detail="Nie ma aktywnej kwestii do przerwania. Możesz anulować całą kolejkę.")
+    if child_id:
+        with HYBRID_DUBBING_LOCK:
+            cancel_event = HYBRID_DUBBING_CANCEL_EVENTS.get(child_id)
+            if cancel_event:
+                cancel_event.set()
+    def update(current: dict[str, Any]) -> dict[str, Any]:
+        items = [
+            {**item, "state": "cancelled", "stage": "cancelled", "error": "Anulowano przed rozpoczęciem."}
+            if mode == "all" and item.get("state") == "queued" else item
+            for item in current["items"]
+        ]
+        return {
+            **current, "items": items,
+            "cancel_requested": current.get("cancel_requested", False) or mode == "all",
+            "cancel_current_requested": mode == "current",
+            "state": "cancelling", "stage": "cancelling",
+            "message": "Kończę bieżący fragment…" if mode == "current" else "Przerywam bieżącą kwestię i pozostałe zadania…",
+        }
+    return _persist_hybrid_batch(job_id, update)
+
+
+@app.post("/api/game-dubbing/queue/{job_id}/retry")
+def retry_game_dubbing_batch(job_id: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    state = _hybrid_batch_data()
+    prior = state["jobs"].get(job_id)
+    if not prior or prior.get("state") not in {"partial", "failed", "cancelled", "interrupted"}:
+        raise HTTPException(status_code=409, detail="Tę kolejkę można ponowić dopiero po jej zakończeniu.")
+    requested_ids = payload.get("line_ids")
+    retryable = [item["line_id"] for item in prior["items"] if item.get("state") in {"failed", "cancelled", "interrupted", "queued"}]
+    line_ids = requested_ids if isinstance(requested_ids, list) else retryable
+    if not line_ids or len(line_ids) > HYBRID_BATCH_MAX_ITEMS:
+        raise HTTPException(status_code=400, detail="Nie ma kwestii do ponowienia albo przekroczono limit kolejki.")
+    return create_game_dubbing_batch({"operation": prior["operation"], "line_ids": line_ids})
+
+
+@app.get("/api/game-dubbing/jobs/{job_id}")
+def game_dubbing_job(job_id: str) -> dict[str, Any]:
+    with HYBRID_DUBBING_LOCK:
+        job = HYBRID_DUBBING_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego zadania dubbingu.")
+        return copy.deepcopy(job)
+
+
+@app.post("/api/game-dubbing/jobs/{job_id}/cancel")
+def cancel_game_dubbing_job(job_id: str) -> dict[str, Any]:
+    with HYBRID_DUBBING_LOCK:
+        job = HYBRID_DUBBING_JOBS.get(job_id)
+        event = HYBRID_DUBBING_CANCEL_EVENTS.get(job_id)
+        if not job or not event or job["state"] not in ACTIVE_GENERATION_STATES:
+            raise HTTPException(status_code=404, detail="Nie znaleziono aktywnego zadania lokalnego dubbingu.")
+        event.set()
+        updated = {**job, "state": "cancelling", "stage": "cancelling", "updated_at": datetime.now().astimezone().isoformat()}
+        HYBRID_DUBBING_JOBS[job_id] = updated
+        return copy.deepcopy(updated)
+
+
+@app.post("/api/game-dubbing/{line_id}/transcribe")
+def start_game_dubbing_transcription(line_id: str) -> dict[str, Any]:
+    line = _hybrid_line(line_id)
+    model_status = hybrid_dubbing.model_directory_status(HYBRID_ASR_MODEL_PATH)
+    if not model_status["ready"]:
+        raise HTTPException(status_code=409, detail="Brakuje lokalnego modelu Whisper. Umieść kompletne wagi large-v3-turbo w lokalnym katalogu: " + str(HYBRID_ASR_MODEL_PATH))
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie bieżącej generacji, konwersji lub kompilacji.")
+        with HYBRID_DUBBING_LOCK:
+            if any(job["state"] in ACTIVE_GENERATION_STATES for job in HYBRID_DUBBING_JOBS.values()):
+                raise HTTPException(status_code=409, detail="Trwa już lokalne zadanie dubbingu.")
+            job_id = uuid.uuid4().hex
+            cancel_event = threading.Event()
+            job = {"id": job_id, "line_id": line_id, "strref": line["strref"], "state": "queued", "stage": "queued", "percent": 0, "message": "Przyjęto lokalną transkrypcję.", "started_at": time(), "updated_at": time()}
+            HYBRID_DUBBING_JOBS[job_id] = job
+            HYBRID_DUBBING_CANCEL_EVENTS[job_id] = cancel_event
+        threading.Thread(target=_run_hybrid_transcription, args=(job_id, line_id, cancel_event), daemon=True, name=f"hybrid-asr-{job_id[:8]}").start()
+    return {"job_id": job_id, "state": "queued", "line_id": line_id}
+
+
+@app.put("/api/game-dubbing/{line_id}/transcription")
+def save_game_dubbing_transcription(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with JOB_LOCK:
+        with HYBRID_DUBBING_LOCK:
+            return _save_game_dubbing_transcription_locked(line_id, payload)
+
+
+def _save_game_dubbing_transcription_locked(line_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    line = _hybrid_line(line_id)
+    if _hybrid_line_job_active(line_id):
+        raise HTTPException(status_code=409, detail="Nie można zmieniać podziału, gdy przetwarzana jest ta kwestia.")
+    record = _hybrid_record_items().get(line_id)
+    if not isinstance(record, dict) or record.get("state") not in {"needs_review", "ready", "candidate", "promoted", "error"}:
+        raise HTTPException(status_code=409, detail="Najpierw wykonaj lokalną transkrypcję tej kwestii.")
+    state = state_snapshot()
+    target_text = effective_polish_text(line, state)
+    if record.get("target_sha256") != text_hash(target_text):
+        raise HTTPException(status_code=409, detail="Polski tekst zmienił się od transkrypcji. Uruchom ją ponownie.")
+    transcript = payload.get("transcript", record.get("transcript", ""))
+    if not isinstance(transcript, str) or len(transcript) > 4000:
+        raise HTTPException(status_code=400, detail="Transkrypcja może mieć maksymalnie 4000 znaków.")
+    segments = hybrid_dubbing.validate_hybrid_segments(payload.get("segments"), duration=float(record.get("duration", 0)))
+    if not segments:
+        raise HTTPException(status_code=400, detail="Sprawdź zakresy czasu, tekst i źródło każdego segmentu.")
+    character_speaker_id = line.get("canonical_speaker_id") or line["speaker_id"]
+    if any(
+        (segment["role"] == "narrator" and segment["speaker_id"] != NARRATOR_PROFILE_ID)
+        or (segment["role"] == "character" and segment["speaker_id"] != character_speaker_id)
+        for segment in segments
+    ):
+        raise HTTPException(status_code=400, detail="Segment wskazuje głos, którego nie używa ta kwestia.")
+    if not hybrid_dubbing.segments_match_target(segments, target_text):
+        raise HTTPException(status_code=400, detail="Tekst segmentów musi zachować wszystkie słowa polskiej kwestii w oryginalnej kolejności.")
+    confirm = payload.get("confirm_segments", False)
+    if not isinstance(confirm, bool):
+        raise HTTPException(status_code=400, detail="Pole confirm_segments musi być wartością logiczną.")
+    acknowledge_unmatched = payload.get("acknowledge_unmatched_source_words", False)
+    if not isinstance(acknowledge_unmatched, bool):
+        raise HTTPException(status_code=400, detail="Potwierdzenie pominięcia dodatkowych słów musi być wartością logiczną.")
+    if confirm and _hybrid_source_mismatch_requires_ack(record) and not acknowledge_unmatched:
+        raise HTTPException(status_code=409, detail="Nagranie zawiera dodatkowe słowa spoza polskiego tekstu. Odsłuchaj je i potwierdź świadomie ich pominięcie.")
+    if confirm and not any(segment["source"] == "ai" for segment in segments):
+        raise HTTPException(status_code=409, detail="Wszystkie słowa są już w dubbingu z gry. Nie ma brakującego tekstu do wygenerowania.")
+    updated = _save_hybrid_record(line_id, {
+        **record, "transcript": transcript.strip(), "segments": segments,
+        "state": "ready" if confirm else "needs_review", "candidate_id": None,
+        "unmatched_source_words_acknowledged": acknowledge_unmatched,
+        "candidate_sha256": None, "candidate_size": None,
+        "candidate_duration": None, "error": None,
+        "segments_confirmed_at": datetime.now().astimezone().isoformat() if confirm else record.get("segments_confirmed_at"),
+    })
+    _prune_hybrid_candidate_files(line_id)
+    return updated
+
+
+@app.get("/api/game-dubbing/{line_id}/candidate/audio")
+def game_dubbing_candidate_audio(line_id: str) -> FileResponse:
+    line = _hybrid_line(line_id)
+    record = _hybrid_record_items().get(line_id, {})
+    candidate_id = record.get("candidate_id")
+    try:
+        candidate_directory = _hybrid_candidate_directory(line_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    path = (candidate_directory / f"{candidate_id}.wav").resolve() if isinstance(candidate_id, str) else None
+    if not path or path.parent != candidate_directory or not path.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono kandydata hybrydowego audio.")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/game-dubbing/{line_id}/candidate")
+def delete_game_dubbing_candidate(line_id: str) -> dict[str, Any]:
+    with JOB_LOCK:
+        with HYBRID_DUBBING_LOCK:
+            return _delete_game_dubbing_candidate_locked(line_id)
+
+
+def _delete_game_dubbing_candidate_locked(line_id: str) -> dict[str, Any]:
+    _hybrid_line(line_id)
+    if _hybrid_line_job_active(line_id):
+        raise HTTPException(status_code=409, detail="Poczekaj na zakończenie zadania tej kwestii przed usunięciem kandydata.")
+    record = _hybrid_record_items().get(line_id, {})
+    candidate_id = record.get("candidate_id")
+    if not isinstance(candidate_id, str) or record.get("state") == "promoted":
+        raise HTTPException(status_code=404, detail="Nie znaleziono roboczego kandydata do usunięcia.")
+    try:
+        candidate_dir = _hybrid_candidate_directory(line_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    candidate_path = (candidate_dir / f"{candidate_id}.wav").resolve()
+    if candidate_path.parent != candidate_dir:
+        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego kandydata.")
+    try:
+        candidate_path.unlink(missing_ok=True)
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="Nie udało się usunąć lokalnego kandydata.") from error
+    if record.get("state") == "candidate":
+        next_state = "ready" if record.get("segments") and record.get("target_sha256") else "needs_review"
+    else:
+        next_state = record.get("state", "needs_review")
+    updated = {
+        **record, "state": next_state,
+        "candidate_id": None, "candidate_sha256": None, "candidate_size": None,
+        "candidate_duration": None, "manifest_segments": None,
+    }
+    _save_hybrid_record(line_id, updated)
+    _prune_hybrid_candidate_files(line_id)
+    return updated
+
+
+@app.post("/api/game-dubbing/{line_id}/compose")
+def compose_game_dubbing(line_id: str) -> dict[str, Any]:
+    line = _hybrid_line(line_id)
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie bieżącego zadania.")
+        record = _hybrid_record_items().get(line_id, {})
+        if record.get("state") != "ready":
+            raise HTTPException(status_code=409, detail="Najpierw popraw i potwierdź transkrypcję oraz podział źródeł.")
+        if _hybrid_source_mismatch_requires_ack(record) and not record.get("unmatched_source_words_acknowledged"):
+            raise HTTPException(status_code=409, detail="Dodatkowe słowa z nagrania nie zostały świadomie rozstrzygnięte.")
+        with HYBRID_DUBBING_LOCK:
+            job_id = uuid.uuid4().hex
+            cancel_event = threading.Event()
+            HYBRID_DUBBING_JOBS[job_id] = {"id": job_id, "line_id": line_id, "strref": line["strref"], "state": "queued", "stage": "queued", "percent": 0, "message": "Przyjęto składanie kandydata.", "started_at": time(), "updated_at": time()}
+            HYBRID_DUBBING_CANCEL_EVENTS[job_id] = cancel_event
+        threading.Thread(target=_run_hybrid_composition, args=(job_id, line_id, cancel_event), daemon=True, name=f"hybrid-mix-{job_id[:8]}").start()
+    return {"job_id": job_id, "state": "queued", "line_id": line_id}
+
+
+@app.post("/api/game-dubbing/{line_id}/promote")
+def promote_game_dubbing_candidate(line_id: str) -> dict[str, Any]:
+    line = _hybrid_line(line_id)
+    record = _hybrid_record_items().get(line_id, {})
+    if record.get("state") != "candidate" or not isinstance(record.get("candidate_id"), str):
+        raise HTTPException(status_code=409, detail="Najpierw utwórz i odsłuchaj kandydata hybrydowego.")
+    if _hybrid_source_mismatch_requires_ack(record) and not record.get("unmatched_source_words_acknowledged"):
+        raise HTTPException(status_code=409, detail="Ten starszy kandydat nie ma potwierdzonej kompletności transkrypcji. Ponownie rozpoznaj nagranie, sprawdź podział i wygeneruj kandydata jeszcze raz.")
+    state = state_snapshot()
+    target_text = effective_polish_text(line, state)
+    source_wav = game_voices.wav(GAME_ROOT_AT_START, ORIGINAL_SOUNDS[line["strref"]])
+    if record.get("fingerprint") != hybrid_dubbing.source_fingerprint(source_wav, target_text, HYBRID_ASR_MODEL_ID):
+        raise HTTPException(status_code=409, detail="Źródło lub tekst zmieniły się od utworzenia kandydata. Utwórz go ponownie.")
+    if record.get("voice_signature") != generation_signature(line, target_text, state):
+        raise HTTPException(status_code=409, detail="Ustawienia użytego głosu zmieniły się od utworzenia kandydata. Utwórz go ponownie.")
+    try:
+        candidate_dir = _hybrid_candidate_directory(line_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    candidate_path = (candidate_dir / f"{record['candidate_id']}.wav").resolve()
+    if candidate_path.parent != candidate_dir or not candidate_path.is_file() or hashlib.sha256(candidate_path.read_bytes()).hexdigest() != record.get("candidate_sha256"):
+        raise HTTPException(status_code=409, detail="Plik kandydata jest niekompletny lub zmieniony.")
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie bieżącego zadania.")
+        current_state = state_snapshot()
+        current_text = effective_polish_text(line, current_state)
+        if current_text != target_text or record.get("fingerprint") != hybrid_dubbing.source_fingerprint(source_wav, current_text, HYBRID_ASR_MODEL_ID):
+            raise HTTPException(status_code=409, detail="Tekst lub źródło zmieniły się podczas kontroli. Utwórz kandydata ponownie.")
+        if record.get("voice_signature") != generation_signature(line, current_text, current_state):
+            raise HTTPException(status_code=409, detail="Ustawienia użytego głosu zmieniły się podczas kontroli. Utwórz kandydata ponownie.")
+        profile = normalize_audio_output_profile(current_state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
+        filename = audio_artifact_filename(line, profile, variant=True)
+        destination = audio_artifact_path(line, filename)
+        if not destination:
+            raise HTTPException(status_code=500, detail="Nie udało się przygotować bezpiecznego pliku audio.")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(destination.stem + ".tmp" + destination.suffix)
+        try:
+            audio, sample_rate = sf.read(candidate_path, dtype="float32")
+            write_audio_file(audio, sample_rate, temporary, profile)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        marker = update_audio_storage_marker(line, filename, profile, preserve_active=True)
+        marker_data = {
+            **marker,
+            "generation_sha256": generation_signature(line, target_text, current_state),
+            "hybrid_candidate_id": record["candidate_id"],
+            "hybrid_fingerprint": record["fingerprint"],
+            "hybrid_segments": record["manifest_segments"],
+        }
+        write_audio_marker(line, marker_data)
+        replacement_refs = {int(value) for value in current_state.get("replace_original_strrefs", [])}
+        replacement_refs.add(line["strref"])
+        updated_state = update_state(lambda current: {
+            **current,
+            "replace_original_strrefs": sorted(replacement_refs),
+            "approved_ids": [item_id for item_id in current["approved_ids"] if item_id != line_id],
+        })
+        _save_hybrid_record(line_id, {**record, "state": "promoted", "active_filename": filename})
+        _prune_hybrid_candidate_files(line_id)
+    return line_view(line, updated_state)
+
+
 @app.get("/api/dialogues")
 def dialogues(
     speaker_id: str | None = None,
@@ -3825,8 +4861,9 @@ def dialogues(
         ]
     total = len(filtered)
     start = (page - 1) * page_size
+    hybrid_records = _hybrid_record_items()
     return {
-        "items": [line_view(line, state) for line in filtered[start : start + page_size]],
+        "items": [line_view(line, state, hybrid_records) for line in filtered[start : start + page_size]],
         "page": page,
         "page_size": page_size,
         "total": total,

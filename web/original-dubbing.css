@@ -1,28 +1,116 @@
 #dubbingFilter { min-width: 0; width: min(100%, 240px); }
 .original-dubbing {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 1.2fr) minmax(190px, .8fr);
   align-items: center;
-  gap: 12px;
-  padding: 12px;
-  margin-top: 12px;
-  border: 1px solid #485b48;
+  gap: 16px;
+  padding: 16px;
+  margin-top: 16px;
+  border: 1px solid color-mix(in srgb, var(--green) 28%, var(--line));
   border-radius: 6px;
-  background: #1b2b21;
+  background: color-mix(in srgb, var(--green) 7%, var(--panel));
   font-size: 13px;
 }
-.original-dubbing strong, .originals-summary strong { color: #a7d6a8; }
+.original-dubbing > div:first-child { min-width: 0; }
+.original-dubbing strong, .originals-summary strong { color: var(--green); }
 .original-dubbing small, .originals-summary small {
   display: block;
-  line-height: 1.5;
   margin-top: 4px;
-  color: #b6c4b8;
+  color: var(--soft);
   font-size: 12px;
+  line-height: 1.5;
 }
 .original-dubbing audio { width: 100%; min-width: 0; height: 36px; }
-.original-dubbing label { display: flex; align-items: center; gap: 8px; line-height: 1.4; cursor: pointer; }
-.original-dubbing input { flex: none; width: 17px; height: 17px; accent-color: var(--gold); }
+.original-dubbing > label { display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 1.5; cursor: pointer; }
+.original-dubbing input[type="checkbox"] { flex: none; width: 17px; height: 17px; accent-color: var(--gold); }
+.hybrid-dubbing {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg) 70%, var(--panel));
+}
+.hybrid-dubbing[open] { padding-bottom: 16px; }
+.hybrid-dubbing > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  cursor: pointer;
+  color: var(--gold, #d2a75a);
+  font-weight: 600;
+  list-style: none;
+}
+.hybrid-dubbing > summary::-webkit-details-marker { display: none; }
+.hybrid-dubbing > summary::before {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  content: "";
+  transform: rotate(-45deg);
+  transition: transform .15s ease;
+}
+.hybrid-dubbing[open] > summary::before { transform: rotate(45deg); }
+.hybrid-dubbing-title { min-width: 0; }
+.hybrid-local-badge {
+  flex: none;
+  padding: 4px 7px;
+  border: 1px solid color-mix(in srgb, var(--green) 35%, var(--line));
+  border-radius: 4px;
+  color: var(--green);
+  font: 9px var(--mono, monospace);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.hybrid-dubbing-content { display: grid; gap: 12px; min-width: 0; padding-top: 4px; }
+.hybrid-dubbing-intro, .hybrid-status, .hybrid-dubbing small { color: var(--muted, #a9b5ad); line-height: 1.5; }
+.hybrid-dubbing-intro { max-width: 760px; margin: 0; font-size: 12px; }
+.hybrid-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.hybrid-transcript-label, .hybrid-segment-text { display: grid; gap: 8px; min-width: 0; margin-top: 8px; color: var(--muted, #a9b5ad); font-size: 11px; }
+.hybrid-transcript-label textarea, .hybrid-segment-text textarea { display: block; width: 100%; min-width: 0; min-height: 84px; padding: 10px 12px; border: 1px solid #354239; border-radius: 5px; background: #111713; color: var(--text); font: 12px/1.6 var(--sans); resize: vertical; }
+.hybrid-transcript-label textarea:focus-visible, .hybrid-segment-text textarea:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; border-color: #bc9254; }
+.hybrid-segments { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-top: 8px; }
+.hybrid-segment, .hybrid-candidate { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); }
+.hybrid-segment header { display: grid; grid-template-columns: 72px repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px; margin-bottom: 4px; }
+.hybrid-segment header > strong { align-self: center; color: var(--text); font-size: 13px; }
+.hybrid-segment header label, .hybrid-times label { display: grid; gap: 4px; color: var(--muted, #a9b5ad); font-size: 12px; }
+.hybrid-segment header label { min-width: 0; }
+.hybrid-segment header select { width: 100%; min-width: 0; }
+.hybrid-times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+.hybrid-times input { width: 100%; min-width: 0; }
+.hybrid-segment small { display: block; margin-top: 6px; }
+.hybrid-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }
+.hybrid-progress > div:first-child { display: flex; justify-content: space-between; gap: 12px; }
+.hybrid-progress > div:first-child span { color: var(--soft, #b5beb6); }
+.hybrid-progress > div:first-child b { color: var(--gold); font: 11px var(--mono, monospace); }
+.hybrid-progress-track { grid-column: 1; height: 5px; overflow: hidden; border-radius: 9px; background: var(--line); }
+.hybrid-progress-track span { display: block; height: 100%; background: var(--gold, #d2a75a); transition: width .2s ease; }
+.hybrid-progress > button { grid-column: 2; grid-row: 1 / 3; }
+.hybrid-candidate { display: grid; gap: 8px; margin-top: 4px; border-color: color-mix(in srgb, var(--green) 45%, var(--line)); }
+.hybrid-candidate audio { width: 100%; min-width: 0; }
+.hybrid-status { display: block; margin: 0; }
 .originals-summary { margin-top: 12px; font-size: 13px; }
-@media (max-width: 760px) {
+@media (max-width: 900px) {
+  .original-dubbing { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 12px; }
+  .original-dubbing > label { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
   #dubbingFilter { grid-column: 1 / -1; width: 100%; }
+  .original-dubbing { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px; }
+  .original-dubbing > label, .hybrid-dubbing { grid-column: 1; }
+  .hybrid-dubbing { padding: 0 12px; }
+  .hybrid-dubbing[open] { padding-bottom: 12px; }
+  .hybrid-dubbing > summary { min-height: 44px; gap: 8px; }
+  .hybrid-local-badge { font-size: 8px; }
+  .hybrid-dubbing-content { gap: 10px; }
+  .hybrid-progress { grid-template-columns: minmax(0, 1fr); }
+  .hybrid-progress-track, .hybrid-progress > button { grid-column: 1; grid-row: auto; }
+  .hybrid-progress > button { justify-self: start; }
+  .hybrid-times { grid-template-columns: minmax(0, 1fr); }
+  .hybrid-segment header { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hybrid-segment header > strong { grid-column: 1 / -1; }
 }

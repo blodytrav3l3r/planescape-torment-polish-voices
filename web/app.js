@@ -2,6 +2,23 @@ const ui = {
   characters: [],
   narratorProfile: null,
   activeTab: "dialogues",
+  hybridPage: 1,
+  hybridPages: 1,
+  hybridTotal: 0,
+  hybridLines: [],
+  hybridSelectedIds: new Set(),
+  hybridStatusFilter: "all",
+  hybridSpeakerFilter: "",
+  hybridGroupFilter: "",
+  hybridSearch: "",
+  hybridDetailLineId: "",
+  hybridRequestId: 0,
+  hybridQueue: { active: null, jobs: [] },
+  hybridPreflight: null,
+  hybridQueueTimer: 0,
+  hybridModelTimer: 0,
+  hybridLoaded: false,
+  hybridSearchTimer: 0,
   profileSpeakerId: "narrator",
   summary: null,
   items: [],
@@ -2643,7 +2660,512 @@ function gameDubbingControl(line) {
   return '<section class="original-dubbing"><div><strong>' + escapeHtml(localizedText(title)) + '</strong> · '
     + escapeHtml(code) + '<small>Odsłuchaj oryginał. Nagranie może obejmować tylko część kwestii.</small></div>'
     + player + '<label><input type="checkbox" data-replace-original="' + escapeHtml(line.id) + '"'
-    + (line.replace_original ? " checked" : "") + '><span>Zezwól AI na zastąpienie tej kwestii</span></label></section>';
+    + (line.replace_original ? " checked" : "") + '><span>Zezwól AI na zastąpienie tej kwestii</span></label>'
+    + '<button type="button" class="button button-quiet" data-open-hybrid-studio="' + escapeHtml(line.id) + '">Otwórz w Dubbingu hybrydowym</button>'
+    + renderHybridDubbingControl(line) + '</section>';
+}
+
+function renderHybridDubbingControl(line, headingLevel = 3) {
+  const reviewHeading = headingLevel === 4 ? "h4" : "h3";
+  const record = line.hybrid_dubbing;
+  const progress = ui.hybridJob?.line_id === line.id ? ui.hybridJob : null;
+  const statusText = progress
+    ? progress.message || "Przetwarzanie…"
+    : record?.state === "needs_review" ? "Sprawdź transkrypcję i źródło każdego fragmentu."
+      : record?.state === "ready" ? "Podział potwierdzony. Możesz wygenerować brakujące fragmenty."
+        : record?.state === "candidate" ? "Kandydat gotowy. Odsłuchaj go przed użyciem."
+          : record?.state === "promoted" ? "Kandydat jest aktywnym wariantem; zatwierdź go standardową kontrolą audio."
+            : record?.state === "error" ? record.error || "Wystąpił błąd zadania."
+              : "";
+  const jobHtml = progress
+    ? '<div class="hybrid-progress" role="status"><div><span>' + escapeHtml(statusText) + '</span><b>' + (Number(progress.percent) || 0) + '%</b></div><div class="hybrid-progress-track"><span style="width:' + Math.max(0, Math.min(100, Number(progress.percent) || 0)) + '%"></span></div><button class="button button-quiet" data-hybrid-cancel="' + escapeHtml(progress.id) + '"' + (["cancelling", "cancelled"].includes(progress.state) ? " disabled" : "") + '>Anuluj</button></div>'
+    : record?.state ? '<small class="hybrid-status" role="status">' + escapeHtml(statusText) + '</small>' : "";
+  let reviewHtml = "";
+  if (["needs_review", "ready"].includes(record?.state) && Array.isArray(record.segments)) {
+    const segments = record.segments.map((segment, index) => {
+      const source = segment.source === "game" ? "game" : "ai";
+      const timeInputs = '<div class="hybrid-times"' + (source === "game" ? "" : " hidden") + '><label>Początek (s)<input type="number" min="0" max="' + escapeHtml(record.duration || 60) + '" step="0.01" data-hybrid-start="' + index + '" value="' + escapeHtml(segment.start ?? 0) + '"></label><label>Koniec (s)<input type="number" min="0" max="' + escapeHtml(record.duration || 60) + '" step="0.01" data-hybrid-end="' + index + '" value="' + escapeHtml(segment.end ?? 0) + '"></label></div>';
+      return '<article class="hybrid-segment" data-hybrid-segment="' + index + '"><header class="hybrid-segment-header"><strong>Fragment ' + (index + 1) + '</strong><label><span>Źródło</span><select data-hybrid-source="' + index + '"><option value="game"' + (source === "game" ? " selected" : "") + '>Dubbing z gry</option><option value="ai"' + (source === "ai" ? " selected" : "") + '>Wygeneruje AI</option></select></label><label><span>Głos</span><select data-hybrid-role="' + index + '"><option value="narrator"' + (segment.role === "narrator" ? " selected" : "") + '>Narrator</option><option value="character"' + (segment.role === "character" ? " selected" : "") + '>' + escapeHtml(line.speaker_name) + '</option></select></label></header><label class="hybrid-segment-text"><span>Tekst fragmentu</span><textarea rows="3" maxlength="1200" data-hybrid-text="' + index + '" aria-label="Tekst fragmentu ' + (index + 1) + '">' + escapeHtml(segment.text) + '</textarea></label>' + timeInputs + '</article>';
+    }).join("");
+    const coverage = formatNumber(record.matched_words || 0) + " / " + formatNumber(record.target_words || 0) + " słów tekstu znalezionych w nagraniu";
+    const unmatchedSourceWords = Array.isArray(record.unmatched_source_words) ? record.unmatched_source_words : [];
+    const sourceMismatchHtml = unmatchedSourceWords.length || record.unmatched_source_words_unknown
+      ? '<aside class="hybrid-source-mismatch" role="note"><strong>' + (record.unmatched_source_words_unknown ? "To starsze rozpoznanie nie zawiera pełnej analizy słów" : "W nagraniu są słowa spoza polskiego tekstu") + '</strong><p>' + (record.unmatched_source_words_unknown ? "Nie mogę sprawdzić, czy cały oryginalny dialog znalazł się w podziale. Ponownie rozpoznaj nagranie albo odsłuchaj oryginał przed potwierdzeniem." : escapeHtml(unmatchedSourceWords.map((word) => word.text).join(" · "))) + '</p><label><input type="checkbox" data-hybrid-ack-unmatched' + (record.unmatched_source_words_acknowledged ? " checked" : "") + '> Po odsłuchu oryginału potwierdzam, że podział można wykorzystać.</label></aside>'
+      : "";
+    reviewHtml = '<section class="hybrid-review"><div class="hybrid-review-step"><div><span class="label">ETAP 1</span><' + reviewHeading + '>Sprawdź rozpoznany tekst</' + reviewHeading + '></div><span class="hybrid-coverage">' + escapeHtml(coverage) + '</span></div>' + sourceMismatchHtml + '<label class="hybrid-transcript-label"><span>Transkrypcja · popraw, jeśli rozpoznanie się pomyliło</span><textarea rows="4" maxlength="4000" data-hybrid-transcript>' + escapeHtml(record.transcript || "") + '</textarea></label><section class="hybrid-segment-review"><div class="hybrid-review-step"><div><span class="label">ETAP 2</span><' + reviewHeading + '>Sprawdź podział i źródło każdego fragmentu</' + reviewHeading + '></div><p>Wybierz, które słowa zachować z nagrania gry, a które wygenerować głosem AI.</p></div><div class="hybrid-segments">' + segments + '</div></section><div class="hybrid-actions"><button class="button button-quiet" data-hybrid-save="' + escapeHtml(line.id) + '" data-confirm="true">Zapisz podział</button><button class="button button-quiet" data-hybrid-save="' + escapeHtml(line.id) + '" data-confirm="false">Zapisz jako roboczy</button></div></section>';
+  }
+  const candidateHtml = record?.candidate_url
+    ? '<div class="hybrid-candidate"><strong>' + (record.state === "candidate" ? "Kandydat mieszany · do odsłuchu" : "Poprzedni kandydat · tylko podgląd") + '</strong>' + audioControl(record.candidate_url, "Kandydat mieszany STRREF " + line.strref) + (record.state === "candidate" ? '<button class="button button-quiet" data-hybrid-promote="' + escapeHtml(line.id) + '">Użyj jako aktywne nagranie</button><small>Oryginał pozostaje zachowany. Po przejęciu zatwierdź nagranie w zwykłym procesie odsłuchu.</small>' : '<small>Wynik nie został aktywowany. Możesz go odsłuchać albo usunąć.</small>') + '<button class="button button-quiet" data-hybrid-delete="' + escapeHtml(line.id) + '">Usuń kandydata</button></div>' : "";
+  const legacyCandidateWarning = record?.state === "candidate" && record.unmatched_source_words_unknown
+    ? '<aside class="hybrid-source-mismatch" role="note"><strong>Ten kandydat powstał ze starszego rozpoznania</strong><p>Nie da się potwierdzić, czy podział zawiera całą transkrypcję. Przed aktywacją ponownie rozpoznaj nagranie, sprawdź podział i wygeneruj nowego kandydata.</p></aside>'
+    : "";
+  const canStart = !progress && (!["needs_review", "ready", "candidate"].includes(record?.state) || record?.unmatched_source_words_unknown === true);
+  const asrReady = !ui.hybridLoaded || byId("hybridModelState")?.dataset.ready === "true";
+  const controls = '<div class="hybrid-actions">' + (canStart
+    ? '<button class="button button-quiet" data-hybrid-transcribe="' + escapeHtml(line.id) + '"' + (asrReady ? "" : ' disabled title="Brakuje lokalnego modelu Whisper."') + '>Rozpoznaj dubbing lokalnie</button>'
+    : "") + (record?.state === "ready" && !progress
+      ? '<button class="button button-primary" data-hybrid-compose="' + escapeHtml(line.id) + '">Wygeneruj brakujące fragmenty</button>' : "") + '</div>';
+  return '<details class="hybrid-dubbing"><summary><span class="hybrid-dubbing-title">Zachowaj dubbing i dograj braki</span><span class="hybrid-local-badge">Lokalnie</span></summary><div class="hybrid-dubbing-content"><p class="hybrid-dubbing-intro">Rozpoznanie działa na tym komputerze. Oryginał pozostaje bez zmian, a wynik najpierw powstaje jako osobny kandydat.</p>' + jobHtml + controls + reviewHtml + legacyCandidateWarning + candidateHtml + '</div></details>';
+}
+
+const hybridStatusLabels = {
+  all: "Wszystkie", unprocessed: "Do rozpoznania", queued: "W kolejce", running: "W toku",
+  needs_review: "Do sprawdzenia", ready: "Gotowe do generowania", candidate: "Kandydat do odsłuchu",
+  promoted: "Aktywne · czeka na zatwierdzenie audio", stale: "Nieaktualne", error: "Błąd",
+};
+
+async function initializeHybridStudio() {
+  if (!byId("hybridDubbingView")) return;
+  if (byId("hybridSpeakerFilter").options.length === 1) {
+    ui.characters.forEach((character) => {
+      const option = document.createElement("option");
+      option.value = character.speaker_id;
+      option.textContent = character.speaker_name;
+      byId("hybridSpeakerFilter").append(option);
+    });
+    const groups = new Map(ui.characters.map((character) => [character.group_id, character.group_name]).filter(([id]) => id));
+    groups.forEach((name, id) => {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = name;
+      byId("hybridGroupFilter").append(option);
+    });
+  }
+  const requests = [refreshHybridQueue(), refreshAsrModel()];
+  if (!ui.hybridLoaded) requests.push(refreshHybridLines());
+  await Promise.all(requests);
+}
+
+const asrModelStateLabels = {
+  missing: "Brak modelu", downloading: "Pobieranie", cancelling: "Anulowanie…", downloaded: "Gotowy do wczytania",
+  loading: "Wczytywanie…", loaded: "Załadowany", transcribing: "Rozpoznaje audio…", unloading: "Zwalnianie pamięci…",
+  cancelled: "Pobieranie anulowane", error: "Błąd",
+};
+
+function renderAsrModel(model) {
+  const state = model.state || (model.ready ? "downloaded" : "missing");
+  const stateElement = byId("hybridModelState");
+  stateElement.dataset.state = state;
+  stateElement.dataset.ready = model.ready ? "true" : "false";
+  stateElement.textContent = asrModelStateLabels[state] || state;
+  byId("hybridModelSummary").textContent = state === "loaded"
+    ? `Model działa lokalnie${model.device ? " · " + model.device : ""}. Audio nie opuszcza komputera.`
+    : state === "transcribing" ? "Whisper rozpoznaje teraz lokalne nagranie."
+      : model.dependencies_ready === false ? "Brakuje wymaganych pakietów w środowisku aplikacji."
+        : model.ready ? "Model jest zapisany lokalnie. Wczytaj go, aby rozpocząć pracę."
+          : "Pobierz lokalne wagi Whisper. Ta czynność wymaga internetu tylko podczas jednorazowej instalacji.";
+  byId("hybridModelPath").textContent = model.path || "Katalog modelu nieznany";
+  const free = Number(model.free_bytes);
+  byId("hybridModelDevice").textContent = model.device || (state === "loading" ? "Wczytywanie…" : "Automatyczny wybór po wczytaniu");
+  byId("hybridModelInstalled").textContent = model.ready
+    ? model.loaded ? "Zainstalowane · wczytane" : "Zainstalowane lokalnie"
+    : ["downloading", "cancelling"].includes(state) ? `Pobieranie · ${Math.max(0, Math.min(100, Number(model.progress?.percent) || 0))}%` : "Brak · pobierz model";
+  const approximateBytes = Number(model.approximate_bytes);
+  byId("hybridModelSize").textContent = Number.isFinite(approximateBytes)
+    ? `${(approximateBytes / 1_000_000_000).toLocaleString("pl-PL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} GB`
+    : "Około 1,62 GB";
+  const revision = String(model.revision || "");
+  byId("hybridModelRevision").textContent = revision ? revision.slice(0, 12) : "—";
+  byId("hybridModelRevision").title = revision;
+  byId("hybridModelDisk").textContent = Number.isFinite(free) ? `${(free / 1_073_741_824).toLocaleString("pl-PL", { maximumFractionDigits: 1 })} GB` : "—";
+  const error = byId("hybridModelError");
+  error.textContent = model.error || (model.dependencies_ready === false ? "Brak pakietów: " + (model.missing_dependencies || []).join(", ") : "");
+  error.hidden = !error.textContent;
+  const progress = model.progress || {};
+  const showProgress = ["downloading", "cancelling"].includes(state);
+  byId("hybridModelProgressWrap").hidden = !showProgress;
+  const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+  byId("hybridModelProgressLabel").textContent = progress.current_file || "Pobieranie modelu…";
+  byId("hybridModelProgressValue").textContent = percent + "% · " + (Number(progress.downloaded_bytes || 0) / 1_048_576).toFixed(0) + " MB";
+  byId("hybridModelProgressBar").style.width = percent + "%";
+  byId("hybridModelProgressBar").closest("[role=progressbar]").setAttribute("aria-valuenow", String(percent));
+  const busy = ["downloading", "cancelling", "loading", "transcribing", "unloading"].includes(state);
+  byId("hybridModelInstall").hidden = model.ready || ["downloading", "cancelling", "loading", "unloading", "transcribing"].includes(state);
+  byId("hybridModelInstall").disabled = busy || model.dependencies_ready === false;
+  byId("hybridModelCancel").hidden = !["downloading", "cancelling"].includes(state);
+  byId("hybridModelCancel").disabled = state === "cancelling";
+  byId("hybridModelLoad").hidden = !model.ready || model.loaded || busy;
+  byId("hybridModelLoad").disabled = model.dependencies_ready === false;
+  byId("hybridModelUnload").hidden = !model.loaded || busy;
+  byId("hybridModelUnload").disabled = busy;
+  byId("hybridTranscribeSelected").disabled = !ui.hybridSelectedIds.size || !model.ready;
+  window.clearTimeout(ui.hybridModelTimer);
+  if (busy && ui.activeTab === "hybrid-dubbing") ui.hybridModelTimer = window.setTimeout(refreshAsrModel, 900);
+  const previousReady = stateElement.dataset.previousReady;
+  stateElement.dataset.previousReady = model.ready ? "true" : "false";
+  if (previousReady !== undefined && previousReady !== stateElement.dataset.previousReady && ui.hybridDetailLineId) renderHybridDetail();
+}
+
+async function refreshAsrModel() {
+  try {
+    const result = await api("/api/game-dubbing/status");
+    renderAsrModel(result.asr_model || {});
+    return result.asr_model;
+  } catch (error) {
+    const state = byId("hybridModelState")?.dataset.state;
+    if (["downloading", "cancelling", "loading", "transcribing", "unloading"].includes(state) || ui.hybridQueue.active?.operation === "transcribe" || ["loading_model", "transcription"].includes(ui.hybridJob?.stage)) {
+      window.clearTimeout(ui.hybridModelTimer);
+      ui.hybridModelTimer = window.setTimeout(() => refreshAsrModel().catch(() => {}), 1500);
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function changeAsrModel(action) {
+  const button = byId(`hybridModel${action[0].toUpperCase()}${action.slice(1)}`);
+  button.disabled = true;
+  try {
+    const result = await api(`/api/game-dubbing/model/${action}`, { method: "POST" });
+    renderAsrModel(result.model || {});
+    if (!result.accepted && result.state === "error") showToast(result.model?.error || "Nie udało się wykonać operacji na modelu.", true);
+    if (action === "install" && result.accepted) showToast("Rozpoczęto pobieranie modelu Whisper. Możesz obserwować postęp w tym panelu.");
+    await refreshAsrModel();
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshAsrModel().catch(() => {});
+  }
+}
+
+async function refreshHybridLines() {
+  const requestId = ++ui.hybridRequestId;
+  const params = new URLSearchParams({ page: String(ui.hybridPage), page_size: "50", status: ui.hybridStatusFilter, sort: byId("hybridSortFilter").value });
+  if (ui.hybridSpeakerFilter) params.set("speaker_id", ui.hybridSpeakerFilter);
+  if (ui.hybridGroupFilter) params.set("group_id", ui.hybridGroupFilter);
+  if (ui.hybridSearch.trim()) params.set("q", ui.hybridSearch.trim());
+  byId("hybridLineList").setAttribute("aria-busy", "true");
+  try {
+    const result = await api("/api/game-dubbing/lines?" + params.toString());
+    if (requestId !== ui.hybridRequestId) return;
+    ui.hybridLines = result.items || [];
+    ui.hybridLoaded = true;
+    ui.hybridTotal = result.total || 0;
+    ui.hybridPages = result.pages || 1;
+    if (ui.hybridPage > ui.hybridPages) {
+      ui.hybridPage = ui.hybridPages;
+      await refreshHybridLines();
+      return;
+    }
+    renderHybridStudio(result);
+    if (ui.hybridDetailLineId) renderHybridDetail();
+  } catch (error) {
+    if (requestId === ui.hybridRequestId) byId("hybridLineList").innerHTML = '<div class="hybrid-empty">' + escapeHtml(error.message) + '</div>';
+    throw error;
+  } finally {
+    if (requestId === ui.hybridRequestId) byId("hybridLineList").removeAttribute("aria-busy");
+  }
+}
+
+function renderHybridStudio(result) {
+  const model = result.model || {};
+  renderAsrModel(model);
+  const counts = result.status_counts || {};
+  byId("hybridStudioMetrics").innerHTML = [
+    [result.total || 0, "kwestii z polskim dubbingiem gry"],
+    [counts.unprocessed || 0, "do rozpoznania"],
+    [counts.needs_review || 0, "do sprawdzenia"],
+    [counts.ready || 0, "gotowych do generowania"],
+    [(counts.candidate || 0) + (counts.promoted || 0), "kandydatów lub aktywnych do kontroli"],
+  ].map(([value, label]) => '<div class="hybrid-metric"><strong>' + formatNumber(value) + '</strong><span>' + escapeHtml(label) + '</span></div>').join("");
+  byId("hybridResultsCount").textContent = formatNumber(ui.hybridTotal) + " kwestii";
+  byId("hybridPageLabel").textContent = `Strona ${ui.hybridPage} z ${ui.hybridPages}`;
+  byId("hybridPageInput").value = String(ui.hybridPage);
+  byId("hybridPageInput").max = String(ui.hybridPages);
+  byId("hybridPreviousPage").disabled = ui.hybridPage <= 1;
+  byId("hybridNextPage").disabled = ui.hybridPage >= ui.hybridPages;
+  renderHybridRows();
+}
+
+function renderHybridRows() {
+  const selectedVisible = ui.hybridLines.filter((line) => ui.hybridSelectedIds.has(line.id));
+  byId("hybridSelectedCount").textContent = `${ui.hybridSelectedIds.size} zaznaczonych`;
+  byId("hybridSelectPage").checked = ui.hybridLines.length > 0 && selectedVisible.length === ui.hybridLines.length;
+  byId("hybridClearSelection").disabled = !ui.hybridSelectedIds.size;
+  byId("hybridTranscribeSelected").disabled = !ui.hybridSelectedIds.size || byId("hybridModelState").dataset.ready !== "true";
+  byId("hybridComposeSelected").disabled = !ui.hybridSelectedIds.size;
+  if (!ui.hybridLines.length) {
+    byId("hybridLineList").innerHTML = '<p class="hybrid-empty">Brak kwestii w tym widoku.</p>';
+    return;
+  }
+  const sorted = [...ui.hybridLines].sort((a, b) => {
+    const sort = byId("hybridSortFilter").value;
+    if (sort === "strref") return Number(a.strref) - Number(b.strref);
+    if (sort === "character") return String(a.speaker_name).localeCompare(String(b.speaker_name)) || Number(a.strref) - Number(b.strref);
+    if (sort === "review") {
+      const priority = { needs_review: 0, stale: 1, error: 2, unprocessed: 3, ready: 4, candidate: 5, promoted: 6 };
+      return (priority[a.hybrid_status] ?? 99) - (priority[b.hybrid_status] ?? 99);
+    }
+    return Number(a.strref) - Number(b.strref);
+  });
+  byId("hybridLineList").innerHTML = sorted.map(renderHybridLineRow).join("");
+  byId("hybridLineList").querySelectorAll("[data-hybrid-select]").forEach((input) => input.addEventListener("change", () => {
+    const next = new Set(ui.hybridSelectedIds);
+    if (input.checked && next.size >= 250) {
+      input.checked = false;
+      showToast("Jedna kolejka może zawierać maksymalnie 250 kwestii.", true);
+      return;
+    }
+    if (input.checked) next.add(input.dataset.hybridSelect); else next.delete(input.dataset.hybridSelect);
+    ui.hybridSelectedIds = next;
+    renderHybridRows();
+  }));
+  byId("hybridLineList").querySelectorAll("[data-hybrid-open]").forEach((button) => button.addEventListener("click", () => openHybridDetail(button.dataset.hybridOpen)));
+}
+
+function renderHybridLineRow(line) {
+  const status = line.hybrid_status || "unprocessed";
+  const record = line.hybrid_dubbing || {};
+  const match = record.matched_words && record.target_words
+    ? `${formatNumber(record.matched_words)} / ${formatNumber(record.target_words)} słów`
+    : "Dopasowanie nieocenione";
+  const excerpt = line.polish_text || line.source_polish_text || "Brak polskiego tekstu.";
+  const gameSegments = (record.segments || []).filter((segment) => segment.source === "game").length;
+  const aiSegments = (record.segments || []).filter((segment) => segment.source === "ai").length;
+  const audio = audioControl(line.original_dubbing_url, `Oryginalne audio gry · STRREF ${line.strref} · ${line.speaker_name || "nieznana postać"}`);
+  return `<article class="hybrid-line-row" data-hybrid-row="${escapeHtml(line.id)}">
+    <label class="hybrid-line-check"><input type="checkbox" data-hybrid-select="${escapeHtml(line.id)}"${ui.hybridSelectedIds.has(line.id) ? " checked" : ""} aria-label="Zaznacz STRREF ${line.strref}"></label>
+    <div class="hybrid-line-identity"><strong>STRREF ${line.strref}</strong><span>${escapeHtml(ORIGINAL_RESREF_LABEL(line))} · ${escapeHtml(line.speaker_name || "—")}</span></div>
+    <div class="hybrid-line-copy"><p>${escapeHtml(excerpt)}</p><div class="hybrid-line-audio"><span class="label">ORYGINALNE AUDIO Z GRY</span>${audio}</div><small>${gameSegments} z gry · ${aiSegments} AI</small></div>
+    <span class="hybrid-status-chip" data-state="${escapeHtml(status)}">${escapeHtml(hybridStatusLabels[status] || status)}</span>
+    <span class="hybrid-line-match">${escapeHtml(match)}</span>
+    <button type="button" class="button button-quiet" data-hybrid-open="${escapeHtml(line.id)}">Otwórz szczegóły</button>
+  </article>`;
+}
+
+function changeHybridPage(page) {
+  if (!Number.isInteger(page) || page < 1 || page > ui.hybridPages) return;
+  ui.hybridPage = page;
+  refreshHybridLines().catch((error) => showToast(error.message, true));
+}
+
+function ORIGINAL_RESREF_LABEL(line) {
+  const match = String(line.original_dubbing_url || "").match(/\/([^/]+)\/audio(?:\?|$)/);
+  return match ? match[1].toUpperCase() : "polski dubbing";
+}
+
+function hybridLineFromAnyList(lineId) {
+  return ui.hybridLines.find((line) => line.id === lineId) || ui.items.find((line) => line.id === lineId);
+}
+
+function openHybridDetail(lineId) {
+  ui.hybridDetailLineId = lineId;
+  renderHybridDetail();
+  byId("hybridDetailPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function openHybridStudioForLine(lineId) {
+  const line = ui.items.find((item) => item.id === lineId);
+  ui.hybridDetailLineId = lineId;
+  ui.hybridPage = 1;
+  ui.hybridStatusFilter = "all";
+  ui.hybridSpeakerFilter = "";
+  ui.hybridGroupFilter = "";
+  ui.hybridSearch = line ? String(line.strref) : "";
+  ui.hybridLoaded = false;
+  byId("hybridSearch").value = ui.hybridSearch;
+  byId("hybridStatusFilter").value = "all";
+  byId("hybridSpeakerFilter").value = "";
+  byId("hybridGroupFilter").value = "";
+  document.querySelector('[data-studio-tab="hybrid-dubbing"]')?.click();
+}
+
+function renderHybridDetail() {
+  const panel = byId("hybridDetailPanel");
+  const line = hybridLineFromAnyList(ui.hybridDetailLineId);
+  if (!line) { panel.hidden = true; panel.innerHTML = ""; return; }
+  const resref = ORIGINAL_RESREF_LABEL(line);
+  panel.hidden = false;
+  panel.innerHTML = '<header class="hybrid-detail-header"><div><span class="label">SZCZEGÓŁY · ' + escapeHtml(resref) + '</span><h3 id="hybridDetailHeading">STRREF ' + line.strref + ' · ' + escapeHtml(line.speaker_name) + '</h3></div><button type="button" class="button button-quiet" data-hybrid-close>Szczegóły ✓</button></header><div class="hybrid-detail-source"><div class="hybrid-detail-audio"><span class="label">ORYGINALNY POLSKI DUBBING · ' + escapeHtml(resref) + '</span><audio controls preload="none" src="' + escapeHtml(line.original_dubbing_url || "") + '" aria-label="Odsłuch oryginalnego dubbingu STRREF ' + line.strref + '"></audio></div><div><span class="label">TEKST POLSKI · CEL DOPASOWANIA</span><p>' + escapeHtml(line.polish_text || "Brak polskiego tekstu.") + '</p></div></div><article data-line="' + escapeHtml(line.id) + '">' + renderHybridDubbingControl(line, 4) + '</article>';
+  panel.querySelector("[data-hybrid-close]").addEventListener("click", () => { ui.hybridDetailLineId = ""; panel.hidden = true; });
+  bindHybridDetailActions(panel);
+}
+
+function bindHybridDetailActions(container) {
+  container.querySelectorAll("[data-hybrid-transcribe]").forEach((button) => button.addEventListener("click", () => runHybridJob(button.dataset.hybridTranscribe, "/api/game-dubbing/" + encodeURIComponent(button.dataset.hybridTranscribe) + "/transcribe")));
+  container.querySelectorAll("[data-hybrid-compose]").forEach((button) => button.addEventListener("click", () => runHybridJob(button.dataset.hybridCompose, "/api/game-dubbing/" + encodeURIComponent(button.dataset.hybridCompose) + "/compose")));
+  container.querySelectorAll("[data-hybrid-save]").forEach((button) => button.addEventListener("click", () => saveHybridSegments(button)));
+  container.querySelectorAll("[data-hybrid-promote]").forEach((button) => button.addEventListener("click", () => performHybridAction(button, "/api/game-dubbing/" + encodeURIComponent(button.dataset.hybridPromote) + "/promote")));
+  container.querySelectorAll("[data-hybrid-delete]").forEach((button) => button.addEventListener("click", () => performHybridAction(button, "/api/game-dubbing/" + encodeURIComponent(button.dataset.hybridDelete) + "/candidate", "DELETE")));
+  container.querySelectorAll("[data-hybrid-cancel]").forEach((button) => button.addEventListener("click", () => cancelHybridLineJob(button.dataset.hybridCancel)));
+}
+
+async function showHybridPreflight(operation) {
+  const ids = [...ui.hybridSelectedIds].slice(0, 250);
+  if (!ids.length) return;
+  try {
+    const result = await api("/api/game-dubbing/preflight", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operation, line_ids: ids }) });
+    ui.hybridPreflight = { operation, items: result.items || [] };
+    const eligible = result.items.filter((item) => item.eligible).length;
+    const blocked = result.items.filter((item) => !item.eligible);
+    byId("hybridPreflightPanel").hidden = false;
+    byId("hybridPreflightPanel").innerHTML = '<strong>' + (operation === "transcribe" ? "Sprawdzenie przed rozpoznaniem" : "Sprawdzenie przed generowaniem") + '</strong><span>' + eligible + ' gotowych · ' + blocked.length + ' pominiętych z wyjaśnieniem.</span>' + (blocked.length ? '<ul>' + blocked.slice(0, 30).map((item) => '<li>STRREF ' + item.strref + ': ' + escapeHtml(item.reason || "niedostępne") + '</li>').join("") + (blocked.length > 30 ? '<li>…i ' + (blocked.length - 30) + ' kolejnych</li>' : "") + '</ul>' : "") + '<div class="hybrid-preflight-actions"><button type="button" class="button button-quiet" data-hybrid-preflight-cancel>Wróć</button><button type="button" class="button button-primary" data-hybrid-preflight-confirm' + (eligible ? "" : " disabled") + '>Dodaj gotowe (' + eligible + ') do kolejki</button></div>';
+    byId("hybridPreflightPanel").querySelector("[data-hybrid-preflight-cancel]").addEventListener("click", () => { ui.hybridPreflight = null; byId("hybridPreflightPanel").hidden = true; });
+    byId("hybridPreflightPanel").querySelector("[data-hybrid-preflight-confirm]").addEventListener("click", enqueueHybridPreflight);
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function enqueueHybridPreflight() {
+  const preflight = ui.hybridPreflight;
+  if (!preflight) return;
+  const lineIds = preflight.items.filter((item) => item.eligible).map((item) => item.line_id);
+  try {
+    await api("/api/game-dubbing/queue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operation: preflight.operation, line_ids: lineIds }) });
+    ui.hybridSelectedIds = new Set();
+    ui.hybridPreflight = null;
+    byId("hybridPreflightPanel").hidden = true;
+    await refreshHybridQueue();
+    renderHybridRows();
+    showToast("Dodano kwestie do lokalnej kolejki.");
+  } catch (error) { showToast(error.message, true); await refreshHybridQueue(); }
+}
+
+async function refreshHybridQueue() {
+  try {
+    ui.hybridQueue = await api("/api/game-dubbing/queue");
+    renderHybridQueue();
+  } catch (error) { byId("hybridQueueContent").innerHTML = '<p class="hybrid-empty">' + escapeHtml(error.message) + '</p>'; }
+}
+
+function renderHybridQueue() {
+  const jobs = ui.hybridQueue.jobs || [];
+  if (!jobs.length) byId("hybridQueueContent").innerHTML = '<p class="hybrid-empty">Brak zadań w kolejce. Najpierw rozpoznaj nagrania, sprawdź podział, a potem dodaj gotowe kwestie do generowania.</p>';
+  else byId("hybridQueueContent").innerHTML = jobs.map((job) => {
+    const active = ["queued", "running", "cancelling"].includes(job.state);
+    const failed = (job.items || []).filter((item) => ["failed", "interrupted"].includes(item.state));
+    const rows = (job.items || []).map((item) => '<li data-state="' + escapeHtml(item.state) + '"><strong>STRREF ' + item.strref + '</strong><span>' + escapeHtml(item.message || item.error || item.stage || item.state) + '</span><span>' + (item.state === "completed" ? "GOTOWE" : item.state === "failed" ? "BŁĄD" : item.state === "skipped" ? "POMINIĘTO" : item.state === "running" ? (item.percent || 0) + "%" : item.state.toUpperCase()) + '</span></li>').join("");
+    return '<article class="hybrid-queue-job"><div class="hybrid-queue-job-heading"><strong>' + (job.operation === "transcribe" ? "Rozpoznawanie lokalne" : "Generowanie brakujących fragmentów") + ' · ' + escapeHtml(job.state.toUpperCase()) + '</strong><span>' + escapeHtml(job.message || "") + '</span></div><div class="hybrid-queue-progress-heading"><span>' + formatNumber(job.completed || 0) + ' / ' + formatNumber(job.total || job.items?.length || 0) + ' zakończonych · ' + formatNumber(job.failed || 0) + ' błędów · ' + formatNumber(job.skipped || 0) + ' pominiętych</span><strong>' + (job.percent || 0) + '%</strong></div><div class="hybrid-progress-track" role="progressbar" aria-label="Postęp kolejki" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (job.percent || 0) + '"><span style="width:' + Math.max(0, Math.min(100, Number(job.percent) || 0)) + '%"></span></div><ul class="hybrid-queue-item-list">' + rows + '</ul></article>';
+  }).join("");
+  const active = ui.hybridQueue.active;
+  byId("hybridCancelCurrent").hidden = !active || active.state !== "running";
+  byId("hybridCancelQueue").hidden = !active;
+  const retryable = jobs.find((job) => ["partial", "failed", "cancelled", "interrupted"].includes(job.state) && job.items?.some((item) => ["failed", "cancelled", "interrupted", "queued"].includes(item.state)));
+  byId("hybridRetryQueue").hidden = !retryable;
+  byId("hybridRetryQueue").dataset.hybridRetry = retryable?.id || "";
+  if (active?.operation === "transcribe") refreshAsrModel().catch(() => {});
+  window.clearTimeout(ui.hybridQueueTimer);
+  if (active && ui.activeTab === "hybrid-dubbing") ui.hybridQueueTimer = window.setTimeout(refreshHybridQueue, 1000);
+}
+
+async function cancelHybridBatch(mode) {
+  const job = ui.hybridQueue.active;
+  if (!job) return;
+  try {
+    await api(`/api/game-dubbing/queue/${encodeURIComponent(job.id)}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
+    await refreshHybridQueue();
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function retryHybridBatch(jobId) {
+  try {
+    await api(`/api/game-dubbing/queue/${encodeURIComponent(jobId)}/retry`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    await refreshHybridQueue();
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function runHybridJob(lineId, endpoint) {
+  try {
+    const started = await api(endpoint, { method: "POST" });
+    ui.hybridJob = { id: started.job_id, line_id: lineId, state: "queued", percent: 0, message: "Zadanie w kolejce…" };
+    renderDialogues();
+    renderHybridDetail();
+    await watchHybridJob(ui.hybridJob);
+  } catch (error) {
+    ui.hybridJob = null;
+    renderDialogues();
+    renderHybridDetail();
+    showToast(error.message, true);
+  }
+}
+
+async function cancelHybridLineJob(jobId) {
+  try {
+    const job = await api("/api/game-dubbing/jobs/" + encodeURIComponent(jobId) + "/cancel", { method: "POST" });
+    ui.hybridJob = job;
+    renderDialogues();
+    renderHybridDetail();
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function watchHybridJob(initialJob) {
+  const jobId = initialJob?.id;
+  const lineId = initialJob?.line_id;
+  if (!jobId || !lineId) return;
+  ui.hybridJob = initialJob;
+  renderDialogues();
+  renderHybridDetail();
+  while (ui.hybridJob?.id === jobId) {
+      await new Promise((resolve) => window.setTimeout(resolve, 900));
+      const job = await api("/api/game-dubbing/jobs/" + encodeURIComponent(jobId));
+      ui.hybridJob = job;
+      if (["loading_model", "transcription"].includes(job.stage)) refreshAsrModel().catch(() => {});
+      const card = [...byId("dialogueList").querySelectorAll("[data-line]")].find((item) => item.dataset.line === lineId)
+        || [...byId("hybridDetailPanel").querySelectorAll("[data-line]")].find((item) => item.dataset.line === lineId);
+      const progress = card?.querySelector(".hybrid-progress");
+      if (progress) {
+        progress.querySelector("div span").textContent = job.message || "Przetwarzanie…";
+        progress.querySelector("div b").textContent = (Number(job.percent) || 0) + "%";
+        progress.querySelector(".hybrid-progress-track span").style.width = Math.max(0, Math.min(100, Number(job.percent) || 0)) + "%";
+      }
+      if (["completed", "failed", "cancelled"].includes(job.state)) {
+        ui.hybridJob = null;
+        if (job.state === "failed") showToast(job.message || "Zadanie nie powiodło się.", true);
+        await Promise.all([refreshDialogues(), refreshHybridLines()]);
+        renderHybridDetail();
+        return;
+      }
+  }
+}
+
+async function restoreActiveHybridDubbing() {
+  const status = await api("/api/game-dubbing/status");
+  if (!status.active) return null;
+  ui.hybridJob = status.active;
+  return status.active;
+}
+
+async function saveHybridSegments(button) {
+  const card = button.closest("[data-line]");
+  const line = hybridLineFromAnyList(card.dataset.line);
+  const segments = [...card.querySelectorAll("[data-hybrid-segment]")].map((element) => {
+    const source = element.querySelector("[data-hybrid-source]").value;
+    const segment = {
+      source,
+      text: element.querySelector("[data-hybrid-text]").value,
+      speaker_id: "",
+      role: element.querySelector("[data-hybrid-role]").value,
+      start: source === "game" ? Number(element.querySelector("[data-hybrid-start]").value) : null,
+      end: source === "game" ? Number(element.querySelector("[data-hybrid-end]").value) : null,
+    };
+    segment.speaker_id = segment.role === "narrator" ? "narrator" : line?.canonical_speaker_id || line?.speaker_id;
+    return segment;
+  });
+  button.disabled = true;
+  try {
+    await api("/api/game-dubbing/" + encodeURIComponent(card.dataset.line) + "/transcription", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        transcript: card.querySelector("[data-hybrid-transcript]").value,
+        segments,
+        confirm_segments: button.dataset.confirm === "true",
+        acknowledge_unmatched_source_words: Boolean(card.querySelector("[data-hybrid-ack-unmatched]")?.checked),
+      }),
+    });
+    await Promise.all([refreshDialogues(), refreshHybridLines()]);
+  } catch (error) {
+    button.disabled = false;
+    showToast(error.message, true);
+  }
+}
+
+async function performHybridAction(button, path, method = "POST") {
+  button.disabled = true;
+  try {
+    await api(path, { method });
+    await Promise.all([refreshDialogues(), refreshHybridLines()]);
+  } catch (error) {
+    button.disabled = false;
+    showToast(error.message, true);
+  }
 }
 
 async function changeOriginalProtection(input) {
@@ -2793,7 +3315,18 @@ function renderDialogues() {
   list.querySelectorAll("[data-wrap-voice-style]").forEach((button) => button.addEventListener("click", () => wrapSelectedVoiceText(button)));
   list.querySelectorAll("[data-save-acting]").forEach((button) => button.addEventListener("click", () => saveActingDirection(button)));
   list.querySelectorAll("[data-replace-original]").forEach((input) => input.addEventListener("change", () => changeOriginalProtection(input)));
+  list.querySelectorAll("[data-open-hybrid-studio]").forEach((button) => button.addEventListener("click", () => openHybridStudioForLine(button.dataset.openHybridStudio)));
   list.querySelectorAll("[data-exclude]").forEach((button) => button.addEventListener("click", () => excludeTranslation(button.dataset.exclude, button.dataset.excluded !== "true")));
+  list.querySelectorAll("[data-hybrid-transcribe]").forEach((button) => button.addEventListener("click", () => runHybridJob(button.dataset.hybridTranscribe, "/api/game-dubbing/" + encodeURIComponent(button.dataset.hybridTranscribe) + "/transcribe")));
+  list.querySelectorAll("[data-hybrid-compose]").forEach((button) => button.addEventListener("click", () => runHybridJob(button.dataset.hybridCompose, "/api/game-dubbing/" + encodeURIComponent(button.dataset.hybridCompose) + "/compose")));
+  list.querySelectorAll("[data-hybrid-save]").forEach((button) => button.addEventListener("click", () => saveHybridSegments(button)));
+  list.querySelectorAll("[data-hybrid-promote]").forEach((button) => button.addEventListener("click", () => performHybridAction(button, "/api/game-dubbing/" + encodeURIComponent(button.dataset.hybridPromote) + "/promote")));
+  list.querySelectorAll("[data-hybrid-delete]").forEach((button) => button.addEventListener("click", () => performHybridAction(button, "/api/game-dubbing/" + encodeURIComponent(button.dataset.hybridDelete) + "/candidate", "DELETE")));
+  list.querySelectorAll("[data-hybrid-cancel]").forEach((button) => button.addEventListener("click", () => performHybridAction(button, "/api/game-dubbing/jobs/" + encodeURIComponent(button.dataset.hybridCancel) + "/cancel")));
+  list.querySelectorAll("[data-hybrid-source]").forEach((select) => select.addEventListener("change", () => {
+    const times = select.closest("[data-hybrid-segment]")?.querySelector(".hybrid-times");
+    if (times) times.hidden = select.value !== "game";
+  }));
 }
 
 function wrapSelectedVoiceText(button) {
@@ -3925,11 +4458,13 @@ document.querySelectorAll("[data-studio-tab]").forEach((button) => {
     const voicesActive = ui.activeTab === "voices";
     const libraryActive = ui.activeTab === "voice-library";
     const audioToolsActive = ui.activeTab === "audio-tools";
+    const hybridActive = ui.activeTab === "hybrid-dubbing";
     const modBuildActive = ui.activeTab === "mod-build";
-    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || modBuildActive;
+    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || hybridActive || modBuildActive;
     byId("voiceSettingsView").hidden = !voicesActive;
     byId("voiceLibraryView").hidden = !libraryActive;
     byId("audioToolsView").hidden = !audioToolsActive;
+    byId("hybridDubbingView").hidden = !hybridActive;
     byId("modBuildView").hidden = !modBuildActive;
     document.querySelectorAll("[data-studio-tab]").forEach((tab) => {
       const active = tab === button;
@@ -3941,9 +4476,53 @@ document.querySelectorAll("[data-studio-tab]").forEach((button) => {
     renderVoiceProfile();
     renderVoiceLibrary();
     if (audioToolsActive) initializeAudioTools().catch((error) => showToast(error.message, true));
+    if (hybridActive) initializeHybridStudio().catch((error) => showToast(error.message, true));
     if (modBuildActive) initializePackageStudio().catch((error) => showToast(error.message, true));
   });
 });
+byId("hybridRefreshLines").addEventListener("click", () => refreshHybridLines().catch((error) => showToast(error.message, true)));
+byId("hybridRefreshQueue").addEventListener("click", refreshHybridQueue);
+byId("hybridModelInstall").addEventListener("click", () => changeAsrModel("install"));
+byId("hybridModelCancel").addEventListener("click", () => changeAsrModel("cancel"));
+byId("hybridModelLoad").addEventListener("click", () => changeAsrModel("load"));
+byId("hybridModelUnload").addEventListener("click", () => changeAsrModel("unload"));
+byId("hybridSearch").addEventListener("input", () => {
+  window.clearTimeout(ui.hybridSearchTimer);
+  ui.hybridSearchTimer = window.setTimeout(() => {
+    ui.hybridSearch = byId("hybridSearch").value;
+    ui.hybridPage = 1;
+    refreshHybridLines().catch((error) => showToast(error.message, true));
+  }, 220);
+});
+["hybridStatusFilter", "hybridSpeakerFilter", "hybridGroupFilter"].forEach((id) => byId(id).addEventListener("change", () => {
+  ui.hybridStatusFilter = byId("hybridStatusFilter").value;
+  ui.hybridSpeakerFilter = byId("hybridSpeakerFilter").value;
+  ui.hybridGroupFilter = byId("hybridGroupFilter").value;
+  ui.hybridPage = 1;
+  refreshHybridLines().catch((error) => showToast(error.message, true));
+}));
+byId("hybridSortFilter").addEventListener("change", () => refreshHybridLines().catch((error) => showToast(error.message, true)));
+byId("hybridPreviousPage").addEventListener("click", () => changeHybridPage(ui.hybridPage - 1));
+byId("hybridNextPage").addEventListener("click", () => changeHybridPage(ui.hybridPage + 1));
+byId("hybridPageGo").addEventListener("click", () => changeHybridPage(Number(byId("hybridPageInput").value)));
+byId("hybridPageInput").addEventListener("keydown", (event) => { if (event.key === "Enter") changeHybridPage(Number(byId("hybridPageInput").value)); });
+byId("hybridSelectPage").addEventListener("change", () => {
+  const next = new Set(ui.hybridSelectedIds);
+  if (byId("hybridSelectPage").checked && next.size + ui.hybridLines.filter((line) => !next.has(line.id)).length > 250) {
+    byId("hybridSelectPage").checked = false;
+    showToast("Wybierz maksymalnie 250 kwestii na jedną kolejkę.", true);
+    return;
+  }
+  ui.hybridLines.forEach((line) => byId("hybridSelectPage").checked ? next.add(line.id) : next.delete(line.id));
+  ui.hybridSelectedIds = next;
+  renderHybridRows();
+});
+byId("hybridClearSelection").addEventListener("click", () => { ui.hybridSelectedIds = new Set(); renderHybridRows(); });
+byId("hybridTranscribeSelected").addEventListener("click", () => showHybridPreflight("transcribe"));
+byId("hybridComposeSelected").addEventListener("click", () => showHybridPreflight("compose"));
+byId("hybridCancelCurrent").addEventListener("click", () => cancelHybridBatch("current"));
+byId("hybridCancelQueue").addEventListener("click", () => cancelHybridBatch("all"));
+byId("hybridRetryQueue").addEventListener("click", () => retryHybridBatch(byId("hybridRetryQueue").dataset.hybridRetry));
 byId("voiceTranscript").addEventListener("change", saveVoiceTranscript);
 byId("referenceLanguage").addEventListener("change", saveVoiceTranscript);
 byId("voiceMode").addEventListener("change", () => {
@@ -4105,9 +4684,10 @@ async function init() {
       restoreActiveGeneration(),
       restoreActiveAudioVersionDeletion(),
       restoreActiveAudioVersionSelection(),
+      restoreActiveHybridDubbing(),
     ].map((request) => request.finally(() => {
       restoredBackgroundTasks += 1;
-      setInterfaceLoadingLogProgress("background", restoredBackgroundTasks, 3);
+      setInterfaceLoadingLogProgress("background", restoredBackgroundTasks, 4);
     })));
     const hasActiveGeneration = generationRestore[0].status === "fulfilled" && generationRestore[0].value;
     setInterfaceLoadingLogState("background", generationRestore.every((result) => result.status === "fulfilled") ? "complete" : "error");
@@ -4161,6 +4741,11 @@ async function init() {
   } finally {
     hideInterfaceLoading();
   }
+  if (ui.hybridJob) watchHybridJob(ui.hybridJob).catch((error) => {
+    ui.hybridJob = null;
+    renderDialogues();
+    showToast(error.message, true);
+  });
 }
 
 window.addEventListener("beforeunload", () => {

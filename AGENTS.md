@@ -14,6 +14,14 @@
 - Keep repeated layouts aligned and consistent; use grid or flex `gap` instead of ad hoc margins where possible.
 - Recheck spacing at desktop and narrow widths so wrapped controls remain separated and readable.
 
+## Component consistency
+
+- Before adding or restyling a component, inspect nearby components and reuse the shared tokens, typography, borders, radii, surfaces, focus states, and button patterns from `web/styles.css` and the relevant component stylesheet.
+- Keep each component's visual hierarchy clear: heading, explanation, status, controls, and result content should have distinct roles and consistent alignment. Remove repeated helper copy and avoid narrow text columns beside large unused areas.
+- Use the project's dark layered surfaces and semantic accent colors. Do not introduce one-off colors, shadows, radii, or decorative treatments when an existing pattern fits.
+- Lay out related content with grid or flex `gap` on the 8 px spacing rhythm. Keep nested panels visually subordinate to their parent and give controls and text enough inner padding.
+- Define desktop and narrow-screen layouts for every new or changed component. Check that content wraps without overlap, truncation, or controls touching card edges.
+
 ## Voice library terminology and flow
 
 - Keep three concepts distinct in labels and explanations: a source voice reference from the game, a saved sample in the project library, and the active voice currently used for a character.
