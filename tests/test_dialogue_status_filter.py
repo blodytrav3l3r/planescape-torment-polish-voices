@@ -92,23 +92,25 @@ def test_summary_progress_includes_audio_index_work(monkeypatch):
     assert progress[-1][0] == progress[-1][1]
 
 
-def test_audio_status_invalidation_does_not_wait_for_a_cold_scan(monkeypatch):
+def test_audio_status_invalidation_does_not_wait_for_a_cold_scan(monkeypatch, tmp_path):
     scan_started = Event()
     allow_scan_to_finish = Event()
     errors = []
     line = server.LINES[0]
     state = server.state_snapshot()
+    audio_path = tmp_path / "generated-test-audio.wav"
+    audio_path.write_bytes(b"audio")
     monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
     monkeypatch.setattr(server, "profile_signature_snapshot", lambda _speakers, _state, progress_callback=None: {})
     monkeypatch.setattr(server, "line_voice_segments", lambda _line, _text: [])
 
-    def slow_saved_audio_check(_line, _state):
+    def slow_current_audio_check(*_args, **_kwargs):
         scan_started.set()
         assert allow_scan_to_finish.wait(timeout=2)
-        return True
+        return False
 
-    monkeypatch.setattr(server, "has_saved_generated_audio", slow_saved_audio_check)
-    monkeypatch.setattr(server, "current_generated_audio", lambda *_args: False)
+    monkeypatch.setattr(server, "active_generated_path", lambda *_args, **_kwargs: audio_path)
+    monkeypatch.setattr(server, "generated_audio_is_current", slow_current_audio_check)
 
     def scan():
         try:

@@ -36,7 +36,7 @@ from urllib.parse import urlsplit
 from app.atomic_files import interprocess_file_lock, replace_file_with_retry
 from app.original_dubbing import original_sounds
 from app.acting_cues import acting_cues_for_segments
-from app.voice_markup import INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
+from app.voice_markup import GAME_NOTE_PATTERN, INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
 import soundfile as sf
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from app import game_voices, game_voice_library, game_voice_mapping
@@ -218,7 +218,6 @@ class GenerationProgressCapture:
         return getattr(self.stream, name)
 
 
-GAME_NOTE_PATTERN = re.compile(r"\s*\^NNOTE:.*?(?:\^-|$)", re.IGNORECASE | re.DOTALL)
 ENGINE_TAG_PATTERN = re.compile(r"<[^>]*>")
 EDITORIAL_ANNOTATION_PATTERN = re.compile(r"\[(?:temporary text|tymczasowy tekst)[^\]]*\]", re.IGNORECASE)
 ELLIPSIS_PATTERN = re.compile(r"(?:\.{2,}|…+)(?P<space>\s*)(?P<next>[^\W\d_])?", re.UNICODE)
@@ -973,28 +972,48 @@ def _read_audio_marker_cached(
     return marker if isinstance(marker, dict) else {}
 
 
-def audio_artifact_path(line: dict[str, Any], filename: Any) -> Path | None:
+def audio_artifact_path(
+    line: dict[str, Any],
+    filename: Any,
+    *,
+    resolved_parent: Path | None = None,
+) -> Path | None:
     if not isinstance(filename, str) or Path(filename).name != filename:
         return None
     base = generated_path(line)
     match = re.fullmatch(re.escape(line["id"]) + r"(?:\.variant-[a-f0-9]{12})?\.(wav|flac|ogg)", filename, re.IGNORECASE)
     if not match:
         return None
+    if resolved_parent is not None:
+        candidate = resolved_parent / filename
+        try:
+            return None if candidate.is_symlink() else candidate
+        except OSError:
+            return None
     candidate = (base.parent / filename).resolve()
     return candidate if candidate.parent == base.parent.resolve() else None
 
 
-def active_generated_path(line: dict[str, Any], marker: dict[str, Any] | None = None) -> Path:
+def active_generated_path(
+    line: dict[str, Any],
+    marker: dict[str, Any] | None = None,
+    *,
+    resolved_parent: Path | None = None,
+) -> Path:
     marker = marker if marker is not None else read_audio_marker(line)
     audio_storage = marker.get("audio_storage")
     if isinstance(audio_storage, dict):
-        path = audio_artifact_path(line, audio_storage.get("active_file"))
+        path = audio_artifact_path(line, audio_storage.get("active_file"), resolved_parent=resolved_parent)
         if path and path.is_file():
             return path
         variants = audio_storage.get("variants")
         if isinstance(variants, list):
             for variant in reversed(variants):
-                path = audio_artifact_path(line, variant.get("filename") if isinstance(variant, dict) else None)
+                path = audio_artifact_path(
+                    line,
+                    variant.get("filename") if isinstance(variant, dict) else None,
+                    resolved_parent=resolved_parent,
+                )
                 if path and path.is_file():
                     return path
     legacy_path = generated_path(line)
@@ -1113,8 +1132,12 @@ def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]
     ]
 
 
-def line_voice_segments_with_cues(line: dict[str, Any], text: str) -> list[dict[str, Any]]:
-    segments = line_voice_segments(line, text)
+def line_voice_segments_with_cues(
+    line: dict[str, Any],
+    text: str,
+    voice_segments: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    segments = voice_segments if voice_segments is not None else line_voice_segments(line, text)
     speaker_id = line.get("canonical_speaker_id") or line["speaker_id"]
     cues = acting_cues_for_segments(line.get("english_text", ""), segments, speaker_id, line.get("speaker_name"))
     return [
@@ -1503,8 +1526,9 @@ def generation_signature(
     text: str,
     state: dict[str, Any],
     profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+    voice_segments: list[dict[str, Any]] | None = None,
 ) -> str:
-    segments = line_voice_segments(line, text)
+    segments = voice_segments if voice_segments is not None else line_voice_segments(line, text)
     speaker_ids = sorted({segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments})
     profiles = {
         speaker_id: profile_signatures[speaker_id]
@@ -1521,7 +1545,7 @@ def generation_signature(
     engine_id = state.get("tts_engine", "voxcpm2")
     if engine_id == "voxcpm2":
         performance_directions = []
-        directed_segments = line_voice_segments_with_cues(line, text)
+        directed_segments = line_voice_segments_with_cues(line, text, segments)
         for segment_index, segment in enumerate(directed_segments):
             speaker_id = segment.get("speaker_id", NARRATOR_PROFILE_ID)
             profile_signature = profiles.get(speaker_id)
@@ -1563,15 +1587,19 @@ def generated_audio_is_current(
     text: str,
     state: dict[str, Any] | None = None,
     profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+    *,
+    active_audio_path: Path | None = None,
+    marker_data: dict[str, Any] | None = None,
+    voice_segments: list[dict[str, Any]] | None = None,
 ) -> bool:
-    audio = active_generated_path(line)
-    marker = audio_text_marker_path(line)
-    if not audio.is_file() or not marker.is_file():
+    audio = active_audio_path if active_audio_path is not None else active_generated_path(line, marker_data)
+    if not audio.is_file():
         return False
     try:
         current_state = state or state_snapshot()
-        expected = generation_signature(line, text, current_state, profile_signatures)
-        return json.loads(marker.read_text(encoding="utf-8")).get("generation_sha256") == expected
+        current_marker = marker_data if marker_data is not None else read_audio_marker(line)
+        expected = generation_signature(line, text, current_state, profile_signatures, voice_segments)
+        return current_marker.get("generation_sha256") == expected
     except (OSError, json.JSONDecodeError):
         return False
 
@@ -1632,6 +1660,12 @@ def project_audio_status_index(
         )
     next_entries = {**cached_entries}
     indexed = {}
+    resolved_audio_directories = {}
+    for line in requested_lines:
+        directory_key = (line["group_id"], line["speaker_id"])
+        if directory_key not in resolved_audio_directories:
+            resolved_audio_directories[directory_key] = generated_path(line).parent.resolve()
+
     for index, line in enumerate(requested_lines, start=1):
         text = effective_polish_text(line, state)
         segments = segments_by_line[line["id"]]
@@ -1651,8 +1685,22 @@ def project_audio_status_index(
         if cached_entry and cached_entry[0] == line_key:
             status = cached_entry[1]
         else:
-            saved = has_saved_generated_audio(line, state)
-            current = current_generated_audio(line, state, profile_signatures)
+            marker_data = read_audio_marker(line)
+            audio_path = active_generated_path(
+                line,
+                marker_data,
+                resolved_parent=resolved_audio_directories[(line["group_id"], line["speaker_id"])],
+            )
+            saved = not is_silent_strref(line, state) and audio_path.is_file()
+            current = generated_audio_is_current(
+                line,
+                text,
+                state,
+                profile_signatures,
+                active_audio_path=audio_path,
+                marker_data=marker_data,
+                voice_segments=segments,
+            )
             status = {"saved": saved, "current": current}
             next_entries[line["id"]] = (line_key, status)
         indexed[line["id"]] = status

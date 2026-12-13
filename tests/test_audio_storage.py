@@ -61,6 +61,24 @@ def test_audio_artifact_resolver_keeps_legacy_wav_and_rejects_traversal(tmp_path
     assert audio_artifact_path(line, "dakkon-audio.variant-0123456789ab.ogg") == legacy.parent / "dakkon-audio.variant-0123456789ab.ogg"
 
 
+def test_audio_artifact_resolver_rejects_symlink_escape_with_pre_resolved_parent(tmp_path, monkeypatch):
+    from app import server
+
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "generated")
+    line = {"id": "dakkon-audio", "group_id": "companions", "speaker_id": "dakkon"}
+    parent = server.generated_path(line).parent
+    parent.mkdir(parents=True)
+    outside_audio = tmp_path / "outside.wav"
+    outside_audio.write_bytes(b"outside audio")
+    escaped_audio = parent / "dakkon-audio.wav"
+    try:
+        escaped_audio.symlink_to(outside_audio)
+    except OSError as error:
+        pytest.skip(f"Symlinks are unavailable: {error}")
+
+    assert audio_artifact_path(line, escaped_audio.name, resolved_parent=parent.resolve()) is None
+
+
 def test_storage_marker_preserves_prior_active_variant(tmp_path, monkeypatch):
     from app import server
 

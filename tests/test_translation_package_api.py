@@ -175,8 +175,13 @@ def test_missing_text_count_matches_filter_after_exclusions(monkeypatch, tmp_pat
 
 def test_character_roster_checks_audio_freshness_once_per_selectable_line(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
     calls = []
-    monkeypatch.setattr(server, "current_generated_audio", lambda line, state, profiles=None: calls.append(line["id"]) or False)
+    monkeypatch.setattr(
+        server,
+        "generated_audio_is_current",
+        lambda line, text, state=None, profiles=None, **_kwargs: calls.append(line["id"]) or False,
+    )
 
     server.characters()
 
@@ -1244,6 +1249,14 @@ def test_review_line_returns_targeted_counts_and_summary_delta(monkeypatch, tmp_
     line = next(line for line in server.LINES if server.line_is_selectable_for_package(line, state))
     monkeypatch.setattr(server, "has_saved_generated_audio", lambda candidate, state: candidate["id"] == line["id"])
     monkeypatch.setattr(server, "current_generated_audio", lambda candidate, state, profiles=None: False)
+    monkeypatch.setattr(
+        server,
+        "project_audio_status_index",
+        lambda _state, lines, progress_callback=None: {
+            candidate["id"]: {"saved": candidate["id"] == line["id"], "current": False}
+            for candidate in lines
+        },
+    )
 
     response = api_client().put(
         f"/api/review/{line['id']}",

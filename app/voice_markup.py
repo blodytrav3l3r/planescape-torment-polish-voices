@@ -29,17 +29,24 @@ INLINE_VOICE_STYLES = {
 }
 INLINE_TAG_PATTERN = re.compile(r"<(\/?)((?:" + "|".join(map(re.escape, INLINE_VOICE_STYLES)) + r"))>", re.IGNORECASE)
 UNKNOWN_TAG_PATTERN = re.compile(r"</?[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż_][^<>]*>")
+# Game action tags inside these non-spoken notes are not voice markup.
+GAME_NOTE_PATTERN = re.compile(r"\s*\^NNOTE:.*?(?:\^-|$)", re.IGNORECASE | re.DOTALL)
 
 
 def parse_inline_voice_styles(text: str) -> list[dict[str, Any]]:
     """Split text by paired style tags. Nested and malformed tags are rejected."""
+    game_notes = tuple(GAME_NOTE_PATTERN.finditer(text))
     for candidate in UNKNOWN_TAG_PATTERN.finditer(text):
+        if _is_inside_game_note(candidate.start(), game_notes):
+            continue
         if not INLINE_TAG_PATTERN.fullmatch(candidate.group()):
             raise ValueError(f"Nieznany znacznik wykonania: {candidate.group()}.")
     spans: list[dict[str, Any]] = []
     cursor = 0
     active_style: str | None = None
     for match in INLINE_TAG_PATTERN.finditer(text):
+        if _is_inside_game_note(match.start(), game_notes):
+            continue
         is_closing, raw_style = match.groups()
         style = raw_style.casefold()
         if is_closing:
@@ -60,6 +67,10 @@ def parse_inline_voice_styles(text: str) -> list[dict[str, Any]]:
         raise ValueError(f"Brakuje zamknięcia znacznika </{active_style}>.")
     _append_span(spans, text[cursor:], None)
     return spans or [{"text": text, "style": None}]
+
+
+def _is_inside_game_note(position: int, game_notes: tuple[re.Match[str], ...]) -> bool:
+    return any(note.start() <= position < note.end() for note in game_notes)
 
 
 def _append_span(spans: list[dict[str, Any]], text: str, style: str | None) -> None:

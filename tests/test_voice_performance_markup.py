@@ -39,6 +39,51 @@ def test_inline_style_markup_rejects_unknown_tags_instead_of_exporting_them():
         parse_inline_voice_styles("Powiedz <nieznany>to</nieznany>.")
 
 
+def test_game_action_tags_inside_note_do_not_break_voice_processing(monkeypatch):
+    monkeypatch.setattr(server, "voice_profile_signature", lambda *_args: None)
+    line = {
+        "id": "read-note-64267",
+        "strref": 64267,
+        "speaker_id": "narrator",
+        "canonical_speaker_id": "narrator",
+        "english_text": "You read a note.",
+    }
+    text = "Czytasz notatkę.\n\n^NNOTE: <READSTUFF>^-"
+    state = {"voice_profiles": {}, "acting_directions": {}, "tts_engine": "voxcpm2"}
+
+    signature = server.generation_signature(line, text, state)
+    segments = server.line_synthesis_segments(line, text, "voxcpm2")
+
+    assert signature
+    assert server.clean_tts_text(segments[0]["text"]) == "Czytasz notatkę."
+    assert strip_inline_voice_styles(text) == text
+
+
+def test_generation_signature_reuses_prepared_voice_segments(monkeypatch):
+    original = server.line_voice_segments
+    calls = 0
+
+    def counted_segments(line, text):
+        nonlocal calls
+        calls += 1
+        return original(line, text)
+
+    monkeypatch.setattr(server, "line_voice_segments", counted_segments)
+    monkeypatch.setattr(server, "voice_profile_signature", lambda *_args: None)
+    line = {
+        "id": "signature-segments",
+        "strref": 1,
+        "speaker_id": "narrator",
+        "canonical_speaker_id": "narrator",
+        "english_text": "A narrator speaks.",
+    }
+    state = {"voice_profiles": {}, "acting_directions": {}, "tts_engine": "voxcpm2"}
+
+    server.generation_signature(line, "Narrator mówi.", state)
+
+    assert calls == 1
+
+
 def test_inline_style_markup_is_removed_from_export_text():
     assert strip_inline_voice_styles('Powiedz <szept>to ciszej</szept> teraz.') == "Powiedz to ciszej teraz."
 
