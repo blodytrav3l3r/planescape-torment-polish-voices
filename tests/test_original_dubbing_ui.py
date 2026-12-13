@@ -97,7 +97,7 @@ def test_original_filter_preview_and_override(width):
             const player = document.querySelector('[data-line=test] .original-dubbing audio');
             return { sameNode:player === originalDubbingPlayer, connected:player.isConnected, paused:player.paused, time:player.currentTime, refreshes:dialogueRefreshCalls };
         }""")
-        assert playback == {"sameNode": True, "connected": True, "paused": False, "time": 3.5, "refreshes": 0}
+        assert playback == {"sameNode": True, "connected": True, "paused": False, "time": 3.5, "refreshes": 1}
         page.evaluate("originalDubbingPlayer.pause()")
         page.wait_for_function("() => dialogueRefreshCalls > 0")
         page.wait_for_function("() => byId('protectedOriginals').textContent.includes('112')")

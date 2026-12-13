@@ -7,6 +7,13 @@
 - If a select needs a different size or layout, add a scoped override while preserving the shared colors, border, focus treatment, and chevron.
 - Check new and changed form controls at desktop and narrow viewport widths; labels, selected values, and focus states must remain legible and unclipped.
 
+## Spacing and visual hierarchy
+
+- Preserve clear spacing between section headings, explanatory text, grouped controls, and content. Use a consistent spacing rhythm based on 8 px steps (8, 16, 24 px), with 4 px only for tightly related details.
+- Give each logical group enough inner padding and separation from neighboring groups. Do not let controls, cards, labels, or helper text appear crowded or touch section edges.
+- Keep repeated layouts aligned and consistent; use grid or flex `gap` instead of ad hoc margins where possible.
+- Recheck spacing at desktop and narrow widths so wrapped controls remain separated and readable.
+
 ## Voice library terminology and flow
 
 - Keep three concepts distinct in labels and explanations: a source voice reference from the game, a saved sample in the project library, and the active voice currently used for a character.

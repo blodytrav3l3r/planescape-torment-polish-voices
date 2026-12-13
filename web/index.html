@@ -6,11 +6,12 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=43">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=28">
+  <link rel="stylesheet" href="/static/styles.css?v=44">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=32">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=1">
   <link rel="stylesheet" href="/static/original-dubbing.css?v=1">
+  <link rel="stylesheet" href="/static/acting-direction.css?v=2">
 </head>
 <body>
   <div class="page-loading-bar" id="pageLoadingBar" role="progressbar" aria-label="Wczytywanie pracowni" aria-valuetext="Wczytuję aplikację"><span></span></div>
@@ -19,8 +20,8 @@
       <span class="label">PLANESCAPE · VOICE STUDIO</span>
       <span class="interface-loading-spinner" id="interfaceLoadingSpinner" role="progressbar" aria-label="Postęp wczytywania" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0%"><span id="interfaceLoadingPercent" aria-hidden="true">0%</span></span>
       <strong id="interfaceLoadingTitle">Wczytuję interfejs…</strong>
-      <p id="interfaceLoadingDescription">Wczytuję dialogi, postacie, ustawienia, statystyki i status zadania.</p>
-      <div class="interface-loading-progress-copy"><span id="interfaceLoadingStage">Przygotowuję sesję…</span><strong id="interfaceLoadingCount">0 / 8</strong></div>
+      <p id="interfaceLoadingDescription">Wczytuję dialogi, postacie, bibliotekę audio, ustawienia, statystyki i status zadania.</p>
+      <div class="interface-loading-progress-copy"><span id="interfaceLoadingStage">Przygotowuję sesję…</span><strong id="interfaceLoadingCount">0 / 9</strong></div>
       <div class="interface-loading-track" id="interfaceLoadingProgress" aria-hidden="true"><span></span></div>
       <section class="interface-loading-log" aria-labelledby="interfaceLoadingLogTitle">
         <h2 id="interfaceLoadingLogTitle">Dziennik wczytywania</h2>
@@ -90,7 +91,7 @@
         </div>
       </section>
       <div class="job-panel card-surface" id="jobPanel" hidden aria-live="polite">
-        <div class="job-panel-heading"><div class="job-panel-heading-copy"><span class="label">ZADANIE W TLE</span><small>Postęp aktualizuje się automatycznie</small></div><button type="button" class="button button-quiet cancel-generation-button" id="cancelGenerationButton" hidden>Przerwij generowanie</button></div>
+        <div class="job-panel-heading"><div class="job-panel-heading-copy"><span class="label">ZADANIE W TLE</span><small>Postęp aktualizuje się automatycznie</small></div><div class="job-panel-heading-actions"><label class="job-completion-sound"><input id="generationCompletionSoundEnabled" type="checkbox" checked><span>Dźwięk po zakończeniu</span></label><button type="button" class="button button-quiet cancel-generation-button" id="cancelGenerationButton" hidden>Przerwij generowanie</button></div></div>
         <div class="job-row"><span class="job-spinner" id="jobSpinner"></span><span id="jobLabel">Przygotowuję generowanie…</span><strong id="jobPercent">0%</strong></div>
         <div class="progress-track"><span id="jobFill"></span></div>
         <div class="job-metrics" aria-live="polite">
@@ -143,6 +144,7 @@
                 <span class="toolbar-group-label">FILTRUJ</span>
                 <button id="missingFilterButton" class="button button-quiet" aria-pressed="false">Brak polskiego tekstu</button>
                 <button id="polishAudioFilterButton" class="button button-quiet" aria-pressed="false" title="Ukryj kwestie, dla których istnieje zapisane polskie nagranie">Ukryj z polskim audio</button>
+                <button id="unapprovedAudioFilterButton" class="button button-quiet" data-audio-filter="review" aria-pressed="false" title="Pokaż zapisane polskie audio oczekujące na zatwierdzenie">Niezatwierdzone audio</button>
                 <button id="longResrefFilterButton" class="button button-quiet" aria-pressed="false" title="Pokaż kwestie, których oryginalny ResRef przekracza limit 8 znaków">Długie ResRefy</button>
                 <select id="voiceStructureFilter" aria-label="Struktura głosów w kwestii" title="W kwestiach mieszanych AI domyślnie generuje osobno narrację i wypowiedź postaci">
                   <option value="">Głosy w kwestii · wszystkie</option>
@@ -376,10 +378,11 @@
           </section>
           <section class="voice-sample-library" id="voiceSampleLibrary" aria-labelledby="voiceSampleLibraryTitle" hidden>
             <div class="voice-sample-library-heading"><div><span class="label">PRÓBKI DLA WYBRANEJ POSTACI</span><strong id="voiceSampleLibraryTitle">Próbki postaci</strong><small>Te próbki należą do wybranej postaci. Odsłuchaj je i ustaw tę, której generator ma używać.</small></div></div>
+            <div id="voiceSamples" class="voice-samples" hidden></div>
+            <div id="voiceLibraryEmpty" class="voice-library-empty" hidden>Ta postać nie ma jeszcze wariantów. Wygeneruj próbkę lub dodaj plik audio, a następnie ustaw wybrany głos jako aktywny.</div>
             <details class="voice-library-add">
-              <summary>Dodaj lub wygeneruj próbkę</summary>
-              <section class="voice-library-create" aria-labelledby="voiceLibraryCreateTitle">
-              <div class="voice-sample-library-heading"><div><span class="label">NOWA PRÓBKA</span><strong id="voiceLibraryCreateTitle">Wygeneruj polski wariant głosu</strong><small>Próbka trafi do biblioteki tej postaci. Ustaw ją jako aktywną, aby używać jej globalnie przy generowaniu.</small></div></div>
+              <summary><span>Dodaj lub utwórz próbkę</span><small>Wygeneruj nową albo wczytaj istniejące nagranie.</small></summary>
+              <div class="voice-library-create">
               <section class="voice-design-maker" aria-labelledby="voiceDesignTitle">
                 <div class="voice-sample-library-heading"><div><span class="label">VOXCPM2 · BEZ REFERENCJI WAV</span><strong id="voiceDesignTitle">Zaprojektuj głos z opisu</strong><small>Opis prowadzi do stworzenia kandydackiej próbki WAV. Dialogi nadal będą generowane z aktywnego pliku audio.</small></div></div>
                 <label><span class="label">OPIS GŁOSU · ENGLISH</span><textarea id="voiceDesignDescription" maxlength="500" rows="2" placeholder="A calm, low-pitched voice with measured, deliberate delivery"></textarea></label>
@@ -387,22 +390,22 @@
                 <div class="voice-design-actions"><small>Użyje jakości z ustawień wybranej postaci. Nie zmieni jej profilu ani silnika dialogów.</small><button id="designVoiceSample" type="button" class="button button-primary">Utwórz próbkę głosu</button></div>
                 <div id="voiceDesignProgress" class="voice-design-progress" role="status" aria-live="polite" hidden></div>
               </section>
-              <div class="voice-sample-maker">
+              <section class="voice-sample-maker" aria-labelledby="voiceSampleMakerTitle">
+                <div class="voice-sample-library-heading"><div><span class="label">AKTUALNY WZORZEC POSTACI</span><strong id="voiceSampleMakerTitle">Wygeneruj próbkę tekstu</strong><small>Utwórz audio z wybranego głosu i sprawdź je przed zapisaniem.</small></div></div>
                 <label><span class="label">TEKST POLSKIEJ PRÓBKI</span><textarea id="voiceSampleText" maxlength="1200" rows="2" placeholder="Wpisz tekst do próbnego nagrania"></textarea></label>
-                <div class="voice-sample-buttons"><button id="previewVoiceSample" class="button button-quiet">Szybki podgląd · 10 kroków</button><button id="generateVoiceSample" class="button button-primary">Generuj w jakości ustawionej suwakiem</button></div>
-              </div>
-              <small class="voice-mode-hint">Pełna próbka korzysta z jakości ustawionej w zakładce „Ustawienia głosów”.</small>
+                <div class="voice-sample-actions-row"><small class="voice-mode-hint">Jakość z ustawień głosów dla tej postaci.</small><div class="voice-sample-buttons"><button id="previewVoiceSample" class="button button-quiet">Szybki podgląd · 10 kroków</button><button id="generateVoiceSample" class="button button-primary">Utwórz pełną próbkę</button></div></div>
               </section>
               <div class="voice-sample-import">
-              <label class="voice-sample-transcript"><span class="label">TRANSKRYPCJA · OPCJONALNIE</span><input id="voiceSampleImportTranscript" type="text" maxlength="4000" placeholder="Wpisz dokładnie słowa z nagrania; wymagane dla Reverb-TTS"></label>
-              <label class="voice-sample-language"><span class="label">JĘZYK PRÓBKI</span><select id="voiceSampleImportLanguage"><option value="en" selected>Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
-              <label class="button button-quiet upload-button">Wybierz plik audio<input id="voiceSampleImportFile" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
-              <button id="importVoiceSampleButton" type="button" class="button button-primary" disabled>Dodaj do biblioteki</button>
+                <div class="voice-sample-library-heading"><div><span class="label">WŁASNE NAGRANIE</span><strong>Dodaj plik audio</strong><small>Wczytaj nagranie WAV, OGG lub FLAC do biblioteki tej postaci.</small></div></div>
+                <div class="voice-sample-import-fields">
+                  <label class="voice-sample-transcript"><span class="label">TRANSKRYPCJA · OPCJONALNIE</span><input id="voiceSampleImportTranscript" type="text" maxlength="4000" placeholder="Wpisz dokładnie słowa z nagrania; wymagane dla Reverb-TTS"></label>
+                  <label class="voice-sample-language"><span class="label">JĘZYK PRÓBKI</span><select id="voiceSampleImportLanguage"><option value="en" selected>Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
+                  <label class="button button-quiet upload-button">Wybierz plik audio<input id="voiceSampleImportFile" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
+                  <button id="importVoiceSampleButton" type="button" class="button button-primary" disabled>Dodaj do biblioteki</button>
+                </div>
+                <small class="voice-mode-hint">Obsługiwane formaty: WAV, OGG i FLAC do 50 MB.</small>
               </div>
-              <small class="voice-mode-hint">Obsługiwane formaty: WAV, OGG i FLAC do 50 MB.</small>
             </details>
-            <div id="voiceSamples" class="voice-samples" hidden></div>
-            <div id="voiceLibraryEmpty" class="voice-library-empty" hidden>Ta postać nie ma jeszcze wariantów. Wygeneruj próbkę lub dodaj plik audio, a następnie ustaw wybrany głos jako aktywny.</div>
           </section>
           <section class="voice-sample-library voice-sample-library-global" id="voiceSamplesGlobalLibrary" aria-labelledby="voiceSampleGlobalTitle" hidden>
             <div class="voice-sample-library-heading voice-sample-global-heading"><div><span class="label">WSZYSTKIE ZAPISANE PRÓBKI</span><strong id="voiceSampleGlobalTitle">Wspólne próbki projektu</strong><small>Odsłuchaj próbkę dowolnej postaci i przypisz ją wybranej postaci bez ponownego wgrywania pliku.</small><small class="voice-library-target" id="voiceSampleTarget">Cel przypisania: —</small></div><span class="count-badge" id="voiceSampleGlobalCount">0 próbek</span></div>
@@ -507,8 +510,8 @@
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/i18n.js?v=28" defer></script>
+  <script src="/static/i18n.js?v=33" defer></script>
   <script src="/static/game-voices.js?v=4" defer></script>
-  <script src="/static/app.js?v=66" defer></script>
+  <script src="/static/app.js?v=74" defer></script>
 </body>
 </html>

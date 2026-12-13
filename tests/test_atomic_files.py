@@ -115,6 +115,7 @@ def test_package_worker_continues_after_persisting_starting_state(monkeypatch):
     monkeypatch.setattr(package_worker, "persist_worker_pid", lambda _job_id: True)
     monkeypatch.setattr(package_worker.sys, "argv", ["app.package_worker", job_id])
     monkeypatch.setitem(sys.modules, "app.server", fake_server)
+    monkeypatch.setattr(sys.modules["app"], "server", fake_server, raising=False)
 
     assert package_worker.main() == 0
     assert called == [job_id]

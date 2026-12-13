@@ -62,14 +62,15 @@ def test_invalid_persisted_state_shape_fails_clearly(monkeypatch, tmp_path, cont
 
 def test_translation_endpoint_saves_working_text_for_strref(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
-    line = next(line for line in server.LINES if line["strref"] == 2844)
+    state = server.state_snapshot()
+    line = next(line for line in server.LINES if server.line_is_selectable_for_package(line, state))
 
     response = server.update_translation(line["id"], {"text": "Dakkon mówi po polsku."})
 
     assert response["polish_text"] == "Dakkon mówi po polsku."
-    assert response["source_polish_text"] == "."
+    assert response["source_polish_text"] == line["polish_text"]
     assert response["translation_overridden"] is True
-    assert json.loads((tmp_path / "studio-state.json").read_text(encoding="utf-8"))["polish_text_overrides"]["2844"] == "Dakkon mówi po polsku."
+    assert json.loads((tmp_path / "studio-state.json").read_text(encoding="utf-8"))["polish_text_overrides"][str(line["strref"])] == "Dakkon mówi po polsku."
 
 
 def test_missing_text_filter_returns_only_editable_unresolved_texts(monkeypatch, tmp_path):
@@ -839,7 +840,8 @@ def test_worker_persists_pid_before_server_import(monkeypatch, tmp_path):
     assert package_worker.persist_worker_pid(job_id)
     persisted = json.loads(job_path.read_text(encoding="utf-8"))
     assert persisted["worker_pid"] == os.getpid()
-    assert persisted["state"] == "queued"
+    assert persisted["state"] == "running"
+    assert persisted["stage"] == "starting"
 
 
 def test_long_source_resrefs_shorten_without_collisions():
@@ -1231,6 +1233,36 @@ def test_setting_a_clean_voice_reference_updates_the_audit(monkeypatch, tmp_path
     assert response.status_code == 200
     assert response.json()["reference_audit"]["status"] == "clean_dialogue"
     assert response.json()["reference_audit"]["line_id"] == option["line_id"]
+    assert response.json()["audio_counts"] == server.counts_for_lines(
+        server.LINES_BY_CHARACTER["circlez"], server.state_snapshot()
+    )
+
+
+def test_review_line_returns_targeted_counts_and_summary_delta(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    state = server.state_snapshot()
+    line = next(line for line in server.LINES if server.line_is_selectable_for_package(line, state))
+    monkeypatch.setattr(server, "has_saved_generated_audio", lambda candidate, state: candidate["id"] == line["id"])
+    monkeypatch.setattr(server, "current_generated_audio", lambda candidate, state, profiles=None: False)
+
+    response = api_client().put(
+        f"/api/review/{line['id']}",
+        json={"approved": True},
+        headers={"Origin": "http://127.0.0.1:8765"},
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["approved"] is True
+    assert result["status"] == "approved"
+    assert result["audio_counts"]["approved"] == 1
+    assert result["summary_delta"] == {
+        "approved": 1,
+        "generated": 1,
+        "completed": 1,
+        "to_review": -1,
+        "group_id": line["group_id"],
+    }
 
 
 def test_resetting_voice_reference_restores_default_without_losing_voice_controls_or_samples(monkeypatch, tmp_path):

@@ -154,7 +154,7 @@
 .voice-sample-import{display:grid;grid-template-columns:minmax(180px,1fr) minmax(115px,.55fr) auto auto;align-items:end;gap:8px}
 .voice-sample-transcript{display:grid;gap:4px;min-width:0}
 .voice-sample-language{display:grid;gap:4px;min-width:0}
-.voice-sample-language select{width:100%;min-width:0;height:34px;border:1px solid #303a34;border-radius:4px;background:#121714;color:#e1e5de;font-size:11px}
+.voice-sample-language select{width:100%;min-width:0;height:36px;border:1px solid #303a34;border-radius:4px;background:#121714;color:#e1e5de;font-size:11px}
 .voice-sample-transcript input{width:100%;min-width:0;border:1px solid #303a34;background:#121714;color:#e1e5de;border-radius:4px;padding:8px;font-size:11px}
 .voice-sample-import .upload-button{height:34px;display:grid;place-items:center}
 .voice-sample-library .voice-samples{margin-top:2px}
@@ -200,6 +200,53 @@
 .voice-sample-actions button:disabled{opacity:1;color:#e5bd79;border-color:#675433;background:#28251d}
 @media(max-width:760px){.voice-sample-import{grid-template-columns:1fr}.voice-sample-import .upload-button,.voice-sample-import>.button{width:100%}}
 @media(min-width:761px) and (max-width:900px){.voice-sample-import{grid-template-columns:repeat(2,minmax(0,1fr))}.voice-sample-transcript{grid-column:1/-1}.voice-library-view{padding:14px}}
+
+/* Sample management: keep the current library visible and make creation actions easy to scan. */
+#voiceSampleLibrary{gap:16px;padding:16px}
+#voiceSampleLibrary>.voice-sample-library-heading{padding:0 0 16px;border-bottom:1px solid #29342e}
+#voiceSampleLibrary>.voice-sample-library-heading>div{gap:8px}
+#voiceSampleLibrary>.voice-sample-library-heading strong{font-size:18px}
+#voiceSampleLibrary>.voice-samples{gap:16px;margin:0}
+#voiceSampleLibrary>.voice-library-empty{padding:16px}
+.voice-library-add{padding:0;overflow:hidden}
+.voice-library-add[open]{gap:16px}
+.voice-library-add summary{display:flex;align-items:center;gap:16px;padding:16px;list-style:none}
+.voice-library-add summary::-webkit-details-marker{display:none}
+.voice-library-add summary>span{color:#e3c381;font:600 12px var(--sans)}
+.voice-library-add summary>small{margin-left:auto;color:#87938a;font-size:10px;font-weight:400;text-align:right}
+.voice-library-add summary::after{content:"＋";flex:none;color:#d4a75d;font:14px var(--mono)}
+.voice-library-add[open] summary{border-bottom:1px solid #303a34}
+.voice-library-add[open] summary::after{content:"−"}
+.voice-library-create{gap:16px;padding:16px;border:0;background:transparent}
+.voice-library-create>.voice-design-maker,.voice-library-create>.voice-sample-maker,.voice-library-create>.voice-sample-import{margin:0;padding:16px;border:1px solid #303a34;border-radius:6px;background:#171e1a}
+.voice-library-create>.voice-design-maker{border-color:#66583c;border-left:3px solid #bc9254;background:linear-gradient(145deg,#1b211c,#151b17)}
+.voice-library-create .voice-sample-library-heading{gap:16px;margin:0 0 4px;padding:0;border:0}
+.voice-library-create .voice-sample-library-heading>div{gap:8px}
+.voice-library-create .voice-sample-library-heading strong{font-size:15px}
+.voice-library-create .voice-sample-library-heading small{max-width:720px}
+.voice-library-create>.voice-sample-maker{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:16px}
+.voice-library-create .voice-sample-maker label{display:grid;gap:8px;min-width:0}
+.voice-library-create .voice-sample-maker textarea{min-height:64px}
+.voice-sample-actions-row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.voice-sample-actions-row>.voice-mode-hint{margin:0}
+.voice-sample-buttons{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.voice-sample-import{display:grid;gap:16px}
+.voice-sample-import-fields{display:grid;grid-template-columns:minmax(180px,1fr) minmax(140px,.55fr) auto auto;align-items:end;gap:8px}
+.voice-sample-import-fields>label:not(.upload-button){display:grid;gap:8px;min-width:0}
+.voice-sample-import>.voice-mode-hint{margin:0}
+.voice-sample-import .upload-button,.voice-sample-import-fields>.button{min-height:36px}
+@media(max-width:900px){.voice-sample-import-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.voice-sample-transcript{grid-column:1/-1}}
+@media(max-width:760px){#voiceSampleLibrary{gap:16px;padding:16px}.voice-library-add summary{align-items:flex-start;flex-wrap:wrap;padding:16px}.voice-library-add summary>small{order:3;flex:1 0 100%;margin-left:0;text-align:left}.voice-library-create{gap:16px;padding:16px}.voice-library-create>.voice-design-maker,.voice-library-create>.voice-sample-maker,.voice-library-create>.voice-sample-import{padding:16px}.voice-sample-actions-row{align-items:stretch;flex-direction:column;gap:16px}.voice-sample-buttons{display:grid;grid-template-columns:1fr}.voice-sample-buttons .button{width:100%;white-space:normal}.voice-sample-import-fields{grid-template-columns:1fr}.voice-sample-transcript{grid-column:auto}.voice-sample-import-fields .upload-button,.voice-sample-import-fields>.button{width:100%}}
+
+/* Keep the import form responsive to its panel width, not only the viewport. */
+.voice-library-create{container:voice-sample-creation / inline-size}
+.voice-library-create>.voice-sample-import{grid-template-columns:minmax(0,1fr);min-width:0}
+.voice-library-create .voice-sample-import-fields{grid-template-columns:minmax(0,1fr) minmax(150px,.8fr) minmax(150px,.8fr);gap:12px;min-width:0}
+.voice-library-create .voice-sample-transcript{grid-column:1/-1}
+.voice-library-create .voice-sample-import-fields>label,.voice-library-create .voice-sample-import-fields>.button{min-width:0;max-width:100%}
+.voice-library-create .voice-sample-import-fields .upload-button,.voice-library-create .voice-sample-import-fields>.button{width:100%;min-height:36px;white-space:normal;text-align:center;line-height:1.35}
+.voice-library-create .voice-sample-import>.voice-mode-hint{line-height:1.5;overflow-wrap:anywhere}
+@container voice-sample-creation (max-width:680px){.voice-library-create .voice-sample-import-fields{grid-template-columns:minmax(0,1fr)}.voice-library-create .voice-sample-transcript{grid-column:auto}}
 
 .voice-settings-view .voice-profile{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:12px;margin:14px 0 0;padding:14px;border:1px solid #303a34;border-radius:7px;background:linear-gradient(145deg,#171e1a,#141a16)}
 .voice-profile-identity{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:11px;min-width:0}
@@ -254,3 +301,22 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
 .interface-loading-track span::after{position:absolute;inset:0;content:"";background:linear-gradient(100deg,transparent 15%,#fff8 50%,transparent 85%);transform:translateX(-100%);animation:interface-loading-glint 1.15s ease-in-out infinite}
 @keyframes interface-loading-glint{to{transform:translateX(100%)}}
 @media(prefers-reduced-motion:reduce){.interface-loading-track span{width:var(--loading-progress,0%);transition:none}.interface-loading-track span::after{animation:none;transform:none;opacity:.3}}
+
+/* Designed samples read as one calm, well-spaced card with clear metadata, preview, and review actions. */
+.voice-library-view #voiceSamples .voice-sample-card.is-designed{grid-template-columns:minmax(0,1fr);align-items:start;gap:14px;padding:16px;border-color:#48513f;background:linear-gradient(145deg,#1b221d,#151b17)}
+.voice-library-view #voiceSamples .voice-sample-card.is-designed>div:first-child{display:grid;gap:12px;width:auto;min-width:0}
+.voice-library-view #voiceSamples .voice-sample-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding-bottom:10px;border-bottom:1px solid #303a34}
+.voice-library-view #voiceSamples .voice-sample-heading .label{color:#dfbd78;line-height:1.5}
+.voice-library-view #voiceSamples .voice-sample-created{flex:none;color:#909b91;font:10px var(--mono);font-variant-numeric:tabular-nums}
+.voice-library-view #voiceSamples .voice-sample-card.is-designed .voice-sample-active{margin:0}
+.voice-library-view #voiceSamples .voice-sample-spoken-text{margin:0;padding:12px 14px;border:1px solid #343f37;border-radius:6px;background:#111713;color:#e4e6df;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.voice-library-view #voiceSamples .voice-design-description{margin:0;padding:10px 12px;border-left:2px solid #75613d;border-radius:0 5px 5px 0;background:#191e19;font-size:11px;line-height:1.55;overflow-wrap:anywhere}
+.voice-library-view #voiceSamples .voice-sample-card.is-designed audio{display:block;width:100%;max-width:none;height:38px}
+.voice-library-view #voiceSamples .voice-design-metadata{display:block;padding-top:2px}
+.voice-library-view #voiceSamples .voice-design-transcript{gap:10px;margin:0;padding:14px;border:1px solid #354239;border-radius:6px;background:#141a16}
+.voice-library-view #voiceSamples .voice-design-transcript .label{line-height:1.5}
+.voice-library-view #voiceSamples .voice-design-transcript textarea{min-height:72px;font:12px/1.55 var(--sans)}
+.voice-library-view #voiceSamples .voice-design-transcript .button{min-height:36px;white-space:normal;text-align:center;line-height:1.35}
+.voice-library-view #voiceSamples .voice-sample-card.is-designed .voice-sample-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;min-width:0;padding:12px 0 0;border-top:1px solid #303a34}
+.voice-library-view #voiceSamples .voice-sample-card.is-designed .voice-sample-actions .button{min-height:36px;padding:8px 12px;white-space:normal;line-height:1.35}
+@media(max-width:760px){.voice-library-view #voiceSamples .voice-sample-card.is-designed{gap:12px;padding:12px}.voice-library-view #voiceSamples .voice-sample-heading{align-items:flex-start;flex-direction:column;gap:4px}.voice-library-view #voiceSamples .voice-sample-card.is-designed .voice-sample-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));width:100%}.voice-library-view #voiceSamples .voice-sample-card.is-designed .voice-sample-actions .button{width:100%}}

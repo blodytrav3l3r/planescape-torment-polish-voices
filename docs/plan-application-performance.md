@@ -1,5 +1,21 @@
 # Plan optymalizacji responsywności aplikacji
 
+## Stan wdrożenia optymalizacji UI
+
+Wdrożone w bieżącym zakresie:
+
+- Odświeżenie dialogów nie czeka na zakończenie odtwarzania; zachowuje odtwarzacze o tym samym źródle i zatrzymuje odtwarzanie elementów opuszczających widok.
+- Zapis tekstu, wykluczenie i zmiana ochrony dubbingu nie pobierają ponownie całej obsady. Liczniki projektu odświeżają się wspólnie po krótkim debounce.
+- Zaznaczenie dialogów postaci wykorzystuje liczniki zwrócone przez API i nie pobiera ponownie pełnej listy postaci.
+- Statusy audio są współdzielone w procesowym cache’u per kwestia. Kosztowny skan odbywa się poza blokadą cache’u; wpisy są zapisywane tylko wtedy, gdy rewizja nie zmieniła się podczas obliczeń.
+- Znaczniki audio korzystają z cache’u uwzględniającego metadane pliku, a wyszukiwanie dialogów ponownie wykorzystuje znormalizowane pola manifestu.
+- Postęp startowych modułów obsady, podsumowania i gotowości paczki obejmuje teraz skan statusów audio; paski nie pozostają na 0% podczas tej pracy.
+- Ręczne odświeżenie biblioteki audio unieważnia cache statusów, aby pobrać zmiany dokonane poza aplikacją.
+
+Pełne wczytanie przy starcie pozostaje bez zmian. Nie zmieniono silników, modeli, ustawień inferencji ani kodu generowania audio.
+
+Pozostałe punkty planu wymagają osobnego pomiaru lub wdrożenia: baseline czasów endpointów na działającym serwerze, odchudzenie payloadu obsady przy starcie, cache manifestu launchera oraz indeksowanie katalogu referencji. Nie należy uznawać ich za zakończone na podstawie zmian powyżej.
+
 ## Cel nadrzędny
 
 Interfejs ma uruchamiać się i reagować sprawnie przy pełnym manifeście 14 404 kwestii i setkach postaci, a liczniki, statusy oraz gotowość paczki muszą nadal zgadzać się z plikami audio i stanem użytkownika.

@@ -35,6 +35,8 @@ from urllib.parse import urlsplit
 
 from app.atomic_files import interprocess_file_lock, replace_file_with_retry
 from app.original_dubbing import original_sounds
+from app.acting_cues import acting_cues_for_segments
+from app.voice_markup import INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
 import soundfile as sf
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from app import game_voices, game_voice_library, game_voice_mapping
@@ -79,6 +81,22 @@ REVERB_REVISION = "v1.0.0"
 MAX_SAMPLE_TEXT = 1200
 MAX_VOICE_DESCRIPTION = 500
 MAX_PREVIEW_TEXT = 240
+MAX_ACTING_INSTRUCTION = 240
+ACTING_INTENTS = {"neutral", "happy", "sad", "angry", "afraid", "ironic"}
+ACTING_DELIVERIES = {"neutral", "whisper", "raised", "calm", "firm"}
+ACTING_INTENT_INSTRUCTIONS = {
+    "happy": "Convey warm, restrained happiness while keeping the character's identity.",
+    "sad": "Convey quiet sadness without exaggerating or losing clear Polish pronunciation.",
+    "angry": "Sound firmly angry and controlled, without shouting unless the text calls for it.",
+    "afraid": "Convey apprehension and tension while keeping the words clear.",
+    "ironic": "Use a subtly ironic, dry delivery without turning it into comedy.",
+}
+ACTING_DELIVERY_INSTRUCTIONS = {
+    "whisper": "Speak in a quiet whisper.",
+    "raised": "Raise the voice with clear projection, without forcing the sound.",
+    "calm": "Speak calmly with an even, relaxed pace.",
+    "firm": "Speak with firm, deliberate emphasis.",
+}
 PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
 VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v3-chunked"
@@ -281,6 +299,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "approved_ids": list,
         "voice_profiles": dict,
         "voice_samples": dict,
+        "acting_directions": dict,
         "polish_text_overrides": dict,
         "excluded_strrefs": list,
         "included_strrefs": list,
@@ -312,6 +331,27 @@ def valid_persisted_state_shape(state: Any) -> bool:
             return False
     if not all(isinstance(key, str) and isinstance(value, str) for key, value in state.get("polish_text_overrides", {}).items()):
         return False
+    for line_id, directions in state.get("acting_directions", {}).items():
+        if not isinstance(line_id, str) or not isinstance(directions, dict):
+            return False
+        for segment_index, direction in directions.items():
+            if (
+                not isinstance(segment_index, str)
+                or not segment_index.isdigit()
+                or not isinstance(direction, dict)
+                or not isinstance(direction.get("intent", "neutral"), str)
+                or direction.get("intent", "neutral") not in ACTING_INTENTS
+                or not isinstance(direction.get("delivery", "neutral"), str)
+                or direction.get("delivery", "neutral") not in ACTING_DELIVERIES
+                or not isinstance(direction.get("role"), str)
+                or direction.get("role") not in {"narrator", "character"}
+                or not isinstance(direction.get("speaker_id"), str)
+                or not isinstance(direction.get("segment_hash"), str)
+                or not re.fullmatch(r"[a-f0-9]{64}", direction.get("segment_hash", ""))
+                or not isinstance(direction.get("custom_instruction", ""), str)
+                or len(direction.get("custom_instruction", "")) > MAX_ACTING_INSTRUCTION
+            ):
+                return False
     if not all(
         isinstance(speaker_id, str)
         and isinstance(profile, dict)
@@ -391,6 +431,15 @@ LINES_BY_GROUP: dict[str, list[dict[str, Any]]] = {}
 for _line in LINES:
     LINES_BY_CHARACTER.setdefault(_line["speaker_id"], []).append(_line)
     LINES_BY_GROUP.setdefault(_line["group_id"], []).append(_line)
+DIALOGUE_SEARCH_INDEX = {
+    line["id"]: (
+        str(line.get("english_text") or "").casefold(),
+        str(PROJECT_POLISH_TEXT_OVERRIDES.get(str(line["strref"]), line.get("polish_text") or "")).casefold(),
+        str(line["strref"]),
+        str(line.get("speaker_name") or "").casefold(),
+    )
+    for line in LINES
+}
 
 
 def read_runtime_stats() -> dict[str, int | float]:
@@ -416,7 +465,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "acting_directions": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -432,6 +481,7 @@ def read_state() -> dict[str, Any]:
         "approved_ids": state.get("approved_ids", []),
         "voice_profiles": state.get("voice_profiles", {}),
         "voice_samples": state.get("voice_samples", {}),
+        "acting_directions": state.get("acting_directions", {}),
         "polish_text_overrides": state.get("polish_text_overrides", {}),
         "excluded_strrefs": state.get("excluded_strrefs", []),
         "included_strrefs": state.get("included_strrefs", []),
@@ -445,6 +495,9 @@ def read_state() -> dict[str, Any]:
 
 STATE = read_state()
 STATE_LOCK = threading.RLock()
+PROJECT_AUDIO_STATUS_LOCK = threading.RLock()
+PROJECT_AUDIO_STATUS_REVISION = 0
+PROJECT_AUDIO_STATUS_CACHE: tuple[int, str, dict[str, tuple[tuple[Any, ...], dict[str, bool]]]] | None = None
 JOB_LOCK = threading.RLock()
 MODEL_LOCK = threading.Lock()
 MODEL_STATE_LOCK = threading.RLock()
@@ -696,11 +749,35 @@ def _replace_ellipsis(match: re.Match[str]) -> str:
     return punctuation + match.group("space") + (match.group("next") or "")
 
 
-def generation_options(text: str, profile: dict[str, Any], reference_path: Path, preview: bool = False) -> dict[str, Any]:
+def acting_instruction(direction: dict[str, Any] | None) -> str:
+    if not direction:
+        return ""
+    parts = []
+    intent = direction.get("intent")
+    delivery = direction.get("delivery")
+    if intent in ACTING_INTENT_INSTRUCTIONS:
+        parts.append(ACTING_INTENT_INSTRUCTIONS[intent])
+    if delivery in ACTING_DELIVERY_INSTRUCTIONS:
+        parts.append(ACTING_DELIVERY_INSTRUCTIONS[delivery])
+    custom = str(direction.get("custom_instruction", "")).strip()
+    if custom:
+        parts.append(custom)
+    return " ".join(parts)
+
+
+def generation_options(
+    text: str,
+    profile: dict[str, Any],
+    reference_path: Path,
+    preview: bool = False,
+    performance_instruction: str = "",
+) -> dict[str, Any]:
     controls = normalized_voice_controls({}, profile.get("controls"))
     speech_text = clean_target_tts_text(text)
     if not speech_text:
         raise RuntimeError("Tekst nie zawiera słów do wygenerowania po usunięciu znaczników.")
+    if performance_instruction and controls["mode"] == "controlled":
+        controls = {**controls, "style": " ".join(filter(None, (controls["style"], performance_instruction)))}
     rendered_text = controlled_text(speech_text, controls)
     options: dict[str, Any] = {
         "text": speech_text if controls["mode"] == "faithful" else rendered_text,
@@ -721,9 +798,17 @@ def generation_options(text: str, profile: dict[str, Any], reference_path: Path,
     return options
 
 
-def engine_generation_options(engine_id: str, model: Any, text: str, profile: dict[str, Any], reference_path: Path, preview: bool = False) -> dict[str, Any]:
+def engine_generation_options(
+    engine_id: str,
+    model: Any,
+    text: str,
+    profile: dict[str, Any],
+    reference_path: Path,
+    preview: bool = False,
+    performance_instruction: str = "",
+) -> dict[str, Any]:
     if engine_id == "voxcpm2":
-        return generation_options(text, profile, reference_path, preview)
+        return generation_options(text, profile, reference_path, preview, performance_instruction)
     if engine_id != "reverb":
         raise RuntimeError(f"Nieobsługiwany silnik TTS: {engine_id}")
     speech_text = clean_target_tts_text(text)
@@ -750,9 +835,19 @@ def engine_generation_options(engine_id: str, model: Any, text: str, profile: di
 
 def segment_token_text(engine_id: str, model: Any, segment: dict[str, Any], state: dict[str, Any]) -> str:
     if engine_id == "reverb":
+        if segment.get("inline_style"):
+            raise RuntimeError("Znaczniki ekspresji fragmentu wymagają silnika VoxCPM2.")
         return clean_target_tts_text(segment["text"])
     profile, path, _ = profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), state)
-    return engine_generation_options(engine_id, model, segment["text"], profile or {}, path)["text"]
+    direction = applicable_acting_direction(segment, state)
+    controlled = profile and normalized_voice_controls({}, profile.get("controls"))["mode"] == "controlled"
+    if segment.get("inline_style") and not controlled:
+        raise RuntimeError("Znaczniki ekspresji fragmentu wymagają trybu VoxCPM2 kontrolowanego.")
+    instruction = " ".join(filter(None, (
+        acting_instruction(direction) if controlled else "",
+        segment.get("inline_instruction", "") if controlled else "",
+    )))
+    return engine_generation_options(engine_id, model, segment["text"], profile or {}, path, performance_instruction=instruction)["text"]
 
 
 def samples_for_character(speaker_id: str, state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -840,10 +935,27 @@ def audio_text_marker_path(line: dict[str, Any]) -> Path:
 
 def read_audio_marker(line: dict[str, Any]) -> dict[str, Any]:
     marker_path = audio_text_marker_path(line)
-    if not marker_path.is_file():
-        return {}
     try:
-        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        metadata = marker_path.stat()
+    except OSError:
+        return {}
+    marker = _read_audio_marker_cached(
+        str(marker_path), metadata.st_mtime_ns, metadata.st_ctime_ns,
+        metadata.st_size, getattr(metadata, "st_ino", 0),
+    )
+    return copy.deepcopy(marker)
+
+
+@lru_cache(maxsize=16384)
+def _read_audio_marker_cached(
+    path_text: str,
+    modified_ns: int,
+    changed_ns: int,
+    size: int,
+    inode: int,
+) -> dict[str, Any]:
+    try:
+        marker = json.loads(Path(path_text).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
     return marker if isinstance(marker, dict) else {}
@@ -971,6 +1083,7 @@ def write_audio_marker(line: dict[str, Any], marker: dict[str, Any]) -> None:
     try:
         temporary.write_text(json.dumps(marker, ensure_ascii=False), encoding="utf-8")
         temporary.replace(destination)
+        invalidate_project_audio_status_cache()
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -988,6 +1101,16 @@ def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]
     ]
 
 
+def line_voice_segments_with_cues(line: dict[str, Any], text: str) -> list[dict[str, Any]]:
+    segments = line_voice_segments(line, text)
+    speaker_id = line.get("canonical_speaker_id") or line["speaker_id"]
+    cues = acting_cues_for_segments(line.get("english_text", ""), segments, speaker_id)
+    return [
+        {**segment, **({"source_acting_cue": cue} if cue else {})}
+        for segment, cue in zip(segments, cues)
+    ]
+
+
 def line_voice_structure(line: dict[str, Any], state: dict[str, Any]) -> str:
     roles = {segment["role"] for segment in line_voice_segments(line, effective_polish_text(line, state))}
     if roles == {"narrator", "character"}:
@@ -1000,14 +1123,45 @@ def line_voice_structure(line: dict[str, Any], state: dict[str, Any]) -> str:
 
 
 def line_synthesis_segments(line: dict[str, Any], text: str, engine_id: str) -> list[dict[str, Any]]:
-    segments = line_voice_segments(line, text)
-    if engine_id != "voxcpm2":
-        return segments
-    return [
-        {**segment, "text": chunk}
-        for segment in segments
-        for chunk in split_text_for_synthesis(segment["text"])
+    segments = [
+        {**segment, "segment_index": index, "line_id": line["id"], "acting_segment_hash": text_hash(segment["text"])}
+        for index, segment in enumerate(line_voice_segments_with_cues(line, text))
     ]
+    synthesis_segments = []
+    for segment in segments:
+        for span in parse_inline_voice_styles(segment["text"]):
+            inline_style = span["style"]
+            if inline_style and engine_id != "voxcpm2":
+                raise RuntimeError("Znaczniki ekspresji fragmentu wymagają silnika VoxCPM2.")
+            chunks = split_text_for_synthesis(span["text"]) if engine_id == "voxcpm2" else [span["text"]]
+            for chunk in chunks:
+                if clean_tts_text(chunk):
+                    synthesis_segments.append({
+                        **segment,
+                        "text": chunk,
+                        "inline_style": inline_style,
+                        "inline_instruction": INLINE_VOICE_STYLES.get(inline_style or "", ""),
+                    })
+    return synthesis_segments
+
+
+def applicable_acting_direction(segment: dict[str, Any], state: dict[str, Any]) -> dict[str, Any] | None:
+    line_id = segment.get("line_id")
+    segment_index = segment.get("segment_index")
+    if not isinstance(line_id, str) or not isinstance(segment_index, int):
+        return None
+    direction = state.get("acting_directions", {}).get(line_id, {}).get(str(segment_index))
+    if not isinstance(direction, dict):
+        return segment.get("source_acting_cue")
+    speaker_id = segment.get("speaker_id", NARRATOR_PROFILE_ID if segment.get("role") == "narrator" else None)
+    if direction.get("role") != segment.get("role") or direction.get("speaker_id") != speaker_id:
+        return segment.get("source_acting_cue")
+    expected_hash = segment.get("acting_segment_hash") or text_hash(segment.get("text", ""))
+    if direction.get("segment_hash") != expected_hash:
+        return segment.get("source_acting_cue")
+    if direction.get("intent", "neutral") == "neutral" and direction.get("delivery", "neutral") == "neutral" and not direction.get("custom_instruction", "").strip():
+        return segment.get("source_acting_cue")
+    return direction
 
 
 def suggested_character_transcript(line: dict[str, Any]) -> str:
@@ -1314,8 +1468,22 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
     return signature
 
 
-def profile_signature_snapshot(speaker_ids: set[str], state: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
-    return {speaker_id: voice_profile_signature(speaker_id, state) for speaker_id in speaker_ids}
+def profile_signature_snapshot(
+    speaker_ids: set[str],
+    state: dict[str, Any],
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> dict[str, dict[str, Any] | None]:
+    ordered_speakers = sorted(speaker_ids)
+    total = len(ordered_speakers)
+    progress_batch = max(1, total // 100)
+    if progress_callback:
+        progress_callback(0, total)
+    signatures = {}
+    for index, speaker_id in enumerate(ordered_speakers, start=1):
+        signatures[speaker_id] = voice_profile_signature(speaker_id, state)
+        if progress_callback and (index % progress_batch == 0 or index == total):
+            progress_callback(index, total)
+    return signatures
 
 
 def generation_signature(
@@ -1338,6 +1506,37 @@ def generation_signature(
         "segments": segments,
         "profiles": profiles,
     }
+    engine_id = state.get("tts_engine", "voxcpm2")
+    if engine_id == "voxcpm2":
+        performance_directions = []
+        directed_segments = line_voice_segments_with_cues(line, text)
+        for segment_index, segment in enumerate(directed_segments):
+            speaker_id = segment.get("speaker_id", NARRATOR_PROFILE_ID)
+            profile_signature = profiles.get(speaker_id)
+            controls = normalized_voice_controls({}, profile_signature.get("controls") if profile_signature else None)
+            direction = applicable_acting_direction(
+                {**segment, "line_id": line["id"], "segment_index": segment_index}, state,
+            )
+            if direction and controls["mode"] == "controlled":
+                performance_directions.append({
+                    "segment_index": segment_index,
+                    "role": segment["role"],
+                    "speaker_id": speaker_id,
+                    "intent": direction.get("intent", "neutral"),
+                    "delivery": direction.get("delivery", "neutral"),
+                    "custom_instruction": direction.get("custom_instruction", ""),
+                    "source_cue": direction.get("label", "") if direction is segment.get("source_acting_cue") else "",
+                })
+        if performance_directions:
+            payload["performance_directions"] = performance_directions
+        inline_spans = [
+            {"segment_index": segment_index, "style": span["style"]}
+            for segment_index, segment in enumerate(segments)
+            for span in parse_inline_voice_styles(segment["text"])
+            if span["style"]
+        ]
+        if inline_spans:
+            payload["inline_voice_styles"] = inline_spans
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -1368,9 +1567,103 @@ def current_generated_audio(
     return generated_audio_is_current(line, effective_polish_text(line, state), state, profile_signatures)
 
 
+def invalidate_project_audio_status_cache() -> None:
+    global PROJECT_AUDIO_STATUS_CACHE, PROJECT_AUDIO_STATUS_REVISION
+    with PROJECT_AUDIO_STATUS_LOCK:
+        PROJECT_AUDIO_STATUS_REVISION += 1
+        PROJECT_AUDIO_STATUS_CACHE = None
+
+
+def project_audio_status_index(
+    state: dict[str, Any],
+    lines: list[dict[str, Any]] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> dict[str, dict[str, bool]]:
+    global PROJECT_AUDIO_STATUS_CACHE
+    requested_lines = LINES if lines is None else lines
+    progress_total = len(requested_lines)
+    progress_batch = max(1, progress_total // 100)
+    if progress_callback:
+        progress_callback(0, progress_total)
+    preparation_progress = round(progress_total * 0.15)
+    requested_speakers = set()
+    segments_by_line = {}
+    for index, line in enumerate(requested_lines, start=1):
+        segments = line_voice_segments(line, effective_polish_text(line, state))
+        segments_by_line[line["id"]] = segments
+        requested_speakers.update(segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments)
+        if progress_callback and (index % progress_batch == 0 or index == progress_total):
+            progress_callback(round(index * preparation_progress / max(1, progress_total)), progress_total)
+    profile_progress_end = round(progress_total * 0.25)
+    profile_signatures = profile_signature_snapshot(
+        requested_speakers,
+        state,
+        progress_callback=lambda completed, total: progress_callback(
+            preparation_progress + round(completed * (profile_progress_end - preparation_progress) / max(1, total)),
+            progress_total,
+        ) if progress_callback else None,
+    )
+    generated_root = str(GENERATED_DIR.resolve())
+    with PROJECT_AUDIO_STATUS_LOCK:
+        revision = PROJECT_AUDIO_STATUS_REVISION
+        cached_entries = (
+            dict(PROJECT_AUDIO_STATUS_CACHE[2])
+            if PROJECT_AUDIO_STATUS_CACHE
+            and PROJECT_AUDIO_STATUS_CACHE[0] == revision
+            and PROJECT_AUDIO_STATUS_CACHE[1] == generated_root
+            else {}
+        )
+    next_entries = {**cached_entries}
+    indexed = {}
+    for index, line in enumerate(requested_lines, start=1):
+        text = effective_polish_text(line, state)
+        segments = segments_by_line[line["id"]]
+        speaker_ids = sorted({segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments})
+        line_profiles = {speaker_id: profile_signatures.get(speaker_id) for speaker_id in speaker_ids}
+        line_key = (
+            text,
+            json.dumps(line_profiles, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            json.dumps(state.get("acting_directions", {}).get(line["id"], {}), ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            line["speaker_id"],
+            line.get("canonical_speaker_id"),
+            line["strref"],
+            has_saved_generated_audio,
+            current_generated_audio,
+        )
+        cached_entry = cached_entries.get(line["id"])
+        if cached_entry and cached_entry[0] == line_key:
+            status = cached_entry[1]
+        else:
+            saved = has_saved_generated_audio(line, state)
+            current = current_generated_audio(line, state, profile_signatures)
+            status = {"saved": saved, "current": current}
+            next_entries[line["id"]] = (line_key, status)
+        indexed[line["id"]] = status
+        if progress_callback and (index % progress_batch == 0 or index == progress_total):
+            progress_callback(
+                profile_progress_end + round(index * (progress_total - profile_progress_end) / max(1, progress_total)),
+                progress_total,
+            )
+    with PROJECT_AUDIO_STATUS_LOCK:
+        if PROJECT_AUDIO_STATUS_REVISION == revision:
+            latest_entries = (
+                PROJECT_AUDIO_STATUS_CACHE[2]
+                if PROJECT_AUDIO_STATUS_CACHE
+                and PROJECT_AUDIO_STATUS_CACHE[0] == revision
+                and PROJECT_AUDIO_STATUS_CACHE[1] == generated_root
+                else {}
+            )
+            PROJECT_AUDIO_STATUS_CACHE = (revision, generated_root, {**latest_entries, **next_entries})
+    return indexed
+
+
 def effective_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
     strref_key = str(line["strref"])
     return state["polish_text_overrides"].get(strref_key, PROJECT_POLISH_TEXT_OVERRIDES.get(strref_key, line["polish_text"]))
+
+
+def package_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
+    return strip_inline_voice_styles(effective_polish_text(line, state))
 
 
 def is_silent_strref(line: dict[str, Any], state: dict[str, Any]) -> bool:
@@ -1447,14 +1740,27 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     audio = active_audio(line, state)
     excluded = line["strref"] in excluded_strrefs(state)
     original_dubbing = ORIGINAL_SOUNDS.get(line["strref"])
+    status = line_status(line, state)
+    approved_with_old_settings = status == "approved" and not current_generated_audio(line, state)
     manually_excluded = line["strref"] in {int(value) for value in state.get("excluded_strrefs", [])} or (line["strref"] in PROJECT_EXCLUDED_STRREFS and line["strref"] not in {int(value) for value in state.get("included_strrefs", [])})
     voice_segments = [
         {
             **segment,
+            "segment_index": segment_index,
+            "acting_direction": applicable_acting_direction(
+                {**segment, "line_id": line["id"], "segment_index": segment_index}, state,
+            ),
+            "acting_direction_supported": (
+                state.get("tts_engine", "voxcpm2") == "voxcpm2"
+                and normalized_voice_controls(
+                    {}, (state.get("voice_profiles", {}).get(segment.get("speaker_id", NARRATOR_PROFILE_ID if segment["role"] == "narrator" else None)) or {}).get("controls")
+                )["mode"] == "controlled"
+            ),
             "speaker_name": "Narrator" if segment["role"] == "narrator" else CHARACTER_BY_ID.get(segment["speaker_id"], {}).get("speaker_name", line["speaker_name"]),
         }
-        for segment in line_voice_segments(line, polish_text)
+        for segment_index, segment in enumerate(line_voice_segments_with_cues(line, polish_text))
     ]
+    inline_voice_markup_supported = bool(voice_segments) and all(segment["acting_direction_supported"] for segment in voice_segments)
     return {
         **line,
         "polish_text": polish_text,
@@ -1471,11 +1777,13 @@ def line_view(line: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         "resref_exceeds_limit": len(str(line.get("resref") or "")) > 8,
         "package_resref": package_resref(line),
         "selected": line["id"] in state["selected_ids"],
-        "status": line_status(line, state),
+        "status": status,
+        "approved_with_old_settings": approved_with_old_settings,
         "reviewable_audio": has_saved_generated_audio(line, state),
         "original_audio_url": f"/api/media/original/{line['id']}" if line["original_audio"] else None,
         "generated_audio_url": f"/api/media/generated/{line['id']}" if audio else None,
         "voice_segments": voice_segments,
+        "inline_voice_markup_supported": inline_voice_markup_supported,
     }
 
 
@@ -1484,14 +1792,16 @@ def counts_for_lines(
     state: dict[str, Any] | None = None,
     excluded: set[int] | None = None,
     profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+    audio_statuses: dict[str, dict[str, bool]] | None = None,
 ) -> dict[str, int]:
     current_state = state if state is not None else state_snapshot()
     excluded_strref_set = excluded if excluded is not None else excluded_strrefs(current_state)
     approved_ids = set(current_state["approved_ids"])
-    signatures = profile_signatures
-    if signatures is None:
-        profile_ids = {NARRATOR_PROFILE_ID} | {line.get("canonical_speaker_id") or line["speaker_id"] for line in lines}
-        signatures = profile_signature_snapshot(profile_ids, current_state)
+    selectable_lines = [line for line in lines if line_is_selectable_for_package(line, current_state, excluded_strref_set)]
+    selectable_ids = {line["id"] for line in selectable_lines}
+    indexed_statuses = audio_statuses
+    if indexed_statuses is None and profile_signatures is None:
+        indexed_statuses = project_audio_status_index(current_state, selectable_lines)
     generated = 0
     saved_audio = 0
     current_generated = 0
@@ -1502,11 +1812,12 @@ def counts_for_lines(
     to_review = 0
     generation_target = 0
     for line in lines:
-        if not line_is_selectable_for_package(line, current_state, excluded_strref_set):
+        if line["id"] not in selectable_ids:
             continue
         generation_target += 1
-        saved = has_saved_generated_audio(line, current_state)
-        current = current_generated_audio(line, current_state, signatures)
+        audio_status = indexed_statuses[line["id"]] if indexed_statuses is not None else None
+        saved = audio_status["saved"] if audio_status is not None else has_saved_generated_audio(line, current_state)
+        current = audio_status["current"] if audio_status is not None else current_generated_audio(line, current_state, profile_signatures)
         is_approved = saved and line["id"] in approved_ids
         saved_audio += saved
         generated += current or is_approved
@@ -1648,7 +1959,7 @@ def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list
         "strref": line["strref"],
         "resref": package_resref(line),
         "group_id": line["group_id"],
-        "text_sha256": hashlib.sha256(effective_polish_text(line, state).encode("utf-8")).hexdigest(),
+        "text_sha256": hashlib.sha256(package_polish_text(line, state).encode("utf-8")).hexdigest(),
     } for line in rows]
     return {
         "schema_version": 1,
@@ -1853,6 +2164,16 @@ def package_readiness(
 ) -> dict[str, Any]:
     state = state if state is not None else state_snapshot()
     rows = canonical_package_lines()
+    total = len(rows)
+    progress_total = total * 2
+    progress_batch = max(1, progress_total // 100)
+    if progress_callback:
+        progress_callback(0, progress_total)
+    audio_statuses = project_audio_status_index(
+        state,
+        rows,
+        progress_callback=lambda completed, _index_total: progress_callback(completed, progress_total) if progress_callback else None,
+    )
     excluded = excluded_strrefs(state)
     included = []
     missing_text = []
@@ -1861,22 +2182,20 @@ def package_readiness(
     resref_sources: dict[str, set[str]] = {}
     unsupported_resrefs: set[str] = set()
     silent_count = 0
-    total = len(rows)
-    progress_batch = max(1, total // 100)
-    if progress_callback:
-        progress_callback(0, total)
     for index, line in enumerate(rows, start=1):
         if line["strref"] in excluded:
             if progress_callback and (index % progress_batch == 0 or index == total):
-                progress_callback(index, total)
+                progress_callback(total + index, progress_total)
             continue
         included.append(line)
         silent_audio = is_silent_strref(line, state)
         silent_count += silent_audio
-        effective_text = effective_polish_text(line, state)
+        effective_text = package_polish_text(line, state)
         if not has_polish_text(effective_text) and not silent_audio:
             missing_text.append(line)
-        if not silent_audio and not audio_ready_for_package(line, state):
+        audio_status = audio_statuses[line["id"]]
+        ready_audio = audio_status["current"] or (line["id"] in state["approved_ids"] and audio_status["saved"])
+        if not silent_audio and not ready_audio:
             missing_audio.append(line)
         key = package_resref(line)
         resref_texts.setdefault(key, set()).add((effective_text, silent_audio))
@@ -1885,7 +2204,7 @@ def package_readiness(
         if len(source_resref) > 8 and source_resref not in PACKAGE_RESREF_ALIASES:
             unsupported_resrefs.add(source_resref)
         if progress_callback and (index % progress_batch == 0 or index == total):
-            progress_callback(index, total)
+            progress_callback(total + index, progress_total)
     conflicting_resrefs = sum(len(texts) > 1 for texts in resref_texts.values())
     colliding_resrefs = sum(len(names) > 1 for names in resref_sources.values())
     blockers = []
@@ -1933,7 +2252,7 @@ def write_package_component(group_id: str, component: int, rows: list[dict[str, 
         resref = package_resref(line)
         current = {"group": group_name, "speaker": line["speaker_name"], "strref": strref, "resref": resref}
         update_package_job_current(job_id, current)
-        text = effective_polish_text(line, state).replace("~", "~~")
+        text = package_polish_text(line, state).replace("~", "~~")
         silent_audio = is_silent_strref(line, state)
         if not silent_audio and not audio_ready_for_package(line, state):
             raise RuntimeError(f"Nagranie dla StrRef {strref} nie jest aktualne ani ręcznie zatwierdzone.")
@@ -2423,7 +2742,10 @@ def audio_library(
     file_format: str | None = Query(default=None, alias="format", max_length=4),
     sort_by: str = Query(default="default", alias="sort", max_length=16),
     scan_id: str | None = Query(default=None, min_length=32, max_length=32),
+    refresh_audio_status: bool = False,
 ) -> dict[str, Any]:
+    if refresh_audio_status:
+        invalidate_project_audio_status_cache()
     validate_audio_library_formats(file_format)
     if sort_by not in {"default", "format_asc", "format_desc"}:
         raise HTTPException(status_code=400, detail="Nieobsługiwany sposób sortowania biblioteki audio.")
@@ -3058,7 +3380,15 @@ def summary() -> dict[str, Any]:
 def _summary_data(progress_callback=None) -> dict[str, Any]:
     state = state_snapshot()
     approved_ids = set(state["approved_ids"])
-    profile_signatures = profile_signature_snapshot({NARRATOR_PROFILE_ID, *CHARACTER_BY_ID}, state)
+    package_lines = tuple(canonical_package_lines())
+    progress_total = len(LINES) * 2 + len(package_lines)
+    progress_batch = max(1, progress_total // 100)
+    if progress_callback:
+        progress_callback(0, progress_total)
+    audio_statuses = project_audio_status_index(
+        state,
+        progress_callback=lambda completed, _index_total: progress_callback(completed, progress_total) if progress_callback else None,
+    )
     group_names = (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi"))
     group_counts = {group_id: {"total": 0, "generated": 0, "approved": 0, "to_review": 0} for group_id, _ in group_names}
     generated = 0
@@ -3067,14 +3397,10 @@ def _summary_data(progress_callback=None) -> dict[str, Any]:
     completed = 0
     saved_audio_count = 0
     silent_count = 0
-    package_lines = tuple(canonical_package_lines())
-    progress_total = len(LINES) + len(package_lines)
-    progress_batch = max(1, progress_total // 100)
-    if progress_callback:
-        progress_callback(0, progress_total)
     for line_index, line in enumerate(LINES, start=1):
-        saved = has_saved_generated_audio(line, state)
-        current = current_generated_audio(line, state, profile_signatures)
+        audio_status = audio_statuses[line["id"]]
+        saved = audio_status["saved"]
+        current = audio_status["current"]
         ready = current or (saved and line["id"] in approved_ids)
         is_approved = saved and line["id"] in approved_ids
         is_pending = saved and line["id"] not in approved_ids
@@ -3091,7 +3417,7 @@ def _summary_data(progress_callback=None) -> dict[str, Any]:
             counts["generated"] += ready
             counts["approved"] += is_approved
             counts["to_review"] += is_pending
-        progress_done = line_index
+        progress_done = len(LINES) + line_index
         if progress_callback and (progress_done % progress_batch == 0 or progress_done == progress_total):
             progress_callback(progress_done, progress_total)
     queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
@@ -3103,7 +3429,7 @@ def _summary_data(progress_callback=None) -> dict[str, Any]:
         if line["strref"] not in excluded and not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state):
             missing_strrefs.add(line["strref"])
         long_resref_count += len(str(line.get("resref") or "")) > 8
-        progress_done = len(LINES) + package_index
+        progress_done = len(LINES) * 2 + package_index
         if progress_callback and (progress_done % progress_batch == 0 or progress_done == progress_total):
             progress_callback(progress_done, progress_total)
     result = {
@@ -3318,12 +3644,21 @@ def characters() -> list[dict[str, Any]]:
 def _characters_data(progress_callback: Callable[[int, int], None] | None = None) -> list[dict[str, Any]]:
     result = []
     state = state_snapshot()
-    profile_signatures = profile_signature_snapshot({NARRATOR_PROFILE_ID, *CHARACTER_BY_ID}, state)
     excluded = excluded_strrefs(state)
     selected_ids = set(state["selected_ids"])
+    selectable_audio_lines = [
+        line for lines in LINES_BY_CHARACTER.values() for line in lines
+        if line_is_selectable_for_package(line, state, excluded)
+    ]
     total = len(MANIFEST["characters"])
+    progress_total = total * 2
     if progress_callback:
-        progress_callback(0, total)
+        progress_callback(0, progress_total)
+    audio_statuses = project_audio_status_index(
+        state,
+        selectable_audio_lines,
+        progress_callback=lambda completed, index_total: progress_callback(round(completed * total / max(1, index_total)), progress_total) if progress_callback else None,
+    )
     for index, character in enumerate(MANIFEST["characters"], start=1):
         speaker_id = character["speaker_id"]
         lines = LINES_BY_CHARACTER[speaker_id]
@@ -3334,7 +3669,7 @@ def _characters_data(progress_callback: Callable[[int, int], None] | None = None
         result.append(
             {
                 **character,
-                **counts_for_lines(lines, state, excluded, profile_signatures),
+                **counts_for_lines(lines, state, excluded, audio_statuses=audio_statuses),
                 "silent_total": sum(is_silent_strref(line, state) for line in lines),
                 "package_total": len(package_lines),
                 "package_selectable": sum(line_is_selectable_for_package(line, state, excluded) for line in package_lines),
@@ -3349,7 +3684,7 @@ def _characters_data(progress_callback: Callable[[int, int], None] | None = None
             }
         )
         if progress_callback:
-            progress_callback(index, total)
+            progress_callback(total + index, progress_total)
     return result
 
 
@@ -3389,6 +3724,7 @@ def dialogues(
         candidate_lines = LINES_BY_GROUP.get(group_id, [])
     else:
         candidate_lines = LINES
+    audio_statuses = project_audio_status_index(state, candidate_lines) if audio_status in {"review", "approved"} or hide_polish_audio else {}
     if group_id == "silent":
         filtered = [line for line in candidate_lines if is_silent_strref(line, state)]
     else:
@@ -3402,11 +3738,11 @@ def dialogues(
     elif dubbing == "none":
         filtered = [line for line in filtered if line["strref"] not in ORIGINAL_SOUNDS]
     if audio_status == "review":
-        filtered = [line for line in filtered if line["id"] not in state["approved_ids"] and has_saved_generated_audio(line, state)]
+        filtered = [line for line in filtered if line["id"] not in state["approved_ids"] and audio_statuses[line["id"]]["saved"]]
     elif audio_status == "approved":
-        filtered = [line for line in filtered if line["id"] in state["approved_ids"] and has_saved_generated_audio(line, state)]
+        filtered = [line for line in filtered if line["id"] in state["approved_ids"] and audio_statuses[line["id"]]["saved"]]
     if hide_polish_audio:
-        filtered = [line for line in filtered if not has_saved_generated_audio(line, state)]
+        filtered = [line for line in filtered if not audio_statuses[line["id"]]["saved"]]
     if long_resref_only:
         filtered = [line for line in filtered if len(str(line.get("resref") or "")) > 8]
     if voice_structure:
@@ -3414,12 +3750,13 @@ def dialogues(
     if missing_only:
         filtered = [line for line in filtered if not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state) and line["strref"] not in excluded]
     if normalized_query:
+        normalized_overrides = {key: value.casefold() for key, value in state["polish_text_overrides"].items()}
         filtered = [
             line for line in filtered
-            if normalized_query in line["english_text"].casefold()
-            or normalized_query in effective_polish_text(line, state).casefold()
-            or normalized_query in str(line["strref"])
-            or normalized_query in line["speaker_name"].casefold()
+            if normalized_query in DIALOGUE_SEARCH_INDEX[line["id"]][0]
+            or normalized_query in normalized_overrides.get(str(line["strref"]), DIALOGUE_SEARCH_INDEX[line["id"]][1])
+            or normalized_query in DIALOGUE_SEARCH_INDEX[line["id"]][2]
+            or normalized_query in DIALOGUE_SEARCH_INDEX[line["id"]][3]
         ]
     total = len(filtered)
     start = (page - 1) * page_size
@@ -3462,6 +3799,11 @@ def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dic
         text = payload["text"].strip()
         if len(text) > 4000 or not has_polish_text(text):
             raise HTTPException(status_code=400, detail="Wpisz poprawny polski tekst (maksymalnie 4000 znaków).")
+        try:
+            for segment in line_voice_segments(line, text):
+                parse_inline_voice_styles(segment["text"])
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=f"Popraw znaczniki wykonania: {error}") from error
         def transform(current: dict[str, Any]) -> dict[str, Any]:
             affected = {item["id"] for item in LINES if item["strref"] == line["strref"]}
             approved = [item_id for item_id in current["approved_ids"] if item_id not in affected]
@@ -3471,6 +3813,10 @@ def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dic
             return {
                 **current,
                 "polish_text_overrides": {**current["polish_text_overrides"], strref_key: text},
+                "acting_directions": {
+                    key: value for key, value in current.get("acting_directions", {}).items()
+                    if key not in affected
+                },
                 "excluded_strrefs": [value for value in current["excluded_strrefs"] if int(value) != line["strref"]],
                 "included_strrefs": sorted(included),
                 "approved_ids": approved,
@@ -3492,6 +3838,58 @@ def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dic
         updated = update_state(transform)
     else:
         raise HTTPException(status_code=400, detail="Wymagane jest pole text albo excluded.")
+    return line_view(line, updated)
+
+
+@app.put("/api/dialogues/{line_id}/acting-direction")
+def update_acting_direction(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    if not line:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    segment_index = payload.get("segment_index")
+    if isinstance(segment_index, bool) or not isinstance(segment_index, int) or segment_index < 0:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy numer segmentu.")
+    intent = payload.get("intent", "neutral")
+    delivery = payload.get("delivery", "neutral")
+    custom_instruction = payload.get("custom_instruction", "")
+    if not isinstance(intent, str) or intent not in ACTING_INTENTS:
+        raise HTTPException(status_code=400, detail="Nieznana intencja wypowiedzi.")
+    if not isinstance(delivery, str) or delivery not in ACTING_DELIVERIES:
+        raise HTTPException(status_code=400, detail="Nieznany sposób mówienia.")
+    if not isinstance(custom_instruction, str) or len(custom_instruction) > MAX_ACTING_INSTRUCTION:
+        raise HTTPException(status_code=400, detail=f"Własna instrukcja może mieć maksymalnie {MAX_ACTING_INSTRUCTION} znaków.")
+    state = state_snapshot()
+    segments = line_voice_segments(line, effective_polish_text(line, state))
+    if segment_index >= len(segments):
+        raise HTTPException(status_code=400, detail="Ten segment nie istnieje w aktualnym tekście.")
+    segment = segments[segment_index]
+    segment_key = str(segment_index)
+    normalized_custom = custom_instruction.strip()
+    direction = {
+        "role": segment["role"],
+        "speaker_id": segment.get("speaker_id", NARRATOR_PROFILE_ID),
+        "segment_hash": text_hash(segment["text"]),
+        "intent": intent,
+        "delivery": delivery,
+        "custom_instruction": normalized_custom,
+    }
+    should_remove = intent == "neutral" and delivery == "neutral" and not normalized_custom
+
+    def transform(current: dict[str, Any]) -> dict[str, Any]:
+        existing = current.get("acting_directions", {}).get(line_id, {})
+        updated_line = {**existing}
+        if should_remove:
+            updated_line.pop(segment_key, None)
+        else:
+            updated_line[segment_key] = direction
+        all_directions = {**current.get("acting_directions", {})}
+        if updated_line:
+            all_directions[line_id] = updated_line
+        else:
+            all_directions.pop(line_id, None)
+        return {**current, "acting_directions": all_directions}
+
+    updated = update_state(transform)
     return line_view(line, updated)
 
 
@@ -3726,7 +4124,7 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
 
     update_state(transform)
-    return voice_profile_view(speaker_id)
+    return voice_profile_view(speaker_id, include_audio_counts=True)
 
 
 @app.delete("/api/voices/{speaker_id}/reference")
@@ -4131,12 +4529,13 @@ def get_voice_profile(speaker_id: str) -> dict[str, Any]:
     return voice_profile_view(speaker_id)
 
 
-def voice_profile_view(speaker_id: str) -> dict[str, Any]:
-    profile, path, transcript = profile_reference(speaker_id)
+def voice_profile_view(speaker_id: str, include_audio_counts: bool = False) -> dict[str, Any]:
+    state = state_snapshot()
+    profile, path, transcript = profile_reference(speaker_id, state)
     if speaker_id == NARRATOR_PROFILE_ID and not profile:
         profile = {"kind": "missing", "transcript": "", "controls": project_default_voice_controls(speaker_id)}
     profile_view = {**profile, "controls": voice_controls_for_speaker(speaker_id, profile.get("controls"))} if profile else None
-    return {
+    result = {
         "speaker_id": speaker_id,
         "speaker_name": "Narrator" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"],
         "voice_reference": profile_view,
@@ -4148,6 +4547,9 @@ def voice_profile_view(speaker_id: str) -> dict[str, Any]:
         "audio_url": f"/api/media/voice/{speaker_id}" if path else None,
         "voice_samples": samples_for_character(speaker_id),
     }
+    if include_audio_counts and speaker_id != NARRATOR_PROFILE_ID:
+        result["audio_counts"] = counts_for_lines(LINES_BY_CHARACTER[speaker_id], state)
+    return result
 
 
 @app.put("/api/voices/{speaker_id}/settings")
@@ -4614,7 +5016,30 @@ def review_line(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, 
             return {**current, "approved_ids": sorted(approved_ids)}
 
         updated = update_state(transform)
-    return {"approved": line_id in updated["approved_ids"]}
+    approved_now = line_id in updated["approved_ids"]
+    saved_audio = has_saved_generated_audio(line, updated)
+    current_audio = current_generated_audio(line, updated)
+    approved_before = saved_audio and line_id in state["approved_ids"]
+    approved_after = saved_audio and approved_now
+    ready_before = current_audio or approved_before
+    ready_after = current_audio or approved_after
+    pending_before = saved_audio and not approved_before
+    pending_after = saved_audio and not approved_after
+    summary_delta = {
+        "approved": int(approved_after) - int(approved_before),
+        "generated": int(ready_after) - int(ready_before),
+        "completed": int(ready_after) - int(ready_before),
+        "to_review": int(pending_after) - int(pending_before),
+        "group_id": line["group_id"],
+    }
+    character_counts = counts_for_lines(LINES_BY_CHARACTER[line["speaker_id"]], updated)
+    return {
+        "approved": approved_now,
+        "speaker_id": line["speaker_id"],
+        "status": line_status(line, updated),
+        "audio_counts": character_counts,
+        "summary_delta": summary_delta,
+    }
 
 
 @app.post("/api/review/bulk")
@@ -5167,7 +5592,23 @@ def run_generation(
                             raise RuntimeError("Brak próbki głosu dla " + ("narratora." if segment_speaker == NARRATOR_PROFILE_ID else "postaci."))
                         if profile and profile.get("kind") == "game_pl":
                             reference_path = game_reference(profile["game_resref"], reference_path)
-                        options = engine_generation_options(engine_id, model, segment["text"], profile or {}, reference_path)
+                        direction = applicable_acting_direction(segment, generation_state)
+                        controls = normalized_voice_controls({}, profile.get("controls") if profile else None)
+                        inline_instruction = segment.get("inline_instruction", "")
+                        if inline_instruction and (engine_id != "voxcpm2" or controls["mode"] != "controlled"):
+                            raise RuntimeError("Znaczniki ekspresji fragmentu wymagają VoxCPM2 w trybie kontrolowanym.")
+                        performance_instruction = " ".join(filter(None, (
+                            acting_instruction(direction)
+                            if engine_id == "voxcpm2" and controls["mode"] == "controlled"
+                            else "",
+                            inline_instruction
+                            if engine_id == "voxcpm2" and controls["mode"] == "controlled"
+                            else "",
+                        )))
+                        options = engine_generation_options(
+                            engine_id, model, segment["text"], profile or {}, reference_path,
+                            performance_instruction=performance_instruction,
+                        )
                         rendered = tracked_generate(model, "dialogue", options, job_id)
                         rendered_audio = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)
                         if rendered_audio.size < round(sample_rate * 0.1):
@@ -5189,7 +5630,8 @@ def run_generation(
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     temporary = destination.with_name(destination.stem + ".tmp-" + uuid.uuid4().hex[:8] + destination.suffix)
                     write_audio_file(combined, sample_rate, temporary, output_profile)
-                    marker_temporary = audio_text_marker_path(line).with_name(audio_text_marker_path(line).stem + ".tmp-" + uuid.uuid4().hex[:8] + ".json")
+                    marker = audio_text_marker_path(line)
+                    marker_temporary = marker.with_name(marker.stem + ".tmp-" + uuid.uuid4().hex[:8] + ".json")
                     marker_data = update_audio_storage_marker(line, filename, output_profile)
                     marker_data["generation_sha256"] = generation_signature(line, line["polish_text"], generation_state)
                     marker_temporary.write_text(json.dumps(marker_data, ensure_ascii=False), encoding="utf-8")
@@ -5199,6 +5641,7 @@ def run_generation(
                         else:
                             temporary.replace(destination)
                             marker_temporary.replace(marker)
+                            invalidate_project_audio_status_cache()
                             was_cancelled = False
                             LINE_JOB_STATUS[line["id"]] = "generated"
                             updated_job = {
