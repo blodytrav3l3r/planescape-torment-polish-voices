@@ -159,3 +159,33 @@ def test_worker_applies_selected_lora_adapter_before_loading_model(monkeypatch, 
 
     assert result["model"] is adapted_model
     assert calls[1] == (base_model, str(adapter_dir.resolve()))
+
+
+def test_omnivoice_worker_disables_remote_transformers_kernels(monkeypatch, tmp_path):
+    import io
+
+    from app.omnivoice_runtime import OmniVoiceWorker
+
+    python = tmp_path / "python.exe"
+    python.write_bytes(b"python")
+    popen_calls = []
+
+    class Process:
+        def __init__(self, _command, **kwargs):
+            popen_calls.append(kwargs)
+            self.stdin = io.StringIO()
+            self.stdout = io.StringIO('{"ok":true,"device":"cuda:0","sample_rate":24000}\n')
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr("app.omnivoice_runtime.subprocess.Popen", Process)
+    worker = OmniVoiceWorker(tmp_path, tmp_path / "model", python)
+
+    worker.load()
+
+    assert popen_calls[0]["env"]["USE_HUB_KERNELS"] == "NO"
+    worker.close()

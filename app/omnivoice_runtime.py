@@ -93,6 +93,7 @@ class OmniVoiceWorker:
             "HF_HOME": os.environ.get("HF_HOME", str(self.model_dir.parents[2] / "cache" / "huggingface")),
             "HF_HUB_OFFLINE": "1",
             "TRANSFORMERS_OFFLINE": "1",
+            "USE_HUB_KERNELS": "NO",
             "PST_OMNIVOICE_MODEL_DIR": str(self.model_dir),
             "PST_OMNIVOICE_ADAPTERS_DIR": str(self.adapter_root) if self.adapter_root is not None else "",
         }
