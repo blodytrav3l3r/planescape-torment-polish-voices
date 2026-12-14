@@ -72,6 +72,10 @@ STATE_PATH = Path(os.environ.get("PST_TEST_STATE_PATH", ROOT / "manifests" / "ge
 PROJECT_TRANSLATIONS_PATH = Path(os.environ.get("PST_TEST_TRANSLATIONS_PATH", ROOT / "translations" / "pl_PL" / "dialogue-overrides.json")).expanduser().resolve()
 VOICE_DIR = MODEL_ROOT / "voices"
 VOICE_SAMPLE_DIR = ROOT / "generated" / "voice-samples"
+VOICE_CANDIDATE_DIR = ROOT / "generated" / "voice-candidates"
+MAX_AUDIO_CANDIDATES = 300
+MAX_AUDIO_CANDIDATES_PER_LINE = 30
+MAX_AUDIO_CANDIDATE_BYTES = 2 * 1024 * 1024 * 1024
 PILOT_DIR = ROOT / "audio" / "pilot"
 PACKAGE_RESREF_ALIASES = {"HA106497V": "HA106497", "VH106513V": "VH106513"}
 WEB_DIR = ROOT / "web"
@@ -347,6 +351,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "local_voice_names": dict,
         "acting_directions": dict,
         "polish_text_overrides": dict,
+        "pronunciation_rules": list,
         "excluded_strrefs": list,
         "included_strrefs": list,
         "replace_original_strrefs": list,
@@ -374,6 +379,17 @@ def valid_persisted_state_shape(state: Any) -> bool:
             return False
     for key in ("excluded_strrefs", "included_strrefs", "replace_original_strrefs"):
         if not all(isinstance(value, (int, str)) and not isinstance(value, bool) and str(value).isdigit() for value in state.get(key, [])):
+            return False
+    for rule in state.get("pronunciation_rules", []):
+        if (
+            not isinstance(rule, dict)
+            or not isinstance(rule.get("id"), str)
+            or not isinstance(rule.get("term"), str)
+            or not isinstance(rule.get("spoken_as"), str)
+            or not rule["id"] or not rule["term"].strip() or not rule["spoken_as"].strip()
+            or (rule.get("speaker_id") is not None and not isinstance(rule.get("speaker_id"), str))
+            or ("enabled" in rule and not isinstance(rule["enabled"], bool))
+        ):
             return False
     if not all(isinstance(key, str) and isinstance(value, str) for key, value in state.get("polish_text_overrides", {}).items()):
         return False
@@ -520,7 +536,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -539,6 +555,7 @@ def read_state() -> dict[str, Any]:
         "local_voice_names": state.get("local_voice_names", {}),
         "acting_directions": state.get("acting_directions", {}),
         "polish_text_overrides": state.get("polish_text_overrides", {}),
+        "pronunciation_rules": state.get("pronunciation_rules", []),
         "excluded_strrefs": state.get("excluded_strrefs", []),
         "included_strrefs": state.get("included_strrefs", []),
         "replace_original_strrefs": sorted(replaced & {line["strref"] for line in LINES}),
@@ -823,6 +840,53 @@ def clean_target_tts_text(text: str) -> str:
     return clean_tts_text(normalized_repetitions)
 
 
+def pronunciation_rules_for_speaker(state: dict[str, Any], speaker_id: str) -> list[dict[str, Any]]:
+    rules = state.get("pronunciation_rules", [])
+    return [
+        rule for rule in rules
+        if isinstance(rule, dict) and rule.get("enabled", True)
+        and rule.get("speaker_id") in (None, speaker_id)
+    ]
+
+
+def apply_pronunciation_rules(text: str, rules: list[dict[str, Any]], speaker_id: str | None = None) -> str:
+    return apply_pronunciation_rules_with_ids(text, rules, speaker_id)[0]
+
+
+def apply_pronunciation_rules_with_ids(text: str, rules: list[dict[str, Any]], speaker_id: str | None = None) -> tuple[str, list[str]]:
+    applicable = [
+        rule for rule in rules
+        if isinstance(rule.get("term"), str) and rule["term"].strip()
+        and isinstance(rule.get("spoken_as"), str) and rule["spoken_as"].strip()
+        and rule.get("enabled", True) and rule.get("speaker_id") in (None, speaker_id)
+    ]
+    ordered = sorted(applicable, key=lambda rule: (-len(rule["term"]), rule["speaker_id"] is None, rule["term"].casefold(), rule.get("id", "")))
+    if not ordered:
+        return text, []
+    by_term = {}
+    for rule in ordered:
+        by_term.setdefault(rule["term"].casefold(), rule)
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(rule["term"]) for rule in ordered) + r")(?!\w)", re.IGNORECASE)
+    applied_ids = []
+
+    def replace(match: re.Match[str]) -> str:
+        rule = by_term[match.group(0).casefold()]
+        if rule["id"] not in applied_ids:
+            applied_ids.append(rule["id"])
+        spoken_as = rule["spoken_as"]
+        if match.group(0).isupper():
+            return spoken_as.upper()
+        if match.group(0)[:1].isupper():
+            return spoken_as[:1].upper() + spoken_as[1:]
+        return spoken_as
+
+    return pattern.sub(replace, text), applied_ids
+
+
+def speech_text_for_speaker(text: str, speaker_id: str, state: dict[str, Any]) -> str:
+    return apply_pronunciation_rules(text, pronunciation_rules_for_speaker(state, speaker_id), speaker_id)
+
+
 def clean_omnivoice_text(text: str) -> str:
     tags: list[str] = []
 
@@ -868,6 +932,8 @@ def generation_options(
     reference_path: Path,
     preview: bool = False,
     performance_instruction: str = "",
+    prompt_path: Path | None = None,
+    prompt_transcript: str | None = None,
 ) -> dict[str, Any]:
     controls = normalized_voice_controls({}, profile.get("controls"))
     speech_text = clean_target_tts_text(text)
@@ -887,10 +953,16 @@ def generation_options(
         "retry_badcase_ratio_threshold": controls["retry_badcase_ratio_threshold"],
     }
     if controls["mode"] == "faithful":
-        transcript = clean_tts_text(str(profile.get("transcript", "")))
+        transcript = clean_tts_text(str(prompt_transcript if prompt_transcript is not None else profile.get("transcript", "")))
         if not transcript:
             raise RuntimeError("Tryb wiernego klonowania wymaga transkrypcji próbki referencyjnej.")
-        options["prompt_wav_path"] = str(reference_path)
+        options["prompt_wav_path"] = str(prompt_path or reference_path)
+        options["prompt_text"] = transcript
+    elif prompt_path is not None or prompt_transcript is not None:
+        transcript = clean_tts_text(str(prompt_transcript or ""))
+        if prompt_path is None or not transcript:
+            raise RuntimeError("Próbka Hi‑Fi wymaga pliku WAV i dokładnej polskiej transkrypcji.")
+        options["prompt_wav_path"] = str(prompt_path)
         options["prompt_text"] = transcript
     return options
 
@@ -903,9 +975,11 @@ def engine_generation_options(
     reference_path: Path,
     preview: bool = False,
     performance_instruction: str = "",
+    prompt_path: Path | None = None,
+    prompt_transcript: str | None = None,
 ) -> dict[str, Any]:
     if engine_id == "voxcpm2":
-        return generation_options(text, profile, reference_path, preview, performance_instruction)
+        return generation_options(text, profile, reference_path, preview, performance_instruction, prompt_path, prompt_transcript)
     if engine_id == "omnivoice":
         speech_text = clean_omnivoice_text(text)
         transcript = str(profile.get("transcript", "")).strip()
@@ -979,7 +1053,35 @@ def confirmed_voice_sample_transcript(sample: dict[str, Any]) -> str:
         if sample.get("transcript_verified") is not True:
             return ""
         return str(sample.get("transcript", "")).strip()
+    if sample.get("origin") == "external":
+        return str(sample.get("transcript") or sample.get("text", "")).strip()
     return str(sample.get("text", "")).strip()
+
+
+def validate_hifi_prompt_sample(speaker_id: str, sample_id: str | None, state: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    if sample_id is None:
+        return None
+    current = state if state is not None else state_snapshot()
+    if not re.fullmatch(r"[a-f0-9]{32}", sample_id):
+        raise ValueError("Nieprawidłowy identyfikator próbki Hi‑Fi.")
+    sample = next((item for item in current.get("voice_samples", {}).get(speaker_id, []) if item.get("id") == sample_id), None)
+    if not sample:
+        raise ValueError("Wybierz próbkę należącą do tej samej postaci.")
+    if sample.get("language") != "pl" or sample.get("transcript_verified") is not True or not confirmed_voice_sample_transcript(sample):
+        raise ValueError("Próbka Hi‑Fi wymaga zatwierdzonej transkrypcji po polsku.")
+    sample_dir = (VOICE_SAMPLE_DIR / speaker_id).resolve()
+    path = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
+    if path.is_symlink() or path.resolve().parent != sample_dir or not path.is_file():
+        raise ValueError("Nie znaleziono pliku wybranej próbki Hi‑Fi.")
+    return sample
+
+
+def hifi_prompt_reference(speaker_id: str, profile: dict[str, Any], state: dict[str, Any]) -> tuple[Path | None, str | None]:
+    sample_id = profile.get("hifi_prompt_sample_id")
+    sample = validate_hifi_prompt_sample(speaker_id, sample_id, state) if sample_id else None
+    if not sample:
+        return None, None
+    return VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav", confirmed_voice_sample_transcript(sample)
 
 
 def valid_voice_profile_id(speaker_id: str) -> bool:
@@ -997,7 +1099,7 @@ def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> t
                 **profile,
                 "controls": stored_profile.get("controls", profile.get("controls")),
                 "uses_default_reference": True,
-                **{key: stored_profile[key] for key in ("source_sample_id", "source_sample_speaker_id") if key in stored_profile},
+                **{key: stored_profile[key] for key in ("source_sample_id", "source_sample_speaker_id", "hifi_prompt_sample_id") if key in stored_profile},
             }
         else:
             profile = stored_profile
@@ -1184,6 +1286,114 @@ def audio_storage_variant_entry(path: Path, active: bool, details: dict[str, Any
 def audio_artifact_filename(line: dict[str, Any], profile: dict[str, str], variant: bool = False) -> str:
     suffix = f".variant-{uuid.uuid4().hex[:12]}" if variant else ""
     return f"{line['id']}{suffix}.{profile['format']}"
+
+
+def save_audio_candidate(
+    line: dict[str, Any],
+    audio_bytes: bytes,
+    options: dict[str, Any],
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    candidate_id = uuid.uuid4().hex
+    if VOICE_CANDIDATE_DIR.is_symlink():
+        raise ValueError("Katalog kandydatów audio nie może być dowiązaniem symbolicznym.")
+    root = VOICE_CANDIDATE_DIR.resolve()
+    requested_directory = VOICE_CANDIDATE_DIR / line["id"]
+    if requested_directory.is_symlink():
+        raise ValueError("Katalog kandydatów audio nie może być dowiązaniem symbolicznym.")
+    directory = requested_directory.resolve()
+    if directory.parent != root:
+        raise ValueError("Nieprawidłowa ścieżka zapisu kandydata audio.")
+    directory.mkdir(parents=True, exist_ok=True)
+    line_count = sum(1 for item in directory.glob("*.json") if not item.is_symlink())
+    project_count, project_bytes = audio_candidate_usage()
+    if line_count >= MAX_AUDIO_CANDIDATES_PER_LINE:
+        raise ValueError("Dla tej kwestii zapisano już 30 kandydatów. Usuń starsze porównania przed kolejną syntezą.")
+    if project_count >= MAX_AUDIO_CANDIDATES or project_bytes + len(audio_bytes) > MAX_AUDIO_CANDIDATE_BYTES:
+        raise ValueError("Osiągnięto limit miejsca dla porównawczych wariantów. Usuń starsze warianty audio.")
+    audio_path = directory / f"{candidate_id}.wav"
+    temporary_path = directory / f"{candidate_id}.tmp.wav"
+    record_path = directory / f"{candidate_id}.json"
+    generation_state = state if state is not None else state_snapshot()
+    record = {
+        "id": candidate_id, "line_id": line["id"], "strref": line["strref"],
+        "filename": audio_path.name, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "generation_sha256": generation_signature(line, effective_polish_text(line, generation_state), generation_state),
+        "options": {key: value for key, value in options.items() if key in {"cfg_value", "inference_timesteps", "normalize", "prompt_text"}},
+        "sha256": hashlib.sha256(audio_bytes).hexdigest(), "audio_url": f"/api/dialogues/{line['id']}/audio-candidates/{candidate_id}/audio",
+    }
+    try:
+        serialized_record = json.dumps(record, ensure_ascii=False)
+        temporary_path.write_bytes(audio_bytes)
+        temporary_path.replace(audio_path)
+        record_path.write_text(serialized_record, encoding="utf-8")
+    except Exception:
+        record_path.unlink(missing_ok=True)
+        audio_path.unlink(missing_ok=True)
+        temporary_path.unlink(missing_ok=True)
+        raise
+    return record
+
+
+def audio_candidate_record(line_id: str, candidate_id: str) -> tuple[dict[str, Any], Path] | None:
+    if not re.fullmatch(r"[a-f0-9]{32}", candidate_id):
+        return None
+    line = LINE_BY_ID.get(line_id)
+    if not line:
+        return None
+    if VOICE_CANDIDATE_DIR.is_symlink():
+        return None
+    requested_directory = VOICE_CANDIDATE_DIR / line_id
+    if requested_directory.is_symlink():
+        return None
+    directory = requested_directory.resolve()
+    if directory.parent != VOICE_CANDIDATE_DIR.resolve():
+        return None
+    record_path = directory / f"{candidate_id}.json"
+    audio_path = directory / f"{candidate_id}.wav"
+    if record_path.is_symlink() or audio_path.is_symlink():
+        return None
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return (record, audio_path) if audio_path.is_file() and record.get("id") == candidate_id else None
+
+
+def audio_candidate_usage() -> tuple[int, int]:
+    root = VOICE_CANDIDATE_DIR
+    if root.is_symlink():
+        raise ValueError("Katalog porównawczych wariantów nie może być dowiązaniem symbolicznym.")
+    if not root.exists():
+        return 0, 0
+    count = 0
+    total_bytes = 0
+    for directory in root.iterdir():
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        for audio_path in directory.glob("*.wav"):
+            if not audio_path.is_symlink() and audio_path.is_file():
+                total_bytes += audio_path.stat().st_size
+        for record_path in directory.glob("*.json"):
+            if record_path.is_symlink():
+                continue
+            audio_path = record_path.with_suffix(".wav")
+            if audio_path.is_symlink() or not audio_path.is_file():
+                continue
+            count += 1
+    return count, total_bytes
+
+
+def discard_audio_candidates(candidates: list[dict[str, Any]]) -> None:
+    for candidate in candidates:
+        stored = audio_candidate_record(candidate.get("line_id", ""), candidate.get("id", ""))
+        if not stored:
+            continue
+        for path in (stored[1], stored[1].with_suffix(".json")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                LOGGER.exception("Nie udało się usunąć niedokończonego wariantu audio %s.", candidate.get("id"))
 
 
 def update_audio_storage_marker(
@@ -1600,6 +1810,17 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
         signature["source_sample_speaker_id"] = source_sample_speaker_id
         if source_sample_id:
             signature["source_sample_id"] = source_sample_id
+    prompt_sample_id = profile.get("hifi_prompt_sample_id")
+    if prompt_sample_id:
+        prompt_sample = validate_hifi_prompt_sample(speaker_id, prompt_sample_id, state)
+        prompt_path = VOICE_SAMPLE_DIR / speaker_id / f"{prompt_sample_id}.wav"
+        prompt_stats = prompt_path.stat()
+        signature["hifi_prompt"] = {
+            "sample_id": prompt_sample_id,
+            "transcript_sha256": text_hash(confirmed_voice_sample_transcript(prompt_sample)),
+            "size": prompt_stats.st_size,
+            "modified": prompt_stats.st_mtime_ns,
+        }
     if path and path.is_file():
         metadata = path.stat()
         signature["reference_file"] = {"size": metadata.st_size, "modified": metadata.st_mtime_ns}
@@ -1646,6 +1867,13 @@ def generation_signature(
         "profiles": profiles,
     }
     engine_id = state.get("tts_engine", "voxcpm2")
+    speech_text = [
+        speech_text_for_speaker(segment["text"], segment.get("speaker_id", NARRATOR_PROFILE_ID), state)
+        for segment in segments
+    ]
+    original_speech_text = [segment["text"] for segment in segments]
+    if speech_text != original_speech_text:
+        payload["speech_text"] = speech_text
     if engine_id == "voxcpm2":
         performance_directions = []
         directed_segments = line_voice_segments_with_cues(line, text, segments)
@@ -4343,8 +4571,9 @@ def _run_hybrid_composition(job_id: str, line_id: str, cancel_event: threading.E
                 profile, reference_path, _ = profile_reference(speaker_id, state)
                 if not profile or not reference_path:
                     raise RuntimeError("Brakuje aktywnego głosu dla: " + ("narratora" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(speaker_id, {}).get("speaker_name", speaker_id)))
+                prompt_path, prompt_transcript = hifi_prompt_reference(speaker_id, profile, state)
                 with synthesis_reference(profile, reference_path) as local_reference:
-                    options = engine_generation_options(engine_id, model, segment["text"], profile, local_reference)
+                    options = engine_generation_options(engine_id, model, speech_text_for_speaker(segment["text"], speaker_id, state), profile, local_reference, prompt_path=prompt_path, prompt_transcript=prompt_transcript)
                     rendered = tracked_generate(model, "dialogue", options, job_id)
                 import numpy
 
@@ -6068,10 +6297,267 @@ def voice_profile_view(speaker_id: str, include_audio_counts: bool = False) -> d
         "suggested_sample_text": suggested_voice_sample_text(speaker_id, LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER[speaker_id]),
         "audio_url": f"/api/media/voice/{speaker_id}" if path else None,
         "voice_samples": samples_for_character(speaker_id),
+        "hifi_prompt_sample_id": (state["voice_profiles"].get(speaker_id) or {}).get("hifi_prompt_sample_id"),
     }
     if include_audio_counts and speaker_id != NARRATOR_PROFILE_ID:
         result["audio_counts"] = counts_for_lines(LINES_BY_CHARACTER[speaker_id], state)
     return result
+
+
+def pronunciation_preview(line_id: str) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    if not line:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    state = state_snapshot()
+    source_text = effective_polish_text(line, state)
+    segments = line_synthesis_segments(line, source_text, state.get("tts_engine", "voxcpm2"))
+    transformed = []
+    applied_ids = []
+    for segment in segments:
+        speaker_id = segment.get("speaker_id", NARRATOR_PROFILE_ID)
+        speech_text, rule_ids = apply_pronunciation_rules_with_ids(segment["text"], pronunciation_rules_for_speaker(state, speaker_id), speaker_id)
+        transformed.append(speech_text)
+        applied_ids.extend(rule_id for rule_id in rule_ids if rule_id not in applied_ids)
+    tts_text = " ".join(filter(None, (clean_target_tts_text(segment) for segment in transformed)))
+    return {"line_id": line_id, "source_text": source_text, "speech_text": tts_text, "applied_rules": applied_ids}
+
+
+@app.get("/api/pronunciation-rules")
+def list_pronunciation_rules(speaker_id: str | None = None) -> dict[str, Any]:
+    rules = state_snapshot().get("pronunciation_rules", [])
+    if speaker_id is not None:
+        if not valid_voice_profile_id(speaker_id):
+            raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+        rules = [rule for rule in rules if rule.get("speaker_id") in (None, speaker_id)]
+    return {"rules": rules}
+
+
+@app.post("/api/pronunciation-rules", status_code=201)
+def create_pronunciation_rule(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    term = payload.get("term")
+    spoken_as = payload.get("spoken_as")
+    speaker_id = payload.get("speaker_id") or None
+    if not isinstance(term, str) or not term.strip() or len(term.strip()) > 120 or "\n" in term:
+        raise HTTPException(status_code=400, detail="Wpisz frazę do 120 znaków w jednym wierszu.")
+    if not isinstance(spoken_as, str) or not spoken_as.strip() or len(spoken_as.strip()) > 160 or "\n" in spoken_as:
+        raise HTTPException(status_code=400, detail="Wpisz zapis wymowy do 160 znaków w jednym wierszu.")
+    if any(character in term + spoken_as for character in "<>[]"):
+        raise HTTPException(status_code=400, detail="Reguła nie może zawierać znaczników ani nawiasów sterujących.")
+    if speaker_id and not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    rule = {"id": uuid.uuid4().hex, "term": term.strip(), "spoken_as": spoken_as.strip(), "speaker_id": speaker_id, "enabled": True}
+    with JOB_LOCK:
+        def append_rule(current: dict[str, Any]) -> dict[str, Any]:
+            rules = current.get("pronunciation_rules", [])
+            if len(rules) >= 500:
+                raise HTTPException(status_code=409, detail="Osiągnięto limit 500 reguł wymowy.")
+            return {**current, "pronunciation_rules": [*rules, rule]}
+        update_state(append_rule)
+    return rule
+
+
+@app.delete("/api/pronunciation-rules/{rule_id}")
+def delete_pronunciation_rule(rule_id: str) -> dict[str, Any]:
+    with JOB_LOCK:
+        found = any(item.get("id") == rule_id for item in state_snapshot().get("pronunciation_rules", []))
+        if not found:
+            raise HTTPException(status_code=404, detail="Nie znaleziono reguły wymowy.")
+        update_state(lambda current: {**current, "pronunciation_rules": [item for item in current.get("pronunciation_rules", []) if item.get("id") != rule_id]})
+    return {"deleted": rule_id}
+
+
+@app.get("/api/dialogues/{line_id}/tts-preview")
+def get_tts_text_preview(line_id: str) -> dict[str, Any]:
+    return pronunciation_preview(line_id)
+
+
+@app.post("/api/pronunciation-preview")
+def preview_pronunciation_text(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    text = payload.get("text")
+    speaker_id = payload.get("speaker_id", NARRATOR_PROFILE_ID)
+    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+        raise HTTPException(status_code=400, detail="Wpisz tekst do podglądu (maksymalnie 4000 znaków).")
+    if not isinstance(speaker_id, str) or not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    state = state_snapshot()
+    plain_text = strip_inline_voice_styles(text)
+    speech_text = speech_text_for_speaker(plain_text, speaker_id, state)
+    return {"source_text": text, "speech_text": clean_target_tts_text(speech_text), "speaker_id": speaker_id}
+
+
+@app.get("/api/dialogues/{line_id}/audio-candidates")
+def get_audio_candidates(line_id: str) -> dict[str, Any]:
+    if line_id not in LINE_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    if VOICE_CANDIDATE_DIR.is_symlink():
+        return {"line_id": line_id, "candidates": []}
+    directory = VOICE_CANDIDATE_DIR / line_id
+    candidates = []
+    if directory.is_dir():
+        for record_path in directory.glob("*.json"):
+            try:
+                candidate_id = record_path.stem
+                candidate = audio_candidate_record(line_id, candidate_id)
+            except OSError:
+                continue
+            if candidate:
+                candidates.append(candidate[0])
+    candidates.sort(key=lambda item: item.get("created_at", ""))
+    return {"line_id": line_id, "candidates": candidates}
+
+
+@app.post("/api/dialogues/{line_id}/audio-candidates", status_code=201)
+def create_audio_candidates(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    if not line:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    variants = payload.get("variants")
+    if not isinstance(variants, list) or not 2 <= len(variants) <= 3:
+        raise HTTPException(status_code=400, detail="Porównanie wymaga dwóch lub trzech wariantów.")
+    if state_snapshot().get("tts_engine", "voxcpm2") != "voxcpm2":
+        raise HTTPException(status_code=409, detail="Porównanie ustawień jest obecnie dostępne dla VoxCPM2.")
+    normalized_variants = []
+    for variant in variants:
+        if not isinstance(variant, dict):
+            raise HTTPException(status_code=400, detail="Nieprawidłowe ustawienia wariantu.")
+        cfg = variant.get("cfg_value", 2.0)
+        steps = variant.get("inference_timesteps")
+        if isinstance(cfg, bool) or not isinstance(cfg, (int, float)) or not 1 <= cfg <= 3:
+            raise HTTPException(status_code=400, detail="Siła CFG wariantu musi mieścić się w zakresie 1–3.")
+        if steps is not None and (isinstance(steps, bool) or not isinstance(steps, int) or not 4 <= steps <= 50):
+            raise HTTPException(status_code=400, detail="Liczba kroków wariantu musi mieścić się w zakresie 4–50.")
+        normalized_variant = {"cfg_value": float(cfg)}
+        if steps is not None:
+            normalized_variant["inference_timesteps"] = steps
+        normalized_variants.append(normalized_variant)
+    candidate_directory = VOICE_CANDIDATE_DIR / line_id
+    if candidate_directory.is_symlink():
+        raise HTTPException(status_code=409, detail="Katalog porównawczych wariantów jest dowiązaniem symbolicznym.")
+    line_count = sum(1 for item in candidate_directory.glob("*.json") if not item.is_symlink()) if candidate_directory.is_dir() else 0
+    try:
+        project_count, project_bytes = audio_candidate_usage()
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=500, detail="Nie udało się sprawdzić miejsca zajmowanego przez porównawcze warianty.") from error
+    if line_count + len(normalized_variants) > MAX_AUDIO_CANDIDATES_PER_LINE:
+        raise HTTPException(status_code=409, detail="Limit wariantów tej kwestii osiągnięto. Usuń starsze porównania audio.")
+    if project_count + len(normalized_variants) > MAX_AUDIO_CANDIDATES or project_bytes >= MAX_AUDIO_CANDIDATE_BYTES:
+        raise HTTPException(status_code=409, detail="Limit miejsca dla porównawczych wariantów osiągnięto. Usuń starsze porównania audio.")
+    disk_root = VOICE_CANDIDATE_DIR.parent if VOICE_CANDIDATE_DIR.parent.exists() else VOICE_CANDIDATE_DIR.parent.parent
+    if shutil.disk_usage(disk_root).free < 128 * 1024 * 1024 * len(normalized_variants):
+        raise HTTPException(status_code=409, detail="Za mało wolnego miejsca na bezpieczne zapisanie porównawczych plików audio.")
+    if not GENERATION_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Silnik audio jest zajęty. Spróbuj ponownie po zakończeniu bieżącej syntezy.")
+    created = []
+    try:
+        model = load_selected_engine()
+        if model.engine_id != "voxcpm2":
+            raise HTTPException(status_code=409, detail="Przełącz silnik na VoxCPM2 przed porównaniem wariantów.")
+        state = state_snapshot()
+        segments = line_synthesis_segments(line, effective_polish_text(line, state), "voxcpm2")
+        import numpy
+        for variant in normalized_variants:
+            audio_parts = []
+            previous_speaker = None
+            for segment in segments:
+                speaker_id = segment.get("speaker_id", NARRATOR_PROFILE_ID)
+                profile, reference_path, _ = profile_reference(speaker_id, state)
+                if not profile or not reference_path:
+                    raise HTTPException(status_code=400, detail=f"Brak próbki głosu dla {line.get('speaker_name', 'postaci')}.")
+                prompt_path, prompt_transcript = hifi_prompt_reference(speaker_id, profile, state)
+                direction = applicable_acting_direction(segment, state)
+                controls = normalized_voice_controls({}, profile.get("controls"))
+                instruction = " ".join(filter(None, (
+                    acting_instruction(direction) if controls["mode"] == "controlled" else "",
+                    segment.get("inline_instruction", "") if controls["mode"] == "controlled" else "",
+                )))
+                speech_text = speech_text_for_speaker(segment["text"], speaker_id, state)
+                options = engine_generation_options("voxcpm2", model, speech_text, profile, reference_path, performance_instruction=instruction, prompt_path=prompt_path, prompt_transcript=prompt_transcript)
+                options = {**options, **variant}
+                with synthesis_reference(profile, reference_path) as normalized_reference:
+                    options["reference_wav_path"] = str(normalized_reference)
+                    if options.get("prompt_wav_path") == str(reference_path):
+                        options["prompt_wav_path"] = str(normalized_reference)
+                    audio = numpy.asarray(tracked_generate(model, "dialogue-candidate", options), dtype=numpy.float32).reshape(-1)
+                if previous_speaker is not None and previous_speaker != speaker_id:
+                    audio_parts.append(numpy.zeros(round(model.sample_rate * 0.18), dtype=numpy.float32))
+                audio_parts.append(audio)
+                previous_speaker = speaker_id
+            combined = finish_generated_audio(numpy.concatenate(audio_parts), model.sample_rate)
+            buffer = io.BytesIO()
+            sf.write(buffer, combined, model.sample_rate, format="WAV", subtype="PCM_16")
+            try:
+                created.append(save_audio_candidate(line, buffer.getvalue(), variant, state))
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+        return {"line_id": line_id, "candidates": created, "active_audio_changed": False, "approved": line_id in state.get("approved_ids", [])}
+    except HTTPException:
+        discard_audio_candidates(created)
+        raise
+    except Exception as error:
+        discard_audio_candidates(created)
+        LOGGER.exception("Nie udało się utworzyć porównawczych wariantów audio dla STRREF %s.", line["strref"])
+        raise HTTPException(status_code=500, detail=f"Nie udało się utworzyć wariantów audio: {error}") from error
+    finally:
+        GENERATION_LOCK.release()
+
+
+@app.get("/api/dialogues/{line_id}/audio-candidates/{candidate_id}/audio")
+def get_audio_candidate(line_id: str, candidate_id: str) -> FileResponse:
+    candidate = audio_candidate_record(line_id, candidate_id)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kandydata audio.")
+    return FileResponse(candidate[1], media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/dialogues/{line_id}/audio-candidates/{candidate_id}")
+def delete_audio_candidate(line_id: str, candidate_id: str) -> dict[str, Any]:
+    candidate = audio_candidate_record(line_id, candidate_id)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kandydata audio.")
+    record_path = candidate[1].with_suffix(".json")
+    try:
+        candidate[1].unlink()
+        record_path.unlink()
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="Nie udało się usunąć plików porównawczego wariantu audio.") from error
+    return {"deleted": candidate_id, "line_id": line_id}
+
+
+@app.post("/api/dialogues/{line_id}/audio-candidates/{candidate_id}/promote")
+def promote_audio_candidate(line_id: str, candidate_id: str) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    candidate = audio_candidate_record(line_id, candidate_id)
+    if not line or not candidate:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kandydata audio.")
+    if hashlib.sha256(candidate[1].read_bytes()).hexdigest() != candidate[0].get("sha256"):
+        raise HTTPException(status_code=409, detail="Plik kandydata zmienił się lub jest uszkodzony. Utwórz nowy wariant.")
+    if not GENERATION_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Silnik audio jest zajęty; nie można przełączyć aktywnego nagrania.")
+    try:
+        filename = audio_artifact_filename(line, {"format": "wav"}, variant=True)
+        destination = audio_artifact_path(line, filename)
+        if destination is None:
+            raise HTTPException(status_code=500, detail="Nie udało się przygotować bezpiecznej ścieżki audio.")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with STATE_LOCK:
+            state = copy.deepcopy(STATE)
+            signature = generation_signature(line, effective_polish_text(line, state), state)
+            if candidate[0].get("generation_sha256") != signature:
+                raise HTTPException(status_code=409, detail="Tekst lub ustawienia głosu zmieniły się od utworzenia wariantu. Wygeneruj nowe porównanie.")
+            next_state = {**state, "approved_ids": [item for item in state.get("approved_ids", []) if item != line_id]}
+            save_state(next_state)
+            try:
+                shutil.copyfile(candidate[1], destination)
+                marker = update_audio_storage_marker(line, filename, {"format": "wav", "quality": "candidate", "sample_rate": "source"})
+                marker["generation_sha256"] = signature
+                write_audio_marker(line, marker)
+            except Exception:
+                destination.unlink(missing_ok=True)
+                raise
+        LINE_JOB_STATUS[line_id] = "generated"
+        return {"line_id": line_id, "candidate_id": candidate_id, "active_audio_changed": True, "approved": False, "previous_audio_preserved": True}
+    finally:
+        GENERATION_LOCK.release()
 
 
 @app.put("/api/voices/{speaker_id}/settings")
@@ -6081,6 +6567,11 @@ def set_voice_settings(speaker_id: str, payload: dict[str, Any] = Body(...)) -> 
     with JOB_LOCK:
         state = state_snapshot()
         profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {"kind": "missing", "transcript": "", "controls": project_default_voice_controls(speaker_id)}
+        prompt_sample_id = payload.get("hifi_prompt_sample_id", profile.get("hifi_prompt_sample_id"))
+        try:
+            validate_hifi_prompt_sample(speaker_id, prompt_sample_id, state)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
         controls = voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, profile.get("controls")))
         if payload.get("inference_steps_changed") is False:
             current_controls = normalized_voice_controls({}, profile.get("controls"))
@@ -6092,7 +6583,7 @@ def set_voice_settings(speaker_id: str, payload: dict[str, Any] = Body(...)) -> 
                 **current,
                 "voice_profiles": {
                     **current["voice_profiles"],
-                    speaker_id: {**latest_profile, "controls": controls},
+                    speaker_id: {**latest_profile, "controls": controls, "hifi_prompt_sample_id": prompt_sample_id},
                 },
             }
 
@@ -6148,7 +6639,9 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
             model = load_selected_engine()
             current_profile = {**profile, "controls": controls}
             with synthesis_reference(current_profile, reference_path) as wav_path:
-                options = engine_generation_options(model.engine_id, model, text, current_profile, wav_path, preview=preview)
+                prompt_path, prompt_transcript = hifi_prompt_reference(speaker_id, current_profile, state_snapshot())
+                speech_text = speech_text_for_speaker(text, speaker_id, state_snapshot())
+                options = engine_generation_options(model.engine_id, model, speech_text, current_profile, wav_path, preview=preview, prompt_path=prompt_path, prompt_transcript=prompt_transcript)
                 audio = finish_generated_audio(tracked_generate(model, "sample", options), model.sample_rate)
         except HTTPException:
             raise
@@ -6444,12 +6937,12 @@ def confirm_voice_sample_transcript(speaker_id: str, sample_id: str, payload: di
                 updated_samples.append(sample)
             elif sample.get("origin") == "voice-design":
                 updated_samples.append({**sample, "transcript": transcript.strip(), "transcript_verified": True})
-            elif sample.get("source_kind") == "models/voices":
-                updated_samples.append({**sample, "text": transcript.strip(), "language": language, "transcript_verified": True})
+            elif sample.get("source_kind") == "models/voices" or sample.get("origin") == "external":
+                updated_samples.append({**sample, "text": transcript.strip(), "transcript": transcript.strip(), "language": language, "transcript_verified": True})
             else:
                 updated_samples.append(sample)
         target = next(sample for sample in updated_samples if sample["id"] == sample_id)
-        if target.get("origin") != "voice-design" and target.get("source_kind") != "models/voices":
+        if target.get("origin") != "voice-design" and target.get("source_kind") != "models/voices" and target.get("origin") != "external":
             raise HTTPException(status_code=400, detail="Nie można zmienić transkrypcji tej próbki.")
         profiles = {
             profile_speaker_id: {**profile, "transcript": transcript.strip(), **({"reference_language": language} if target.get("source_kind") == "models/voices" else {})}
@@ -6458,7 +6951,7 @@ def confirm_voice_sample_transcript(speaker_id: str, sample_id: str, payload: di
                 profile.get("source_sample_speaker_id") == speaker_id
                 or (profile.get("source_sample_speaker_id") is None and profile_speaker_id == speaker_id)
             )
-            else profile
+            else {**profile, "hifi_prompt_sample_id": None} if profile_speaker_id == speaker_id and profile.get("hifi_prompt_sample_id") == sample_id else profile
             for profile_speaker_id, profile in current["voice_profiles"].items()
         }
         return {
@@ -6593,7 +7086,13 @@ def delete_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
             names = ["Narrator" if profile_speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(profile_speaker_id, {}).get("speaker_name", profile_speaker_id) for profile_speaker_id in using_speakers]
             raise HTTPException(status_code=409, detail="Próbka jest aktywnym głosem: " + ", ".join(names) + ". Najpierw zmień przypisanie.")
         remaining = [item for item in current_samples if item["id"] != sample_id]
-        return {**current, "voice_samples": {**current["voice_samples"], speaker_id: remaining}}
+        profiles = {
+            profile_speaker_id: {**profile, "hifi_prompt_sample_id": None}
+            if profile_speaker_id == speaker_id and profile.get("hifi_prompt_sample_id") == sample_id
+            else profile
+            for profile_speaker_id, profile in current["voice_profiles"].items()
+        }
+        return {**current, "voice_profiles": profiles, "voice_samples": {**current["voice_samples"], speaker_id: remaining}}
 
     update_state(remove_sample)
     cleanup_warning = None
@@ -8110,7 +8609,10 @@ def run_generation(
                 if cancel_event.is_set():
                     raise GenerationCancelled()
                 tokens_by_line[line["id"]] = sum(
-                    model.count_tokens(segment_token_text(engine_id, model, segment, generation_state))
+                    model.count_tokens(segment_token_text(engine_id, model, {
+                        **segment,
+                        "text": speech_text_for_speaker(segment["text"], segment.get("speaker_id", NARRATOR_PROFILE_ID), generation_state),
+                    }, generation_state))
                     for segment in line_synthesis_segments(line, line["polish_text"], engine_id)
                 )
             with JOB_LOCK:
@@ -8160,9 +8662,13 @@ def run_generation(
                             if engine_id == "voxcpm2" and controls["mode"] == "controlled"
                             else "",
                         )))
+                        prompt_path, prompt_transcript = hifi_prompt_reference(segment_speaker, profile or {}, generation_state)
+                        speech_text = speech_text_for_speaker(segment["text"], segment_speaker, generation_state)
                         options = engine_generation_options(
-                            engine_id, model, segment["text"], profile or {}, reference_path,
+                            engine_id, model, speech_text, profile or {}, reference_path,
                             performance_instruction=performance_instruction,
+                            prompt_path=prompt_path,
+                            prompt_transcript=prompt_transcript,
                         )
                         rendered = tracked_generate(model, "dialogue", options, job_id, cancel_event)
                         rendered_audio = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)

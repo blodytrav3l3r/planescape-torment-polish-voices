@@ -51,6 +51,7 @@ def test_audio_quality_check_shows_safe_local_report_without_reloading_view(widt
         page.locator("[data-audio-quality]").click()
 
         report = page.locator("[data-audio-quality-report]")
+        report.get_by_text("WER 25%", exact=False).wait_for()
         assert "WER 25%" in report.inner_text()
         assert "słowo" in report.inner_text()
         assert "bardzo" in report.inner_text()

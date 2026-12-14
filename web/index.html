@@ -352,6 +352,22 @@
                 <small class="voice-trim-status" id="voiceTrimStatus" role="status">Zalecane dla VoxCPM2: 5–30 sekund pojedynczego głosu.</small>
               </section>
               <div class="voice-reference-options" id="voiceReferenceOptions" hidden></div>
+              <section class="voice-pronunciation-tools" aria-labelledby="pronunciationToolsTitle">
+                <div class="voice-tuning-heading"><div><span class="label">POLSKA WYMOWA · TEKST TYLKO DLA TTS</span><strong id="pronunciationToolsTitle">Słownik wymowy</strong></div><small>Tekst źródłowy i plik moda pozostają bez zmian. Reguły obowiązują tylko podczas syntezy.</small></div>
+                <div class="voice-pronunciation-form">
+                  <label><span class="label">ZAPIS W TEKŚCIE</span><input id="pronunciationTerm" maxlength="120" placeholder="np. STRREF"></label>
+                  <label><span class="label">CZYTAJ JAKO</span><input id="pronunciationSpokenAs" maxlength="160" placeholder="np. strref"></label>
+                  <label><span class="label">ZAKRES</span><select id="pronunciationScope"><option value="">Cały projekt</option></select></label>
+                  <button type="button" class="button button-quiet" id="addPronunciationRule">Dodaj regułę</button>
+                </div>
+                <div class="pronunciation-preview-tools"><label><span class="label">SPRAWDŹ TEKST DO SYNTEZY</span><textarea id="pronunciationPreviewInput" rows="2" maxlength="4000" placeholder="Wpisz tekst z trudnym słowem"></textarea></label><button type="button" class="button button-quiet" id="previewPronunciationText">Pokaż podgląd</button><output id="pronunciationPreviewOutput" aria-live="polite"></output></div>
+                <ul class="pronunciation-rule-list" id="pronunciationRuleList" aria-live="polite"></ul>
+              </section>
+              <section class="voice-hifi-prompt engine-specific-control" data-engine="voxcpm2" aria-labelledby="voiceHifiPromptTitle">
+                <div><span class="label">HI-FI · WZORZEC POLSKIEJ ARTYKULACJI</span><strong id="voiceHifiPromptTitle">Oddziel próbkę barwy od próbki wymowy</strong><small>Aktywny głos ustala barwę. Wybrana próbka Hi‑Fi podaje modelowi polskie audio i dokładną, potwierdzoną transkrypcję. W tym trybie VoxCPM2 pomija instrukcje stylu.</small></div>
+                <label><span class="label">POLSKA PRÓBKA DLA TEJ POSTACI</span><select id="hifiPromptSample"><option value="">Użyj aktywnej próbki jak dotychczas</option></select></label>
+                <audio id="hifiPromptAudio" controls preload="none" hidden aria-label="Odsłuch próbki polskiej artykulacji"></audio>
+              </section>
               <div class="voice-tuning">
                 <div class="voice-tuning-heading"><span class="label">DOSTRAJANIE POLSKIEGO GŁOSU</span><small>Suwaki sterują generowaniem. Barwa, ton i emocje są instrukcjami tekstowymi dla modelu.</small></div>
                 <div class="voice-settings-grid">

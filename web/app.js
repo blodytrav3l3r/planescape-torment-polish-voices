@@ -1,6 +1,9 @@
 const ui = {
   characters: [],
   narratorProfile: null,
+  pronunciationRules: [],
+  pronunciationRulesSpeakerId: "",
+  pronunciationRulesRequestId: 0,
   activeTab: "dialogues",
   localModelId: "voxcpm2",
   localModels: [],
@@ -2381,6 +2384,8 @@ function renderVoiceProfile() {
     optionsPanel.replaceChildren();
   }
   byId("voiceTranscript").value = profile.transcript || "";
+  renderHifiPromptSelection(character);
+  if (ui.pronunciationRulesSpeakerId !== character.speaker_id) refreshPronunciationRules(character.speaker_id).catch((error) => showToast(error.message, true));
   byId("referenceLanguage").value = profile.reference_language || "en";
   byId("referenceLanguage").disabled = fromGame || profile.kind === "mod";
   byId("referenceLanguage").title = fromGame ? localizedText("Polski dubbing z gry") : profile.kind === "mod" ? "Nagrania z angielskiej wersji moda mają język referencji en." : "Wybierz język, w którym nagrano próbkę referencyjną.";
@@ -2449,6 +2454,59 @@ function renderVoiceProfile() {
     trimAudio.load();
   }
   updateVoiceTrimDuration(audit.duration_seconds);
+}
+
+function renderHifiPromptSelection(character) {
+  const select = byId("hifiPromptSample");
+  const currentId = character.hifi_prompt_sample_id || "";
+  const samples = (character.voice_samples || []).filter((sample) => sample.language === "pl" && sample.transcript_verified === true && (sample.transcript || sample.text));
+  select.innerHTML = '<option value="">Użyj aktywnej próbki jak dotychczas</option>' + samples.map((sample) => '<option value="' + escapeHtml(sample.id) + '">' + escapeHtml(sample.name || sample.filename || "Próbka polska") + '</option>').join("");
+  select.value = samples.some((sample) => sample.id === currentId) ? currentId : "";
+  const selected = samples.find((sample) => sample.id === select.value);
+  const audio = byId("hifiPromptAudio");
+  audio.hidden = !selected;
+  if (selected) audio.src = selected.audio_url;
+}
+
+async function refreshPronunciationRules(speakerId) {
+  const requestId = ++ui.pronunciationRulesRequestId;
+  const result = await api("/api/pronunciation-rules?speaker_id=" + encodeURIComponent(speakerId));
+  if (requestId !== ui.pronunciationRulesRequestId) return;
+  ui.pronunciationRulesSpeakerId = speakerId;
+  ui.pronunciationRules = result.rules || [];
+  const scope = byId("pronunciationScope");
+  const prior = scope.value;
+  scope.innerHTML = '<option value="">Cały projekt</option>' + ui.characters.map((character) => '<option value="' + escapeHtml(character.speaker_id) + '">' + escapeHtml(character.speaker_name) + '</option>').join("");
+  if (ui.characters.some((character) => character.speaker_id === prior)) scope.value = prior;
+  byId("pronunciationRuleList").innerHTML = ui.pronunciationRules.length
+    ? ui.pronunciationRules.map((rule) => '<li><span><strong>' + escapeHtml(rule.term) + '</strong><span aria-hidden="true"> → </span>' + escapeHtml(rule.spoken_as) + '<small>' + (rule.speaker_id ? escapeHtml(ui.characters.find((character) => character.speaker_id === rule.speaker_id)?.speaker_name || "Postać") : "Cały projekt") + '</small></span><button type="button" class="button button-quiet" data-delete-pronunciation-rule="' + escapeHtml(rule.id) + '">Usuń</button></li>').join("")
+    : '<li class="pronunciation-empty">Brak reguł. Dodaj zapis, który poprawi wymowę w syntezie.</li>';
+  byId("pronunciationRuleList").querySelectorAll("[data-delete-pronunciation-rule]").forEach((button) => button.addEventListener("click", async () => {
+    try { await api("/api/pronunciation-rules/" + encodeURIComponent(button.dataset.deletePronunciationRule), { method: "DELETE" }); await refreshPronunciationRules(speakerId); showToast("Usunięto regułę wymowy."); }
+    catch (error) { showToast(error.message, true); }
+  }));
+}
+
+async function addPronunciationRule() {
+  const term = byId("pronunciationTerm").value.trim();
+  const spokenAs = byId("pronunciationSpokenAs").value.trim();
+  if (!term || !spokenAs) { showToast("Wpisz zapis źródłowy i jego wymowę.", true); return; }
+  const speakerId = byId("pronunciationScope").value;
+  try {
+    await api("/api/pronunciation-rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ term, spoken_as: spokenAs, speaker_id: speakerId || null }) });
+    byId("pronunciationTerm").value = ""; byId("pronunciationSpokenAs").value = "";
+    await refreshPronunciationRules(activeVoiceProfile()?.speaker_id || "narrator");
+    showToast("Dodano regułę. Dotyczy kolejnych syntez.");
+  } catch (error) { showToast(error.message, true); }
+}
+
+async function previewPronunciationText() {
+  const text = byId("pronunciationPreviewInput").value;
+  const speakerId = activeVoiceProfile()?.speaker_id || "narrator";
+  try {
+    const result = await api("/api/pronunciation-preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, speaker_id: speakerId }) });
+    byId("pronunciationPreviewOutput").textContent = result.speech_text || "Brak tekstu do syntezy.";
+  } catch (error) { showToast(error.message, true); }
 }
 
 function renderVoiceLibrary() {
@@ -3356,7 +3414,7 @@ function renderVoiceSamples(samples, speakerId, options = {}) {
     const designDetails = sample.origin === "voice-design"
       ? '<small class="voice-design-metadata">' + escapeHtml(localizedText("Wersja modelu:")) + ' ' + escapeHtml(sample.model_version || "2.0.3") + ' · ' + escapeHtml(localizedText("Kroki:")) + ' ' + escapeHtml(String(sample.controls?.inference_steps ?? "—")) + ' · CFG ' + escapeHtml(String(sample.controls?.cfg_value ?? "—")) + '</small><label class="voice-design-transcript"><span class="label">' + escapeHtml(localizedText("TRANSKRYPCJA DLA REVERB")) + ' · ' + escapeHtml(localizedText(sample.transcript_verified ? "POTWIERDZONA" : "WYMAGA ODSŁUCHU I POTWIERDZENIA")) + '</span><textarea rows="2" maxlength="4000" data-design-transcript="' + escapeHtml(sample.id) + '" data-sample-speaker="' + escapeHtml(ownerSpeakerId) + '" placeholder="' + escapeHtml(localizedText("Sprawdź dokładne słowa słyszalne w WAV")) + '">' + escapeHtml(sample.transcript || sample.spoken_text || sample.text || "") + '</textarea><button type="button" class="button button-quiet" data-confirm-design-transcript="' + escapeHtml(sample.id) + '" data-sample-speaker="' + escapeHtml(ownerSpeakerId) + '">' + escapeHtml(localizedText(sample.transcript_verified ? "Zapisz poprawioną transkrypcję" : "Potwierdź transkrypcję")) + '</button></label>'
       : "";
-    const sourceDetails = sample.source_kind === "models/voices"
+    const sourceDetails = sample.source_kind === "models/voices" || sample.origin === "external"
       ? '<details class="voice-sample-source-details"><summary>' + escapeHtml(localizedText("Ustaw transkrypcję i język")) + '</summary><p>' + escapeHtml(localizedText("Wpisz dokładne słowa z nagrania. Reverb wymaga tekstu i języka próbki.")) + '</p><label><span class="label">' + escapeHtml(localizedText("TRANSKRYPCJA")) + '</span><textarea rows="2" maxlength="4000" data-local-sample-transcript="' + escapeHtml(sample.id) + '" data-sample-speaker="' + escapeHtml(ownerSpeakerId) + '" placeholder="' + escapeHtml(localizedText("Dokładne słowa wypowiedziane w próbce")) + '">' + escapeHtml(sample.text || "") + '</textarea></label><label><span class="label">' + escapeHtml(localizedText("JĘZYK NAGRANIA")) + '</span><select data-local-sample-language="' + escapeHtml(sample.id) + '" data-sample-speaker="' + escapeHtml(ownerSpeakerId) + '">' + [["en", "Angielski · en"], ["pl", "Polski · pl"], ["de", "Niemiecki · de"], ["fr", "Francuski · fr"], ["es", "Hiszpański · es"], ["it", "Włoski · it"], ["pt", "Portugalski · pt"]].map(([value, label]) => '<option value="' + value + '"' + (sample.language === value ? " selected" : "") + '>' + escapeHtml(localizedText(label)) + '</option>').join("") + '</select></label><button type="button" class="button button-quiet" data-save-local-sample="' + escapeHtml(sample.id) + '" data-sample-speaker="' + escapeHtml(ownerSpeakerId) + '">' + escapeHtml(localizedText("Zapisz transkrypcję i język")) + '</button></details>'
       : "";
     const sampleName = sample.name || (sample.filename ? sample.filename.replace(/\.[^.]+$/, "") : "Próbka głosu");
@@ -3430,12 +3488,80 @@ async function saveVoiceSettings() {
   const inferenceStepsChanged = ui.voiceStepsChanged;
   ui.voiceStepsChanged = false;
   try {
-    const payload = voiceControlsPayload(inferenceStepsChanged);
+    const payload = { ...voiceControlsPayload(inferenceStepsChanged), hifi_prompt_sample_id: byId("hifiPromptSample").value || null };
     const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     if (character.speaker_id === "narrator") ui.narratorProfile = result;
-    else ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: result.voice_reference, voice_reference_audit: result.reference_audit } : item);
+    else ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: result.voice_reference, voice_reference_audit: result.reference_audit, hifi_prompt_sample_id: result.hifi_prompt_sample_id, voice_samples: result.voice_samples } : item);
     showToast("Zapisano ustawienia wymowy i głosu.");
   } catch (error) { showToast(error.message, true); }
+}
+
+async function previewDialogueSpeechText(lineId, button) {
+  const panel = button.closest(".line-synthesis-tools");
+  const output = panel?.querySelector("[data-tts-preview-output]");
+  if (!output) return;
+  const card = button.closest("[data-line]");
+  const text = card?.querySelector("[data-translation-text]")?.value || "";
+  const line = ui.items.find((item) => item.id === lineId);
+  button.disabled = true;
+  try {
+    const result = await api("/api/pronunciation-preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, speaker_id: line?.speaker_id || "narrator" }) });
+    output.textContent = result.speech_text || "Brak tekstu do syntezy.";
+    output.hidden = false;
+  } catch (error) { showToast(error.message, true); }
+  finally { button.disabled = false; }
+}
+
+function renderAudioCandidates(panel, candidates) {
+  const list = panel.querySelector("[data-audio-candidate-list]");
+  list.hidden = false;
+  list.innerHTML = candidates.length ? candidates.map((candidate, index) => {
+    const options = candidate.options || {};
+    const stepsLabel = options.inference_timesteps === undefined ? "kroki z profilu postaci" : escapeHtml(String(options.inference_timesteps)) + " kroków";
+    return '<article class="audio-candidate-card"><div><strong>Wariant ' + (index + 1) + '</strong><small>CFG ' + escapeHtml(String(options.cfg_value ?? "—")) + ' · ' + stepsLabel + '</small></div><audio controls preload="none" src="' + escapeHtml(candidate.audio_url) + '" aria-label="Odsłuch wariantu ' + (index + 1) + '"></audio><button type="button" class="button button-quiet" data-promote-audio-candidate="' + escapeHtml(candidate.id) + '">Ustaw jako aktywne audio</button><button type="button" class="button button-quiet button-danger" data-delete-audio-candidate="' + escapeHtml(candidate.id) + '">Usuń wariant</button></article>';
+  }).join("") : '<p class="pronunciation-empty">Nie ma jeszcze wariantów. Utwórz je, aby porównać odsłuchem.</p>';
+  list.querySelectorAll("[data-promote-audio-candidate]").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Ustawić ten wariant jako aktywne audio? Poprzednie nagranie zostanie zachowane, a nowe będzie wymagało odsłuchu i zatwierdzenia.")) return;
+    button.disabled = true;
+    try {
+      await api("/api/dialogues/" + encodeURIComponent(panel.dataset.lineId) + "/audio-candidates/" + encodeURIComponent(button.dataset.promoteAudioCandidate) + "/promote", { method: "POST" });
+      await refreshDialogues();
+      showToast("Ustawiono wariant. Poprzednie audio zachowano, nowe wymaga zatwierdzenia.");
+    } catch (error) { showToast(error.message, true); button.disabled = false; }
+  }));
+  list.querySelectorAll("[data-delete-audio-candidate]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await api("/api/dialogues/" + encodeURIComponent(panel.dataset.lineId) + "/audio-candidates/" + encodeURIComponent(button.dataset.deleteAudioCandidate), { method: "DELETE" });
+      const result = await api("/api/dialogues/" + encodeURIComponent(panel.dataset.lineId) + "/audio-candidates");
+      renderAudioCandidates(panel, result.candidates || []);
+      showToast("Usunięto porównawczy wariant audio.");
+    } catch (error) { showToast(error.message, true); }
+  }));
+}
+
+async function createAudioComparison(lineId, button) {
+  const panel = button.closest(".line-synthesis-tools");
+  const list = panel?.querySelector("[data-audio-candidate-list]");
+  if (!panel || !list) return;
+  const line = ui.items.find((item) => item.id === lineId);
+  const draftText = panel.closest("[data-line]")?.querySelector("[data-translation-text]")?.value || "";
+  if (line && draftText !== (line.polish_text || "")) { showToast("Zapisz polski tekst przed porównaniem wariantów.", true); return; }
+  button.disabled = true;
+  button.textContent = "Generuję warianty…";
+  try {
+    await runWithProgress("Generuję trzy warianty audio do porównania…", async () => {
+      const result = await api("/api/dialogues/" + encodeURIComponent(lineId) + "/audio-candidates", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variants: [1.5, 2.0, 2.5].map((cfg_value) => ({ cfg_value })) }),
+      });
+      renderAudioCandidates(panel, result.candidates || []);
+      const details = panel.querySelector("[data-audio-candidate-details]");
+      details.dataset.loaded = "true";
+      list.hidden = false;
+      details.open = true;
+    });
+  } catch (error) { showToast(error.message, true); }
+  finally { button.disabled = false; button.textContent = "Porównaj 3 warianty CFG"; }
 }
 
 async function generateVoiceSample(preview = false) {
@@ -4265,10 +4391,11 @@ function renderDialogues() {
     const qualityControl = line.reviewable_audio && !line.silent_audio
       ? '<section class="audio-quality-check"><button class="button button-quiet" data-audio-quality="' + escapeHtml(line.id) + '"' + (qualityUnavailable ? " disabled" : "") + (qualityBusy ? ' aria-busy="true"' : "") + '>' + escapeHtml(localizedText(qualityBusy ? "Sprawdzam jakość lokalnie…" : "Sprawdź wymowę i jakość")) + '</button><div class="audio-quality-report" data-audio-quality-report="' + escapeHtml(line.id) + '" aria-live="polite">' + (qualityReport ? renderAudioQualityReport(qualityReport) : '') + '</div></section>'
       : "";
+    const synthesisTools = '<section class="line-synthesis-tools" data-line-id="' + escapeHtml(line.id) + '"><div class="line-synthesis-actions"><button type="button" class="button button-quiet" data-tts-preview="' + escapeHtml(line.id) + '">Podgląd tekstu dla TTS</button>' + (ui.engineId === "voxcpm2" ? '<button type="button" class="button button-quiet" data-audio-compare="' + escapeHtml(line.id) + '"' + (ui.jobId ? " disabled" : "") + '>Porównaj 3 warianty CFG</button>' : '') + '</div><output data-tts-preview-output hidden></output>' + (ui.engineId === "voxcpm2" ? '<details class="audio-candidate-details" data-audio-candidate-details><summary>Zapisane warianty porównawcze</summary><div class="audio-candidate-list" data-audio-candidate-list hidden></div></details>' : '') + '</section>';
     return '<article class="dialogue-card card-surface" data-line="' + escapeHtml(line.id) + '">' +
       '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + voiceRoute + conflict + longResref + translationStatus + '<span class="status-tag ' + status + '"' + statusTitle + '>' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
       '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST ŹRÓDŁOWY · pl_PL/dialog.tlk</span></div><div class="line-text">' + escapeHtml(line.source_polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' + actingDirection + translationControls +
-      '<div class="audio-row"><div class="audio-cell"><span class="label">MOD EN</span>' + original + '</div><div class="' + polishAudioCellClass + '"><span class="label">POLSKI PODGLĄD</span>' + generated + regenerate + '</div></div>' + qualityControl + gameDubbingControl(line) + '</article>';
+      '<div class="audio-row"><div class="audio-cell"><span class="label">MOD EN</span>' + original + '</div><div class="' + polishAudioCellClass + '"><span class="label">POLSKI PODGLĄD</span>' + generated + regenerate + '</div></div>' + synthesisTools + qualityControl + gameDubbingControl(line) + '</article>';
   }).join("");
   renderDialogueListHtml(list, cardsHtml);
   list.querySelectorAll("[data-select]").forEach((checkbox) => checkbox.addEventListener("change", () => updateSelection([checkbox.dataset.select], checkbox.checked)));
@@ -4276,6 +4403,8 @@ function renderDialogues() {
   list.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", () => reviewLine(button.dataset.review, button.dataset.approved !== "true", button)));
   list.querySelectorAll("[data-regenerate-line]").forEach((button) => button.addEventListener("click", () => startGeneration([button.dataset.regenerateLine])));
   list.querySelectorAll("[data-audio-quality]").forEach((button) => button.addEventListener("click", () => checkAudioQuality(button)));
+  list.querySelectorAll("[data-tts-preview]").forEach((button) => button.addEventListener("click", () => previewDialogueSpeechText(button.dataset.ttsPreview, button)));
+  list.querySelectorAll("[data-audio-compare]").forEach((button) => button.addEventListener("click", () => createAudioComparison(button.dataset.audioCompare, button)));
   list.querySelectorAll("[data-save-translation]").forEach((button) => button.addEventListener("click", () => saveTranslation(button.dataset.saveTranslation)));
   list.querySelectorAll("[data-translation-text]").forEach((field) => field.addEventListener("input", () => clearAudioQualityReport(field.dataset.translationText)));
   list.querySelectorAll("[data-wrap-voice-style]").forEach((button) => button.addEventListener("click", () => wrapSelectedVoiceText(button)));
@@ -4373,6 +4502,11 @@ function renderDialogueListHtml(list, html) {
     playersBySource.set(source, players);
   });
   list.innerHTML = html;
+  list.querySelectorAll("[data-audio-candidate-details]").forEach((details) => {
+    details.addEventListener("toggle", () => {
+      if (details.open && details.dataset.loaded !== "true") loadAudioCandidates(details);
+    });
+  });
   list.querySelectorAll("audio[src]").forEach((replacement) => {
     const source = replacement.getAttribute("src");
     const existing = playersBySource.get(source)?.shift();
@@ -4387,6 +4521,19 @@ function renderDialogueListHtml(list, html) {
   playersBySource.forEach((players) => players.forEach((player) => {
     if (!preservedPlayers.has(player) && !player.paused) player.pause();
   }));
+}
+
+async function loadAudioCandidates(details) {
+  const panel = details.closest(".line-synthesis-tools");
+  if (!panel) return;
+  try {
+    const result = await api("/api/dialogues/" + encodeURIComponent(panel.dataset.lineId) + "/audio-candidates");
+    renderAudioCandidates(panel, result.candidates || []);
+    details.dataset.loaded = "true";
+  } catch (error) {
+    showToast(error.message, true);
+    details.open = false;
+  }
 }
 
 function renderSelectionCount() {
@@ -5716,6 +5863,9 @@ byId("hybridCancelCurrent").addEventListener("click", () => cancelHybridBatch("c
 byId("hybridCancelQueue").addEventListener("click", () => cancelHybridBatch("all"));
 byId("hybridRetryQueue").addEventListener("click", () => retryHybridBatch(byId("hybridRetryQueue").dataset.hybridRetry));
 byId("voiceTranscript").addEventListener("change", () => { if (!ui.voiceTranscriptSuggestionPending) saveVoiceTranscript(); });
+byId("hifiPromptSample").addEventListener("change", saveVoiceSettings);
+byId("addPronunciationRule").addEventListener("click", addPronunciationRule);
+byId("previewPronunciationText").addEventListener("click", previewPronunciationText);
 byId("referenceLanguage").addEventListener("change", () => { if (!ui.voiceTranscriptSuggestionPending) saveVoiceTranscript(); });
 byId("suggestVoiceTranscript").addEventListener("click", suggestVoiceTranscript);
 byId("saveVoiceTranscriptButton").addEventListener("click", saveVoiceTranscript);
