@@ -1282,6 +1282,102 @@ async function importOmniVoiceAdapter(event) {
   }
 }
 
+async function refreshVoxCPM2Adapters() {
+  const data = await api("/api/voxcpm2/adapters");
+  const list = byId("voxcpm2AdapterList");
+  const loaded = ui.localModels.find((model) => model.id === "voxcpm2")?.loaded;
+  byId("voxcpm2ActiveAdapter").textContent = data.active_id || "Model bazowy";
+  byId("voxcpm2UseBase").disabled = loaded || !data.active_id;
+  list.replaceChildren();
+  if (!data.adapters.length) {
+    const empty = document.createElement("p");
+    empty.className = "omnivoice-adapter-empty";
+    empty.textContent = "Nie dodano adapterów. VoxCPM2 użyje modelu bazowego.";
+    list.append(empty);
+    return;
+  }
+  data.adapters.forEach((adapter) => {
+    const row = document.createElement("article");
+    row.className = "omnivoice-adapter-row";
+    row.dataset.active = String(adapter.active);
+    const copy = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = adapter.id + (adapter.active ? " · aktywny" : "");
+    const meta = document.createElement("small");
+    meta.textContent = adapter.state === "ready"
+      ? `${formatAudioSize(adapter.size_bytes)} · ${adapter.compatibility === "unverified" ? "model bazowy niezweryfikowany; zgodność sprawdzi się przy wczytaniu" : "VoxCPM2 · zgodność potwierdzona"} · ${adapter.path}`
+      : `${adapter.state} · ${adapter.error || "sprawdź pliki adaptera"}`;
+    copy.append(title, meta);
+    const actions = document.createElement("div");
+    actions.className = "omnivoice-adapter-row-actions";
+    const activate = document.createElement("button");
+    activate.type = "button";
+    activate.className = "button button-quiet";
+    activate.textContent = adapter.active ? "Aktywny" : "Ustaw jako aktywny";
+    activate.disabled = loaded || adapter.state !== "ready" || adapter.active;
+    activate.addEventListener("click", () => setVoxCPM2Adapter(adapter.id));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button button-danger";
+    remove.textContent = "Usuń";
+    remove.disabled = loaded;
+    remove.addEventListener("click", () => deleteVoxCPM2Adapter(adapter.id));
+    actions.append(activate, remove);
+    row.append(copy, actions);
+    list.append(row);
+  });
+}
+
+async function setVoxCPM2Adapter(adapterId) {
+  try {
+    await api("/api/voxcpm2/adapters/active", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ adapter_id: adapterId }) });
+    await refreshVoxCPM2Adapters();
+    showToast("Adapter VoxCPM2 będzie użyty po ponownym wczytaniu modelu.");
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function useVoxCPM2BaseModel() {
+  try {
+    await api("/api/voxcpm2/adapters/active", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ adapter_id: null }) });
+    await refreshVoxCPM2Adapters();
+    showToast("Model bazowy VoxCPM2 będzie użyty po ponownym wczytaniu.");
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function deleteVoxCPM2Adapter(adapterId) {
+  if (!window.confirm(`Usunąć adapter VoxCPM2 „${adapterId}” z lokalnego katalogu? Tej operacji nie można cofnąć.`)) return;
+  try {
+    await api(`/api/voxcpm2/adapters/${encodeURIComponent(adapterId)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm_id: adapterId }) });
+    await refreshVoxCPM2Adapters();
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function importVoxCPM2Adapter(event) {
+  event.preventDefault();
+  const file = byId("voxcpm2AdapterFile").files?.[0];
+  if (!file) return;
+  const form = new FormData();
+  form.set("name", byId("voxcpm2AdapterName").value.trim());
+  form.set("file", file);
+  byId("voxcpm2AdapterImport").disabled = true;
+  try {
+    await api("/api/voxcpm2/adapters/import", { method: "POST", body: form });
+    byId("voxcpm2AdapterImportForm").reset();
+    await refreshVoxCPM2Adapters();
+    showToast("Adapter VoxCPM2 został sprawdzony i dodany.");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    byId("voxcpm2AdapterImport").disabled = false;
+  }
+}
+
 async function installOmniVoiceModel() {
   byId("omnivoiceInstall").disabled = true;
   try {
@@ -1510,10 +1606,12 @@ function renderLocalModelDetail() {
   addLocalModelCopyPathAction(actions, model);
   byId("hybridModelSection").hidden = true;
   byId("omnivoiceManager").hidden = model.id !== "omnivoice";
+  byId("voxcpm2Adapters").hidden = model.id !== "voxcpm2";
   if (model.id === "omnivoice") {
     refreshOmniVoiceModel().catch(() => {});
     refreshOmniVoiceAdapters().catch((error) => showToast(error.message, true));
   }
+  if (model.id === "voxcpm2") refreshVoxCPM2Adapters().catch((error) => showToast(error.message, true));
   if (model.id === "whisper") refreshAsrModel().catch(() => {});
   renderLocalModelInstallPanel(model);
   const activeInstallation = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(ui.localModelInstallJob?.status) ? ui.localModelInstallJob : null;
@@ -1710,23 +1808,28 @@ function addLocalModelDeleteAction(actions, model) {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "button button-danger";
-  remove.textContent = "Usuń wagi modelu";
+  remove.textContent = model.id === "voxcpm2" ? "Usuń model i adaptery" : "Usuń wagi modelu";
   remove.disabled = model.loaded || LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(ui.localModelInstallJob?.status) || LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(model.installation?.status) || ["loading", "downloading", "transcribing", "unloading"].includes(model.state);
   remove.addEventListener("click", () => deleteLocalModel(model));
   actions.append(remove);
 }
 
 async function deleteLocalModel(model) {
-  const retained = model.id === "whisper" ? "Inne modele i środowisko Pythona pozostaną." : "Pozostałe modele oraz współdzielone pliki cache zostaną zachowane.";
-  if (!window.confirm(`Usunąć wagi ${model.name}?\n\nRepozytorium: ${model.repository}\nŚcieżka: ${model.path}\n\n${retained}`)) return;
+  const retained = model.id === "whisper"
+    ? "Inne modele i środowisko Pythona pozostaną."
+    : model.id === "voxcpm2"
+      ? "Zostaną usunięte także adaptery LoRA VoxCPM2. Inne modele i pozostałe pliki cache pozostaną."
+      : "Pozostałe modele oraz współdzielone pliki cache zostaną zachowane.";
+  if (!window.confirm(`Usunąć ${model.id === "voxcpm2" ? "wagi i adaptery" : "wagi"} ${model.name}?\n\nRepozytorium: ${model.repository}\nŚcieżka: ${model.path}\n\n${retained}`)) return;
   try {
-    await api(`/api/local-models/${encodeURIComponent(model.id)}`, {
+    const result = await api(`/api/local-models/${encodeURIComponent(model.id)}`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ confirm_path: model.path, confirm_repository: model.repository }),
     });
     await Promise.all([refreshLocalModels(), model.id === "whisper" ? refreshAsrModel() : refreshRuntime()]);
-    showToast(`Wagi ${model.name} usunięto.`);
+    const adapterNote = Number(result.removed_adapter_bytes) > 0 ? ` oraz adaptery (${formatAudioSize(result.removed_adapter_bytes)})` : "";
+    showToast(`${model.name}: wagi${adapterNote} usunięto.`);
   } catch (error) {
     showToast(error.message, true);
   }
@@ -5208,6 +5311,8 @@ byId("omnivoiceCancel").addEventListener("click", cancelOmniVoiceInstallation);
 byId("omnivoiceValidate").addEventListener("click", validateOmniVoiceModel);
 byId("omnivoiceDelete").addEventListener("click", deleteOmniVoiceModel);
 byId("omnivoiceAdapterImportForm").addEventListener("submit", importOmniVoiceAdapter);
+byId("voxcpm2AdapterImportForm").addEventListener("submit", importVoxCPM2Adapter);
+byId("voxcpm2UseBase").addEventListener("click", useVoxCPM2BaseModel);
 byId("omnivoiceCopyPath").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(byId("omnivoiceModelPath").textContent);

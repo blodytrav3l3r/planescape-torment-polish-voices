@@ -579,6 +579,17 @@
             <div class="local-model-detail-stats" id="localModelDetailStats"></div>
             <div class="local-model-detail-path"><span class="label">LOKALIZACJA WAG</span><code id="localModelDetailPath">—</code></div>
             <div id="localModelDetailActions" class="local-model-detail-actions"></div>
+            <section class="omnivoice-adapters" id="voxcpm2Adapters" aria-labelledby="voxcpm2AdaptersTitle" hidden>
+              <header><div><span class="label">ADAPTERY · LORA</span><h4 id="voxcpm2AdaptersTitle">Adapter głosu VoxCPM2</h4><p>Jeden adapter może być aktywny globalnie. Zmiana zaczyna działać po ponownym wczytaniu VoxCPM2.</p></div><strong id="voxcpm2ActiveAdapter" role="status">Model bazowy</strong></header>
+              <div class="omnivoice-adapter-row-actions"><button type="button" class="button button-quiet" id="voxcpm2UseBase">Użyj modelu bazowego</button></div>
+              <form id="voxcpm2AdapterImportForm" class="omnivoice-adapter-import">
+                <label><span class="label">NAZWA ADAPTERA</span><input id="voxcpm2AdapterName" name="name" type="text" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" required placeholder="np. deion_voice"></label>
+                <label><span class="label">ARCHIWUM ZIP</span><input id="voxcpm2AdapterFile" name="file" type="file" accept=".zip,application/zip" required></label>
+                <button type="submit" class="button button-quiet" id="voxcpm2AdapterImport">Importuj adapter</button>
+              </form>
+              <small>ZIP z oficjalnego treningu VoxCPM2: lora_config.json oraz lora_weights.safetensors lub lora_weights.ckpt. Adapter wczyta się po ponownym uruchomieniu modelu.</small>
+              <div id="voxcpm2AdapterList" class="omnivoice-adapter-list" aria-live="polite"></div>
+            </section>
             <section id="localModelInstallPanel" class="local-model-install-panel" aria-labelledby="localModelInstallTitle" hidden>
               <header><div><span class="label">INSTALACJA · POSTĘP</span><h4 id="localModelInstallTitle">Pobieranie modelu</h4></div><strong id="localModelInstallState" role="status">—</strong></header>
               <p id="localModelInstallMessage"></p>

@@ -59,6 +59,7 @@ from app.audio_storage import DEFAULT_AUDIO_OUTPUT_PROFILE, convert_audio_file, 
 from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 from app.omnivoice_model import LORA_ARCHIVE_MAX_BYTES, OMNIVOICE_REPOSITORY, OMNIVOICE_REVISION, import_lora_adapter_archive, inspect_lora_adapter, inspect_model, remove_lora_adapter, remove_lora_adapter_store, remove_model_files, validate_lora_adapter_store, validate_lora_adapter_store_removal, validate_removal_target, validate_runtime_target, validate_staging_target
 from app.omnivoice_runtime import OmniVoiceAdapter, OmniVoiceWorker
+from app.voxcpm2_lora import VOXCPM2_LORA_MAX_BYTES, import_voxcpm2_lora_archive, inspect_voxcpm2_lora_adapter, remove_voxcpm2_lora_adapter, remove_voxcpm2_lora_adapter_store, validate_voxcpm2_adapter_store
 from app.local_models import REVERB_CODEC_REPOSITORY, REVERB_CODEC_REVISION, REVERB_REVISION, VOXCPM2_REVISION, build_model_catalog, inspect_hub_model, remove_hub_model_revisions, resolve_hub_revision, validate_hub_cache_root
 from app.local_model_installation import ACTIVE_INSTALL_STATES, LocalModelInstallManager
 from app.model_downloads import download_hub_repository, model_repository_lock_path
@@ -89,6 +90,8 @@ HYBRID_ASR_MODEL_ID = "openai/whisper-large-v3-turbo"
 OMNIVOICE_MODEL_DIR = MODEL_ROOT / "tts" / "omnivoice"
 OMNIVOICE_ADAPTERS_DIR = MODEL_ROOT / "tts" / "omnivoice-adapters"
 OMNIVOICE_ADAPTER_SELECTION_PATH = OMNIVOICE_ADAPTERS_DIR / "selection.json"
+VOXCPM2_ADAPTERS_DIR = MODEL_ROOT / "tts" / "voxcpm2-adapters"
+VOXCPM2_ADAPTER_SELECTION_PATH = VOXCPM2_ADAPTERS_DIR / "selection.json"
 OMNIVOICE_STAGING_DIR = MODEL_ROOT / "tts" / ".omnivoice-download"
 OMNIVOICE_VENV_DIR = ROOT / ".tools" / "venvs" / "omnivoice"
 OMNIVOICE_RUNTIME_MARKER = OMNIVOICE_VENV_DIR / ".omnivoice-ready.json"
@@ -597,6 +600,7 @@ OMNIVOICE_WORKER: OmniVoiceWorker | None = None
 OMNIVOICE_INSTALL_LOCK = threading.RLock()
 OMNIVOICE_STORAGE_LOCK = threading.Lock()
 OMNIVOICE_ADAPTER_LOCK = threading.RLock()
+VOXCPM2_ADAPTER_LOCK = threading.RLock()
 OMNIVOICE_INSTALL_STATE: dict[str, Any] = {"status": "idle", "progress": 0, "message": "", "error": None}
 OMNIVOICE_INSTALL_CANCEL = threading.Event()
 OMNIVOICE_INSTALL_PROCESS: subprocess.Popen[str] | None = None
@@ -7242,6 +7246,10 @@ def _delete_local_model(model_id: str, payload: dict[str, Any]) -> dict[str, Any
                             result = remove_hub_model_revisions(cache_root, target_repository)
                         removed["removed_bytes"] += result["removed_bytes"]
                         removed["removed_revisions"].extend(result["removed_revisions"])
+                    if model_id == "voxcpm2":
+                        with VOXCPM2_ADAPTER_LOCK:
+                            adapter_root = MODEL_ROOT / "tts" / "voxcpm2-adapters"
+                            removed["removed_adapter_bytes"] = remove_voxcpm2_lora_adapter_store(adapter_root, MODEL_ROOT / "tts")
                     return {"status": "removed", "path": expected_path, "repository": repository, **removed}
                 except ImportError as error:
                     raise HTTPException(status_code=503, detail="Brakuje huggingface_hub; nie można bezpiecznie usunąć rewizji z cache.") from error
@@ -7249,6 +7257,153 @@ def _delete_local_model(model_id: str, payload: dict[str, Any]) -> dict[str, Any
                     raise HTTPException(status_code=500, detail=f"Nie udało się bezpiecznie usunąć rewizji modelu: {error}") from error
             finally:
                 GENERATION_LOCK.release()
+def voxcpm2_adapter_selection() -> str | None:
+    root = validate_voxcpm2_adapter_store(VOXCPM2_ADAPTERS_DIR, MODEL_ROOT / "tts")
+    selection_path = root / "selection.json"
+    if _is_filesystem_redirect(selection_path):
+        raise RuntimeError("Plik wyboru adaptera VoxCPM2 jest dowiązaniem lub punktem przekierowania.")
+    try:
+        with selection_path.open("rb") as stream:
+            raw_value = stream.read(4097)
+        if len(raw_value) > 4096:
+            raise RuntimeError("Plik wyboru adaptera VoxCPM2 przekracza limit 4 KB.")
+        value = json.loads(raw_value.decode("utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Nie można odczytać wyboru adaptera VoxCPM2: {error}") from error
+    adapter_id = value.get("adapter_id") if isinstance(value, dict) else None
+    if adapter_id is not None and (not isinstance(adapter_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", adapter_id)):
+        raise RuntimeError("Plik wyboru zawiera nieprawidłowy identyfikator adaptera VoxCPM2.")
+    return adapter_id
+
+
+def write_voxcpm2_adapter_selection(adapter_id: str | None) -> None:
+    root = validate_voxcpm2_adapter_store(VOXCPM2_ADAPTERS_DIR, MODEL_ROOT / "tts")
+    destination = root / "selection.json"
+    if _is_filesystem_redirect(destination):
+        raise ValueError("Plik wyboru adaptera jest dowiązaniem lub punktem przekierowania.")
+    temporary = root / f"selection-{uuid.uuid4().hex}.tmp"
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(temporary, flags, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump({"adapter_id": adapter_id}, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        replace_file_with_retry(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def list_voxcpm2_adapters() -> dict[str, Any]:
+    root = validate_voxcpm2_adapter_store(VOXCPM2_ADAPTERS_DIR, MODEL_ROOT / "tts")
+    selected_id = voxcpm2_adapter_selection()
+    adapters = []
+    if root.is_dir():
+        for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
+            if path.name == VOXCPM2_ADAPTER_SELECTION_PATH.name or not path.is_dir():
+                continue
+            item = inspect_voxcpm2_lora_adapter(path, root)
+            adapters.append({"id": path.name, **item, "active": path.name == selected_id})
+    return {"adapters": adapters, "active_id": selected_id, "path": str(root.resolve())}
+
+
+@app.get("/api/voxcpm2/adapters")
+def get_voxcpm2_adapters() -> dict[str, Any]:
+    try:
+        with VOXCPM2_ADAPTER_LOCK:
+            return list_voxcpm2_adapters()
+    except (OSError, RuntimeError, ValueError) as error:
+        raise HTTPException(status_code=500, detail=f"Nie udało się odczytać adapterów VoxCPM2: {error}") from error
+
+
+@app.post("/api/voxcpm2/adapters/import")
+async def import_voxcpm2_adapter(name: str = Form(...), file: UploadFile = File(...)) -> dict[str, Any]:
+    content = await file.read(VOXCPM2_LORA_MAX_BYTES + 1)
+    if len(content) > VOXCPM2_LORA_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Archiwum LoRA przekracza limit 512 MB.")
+    if not GENERATION_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Silnik audio jest zajęty.")
+    try:
+        try:
+            _validated_hub_snapshot(MODEL_ROOT, "openbmb/VoxCPM2", VOXCPM2_REVISION)
+        except (OSError, RuntimeError, ValueError) as error:
+            raise HTTPException(status_code=409, detail="Najpierw zainstaluj kompletne wagi VoxCPM2.") from error
+        try:
+            adapter_root = validate_voxcpm2_adapter_store(VOXCPM2_ADAPTERS_DIR, MODEL_ROOT / "tts")
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=400, detail=f"Nieprawidłowy katalog adapterów: {error}") from error
+        if shutil.disk_usage(adapter_root.parent).free < len(content) * 2:
+            raise HTTPException(status_code=507, detail="Brakuje wolnego miejsca na adapter LoRA.")
+        with VOXCPM2_ADAPTER_LOCK:
+            try:
+                adapter = import_voxcpm2_lora_archive(content, name, adapter_root)
+            except FileExistsError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            except (OSError, ValueError) as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"adapter": {"id": name, **adapter}, **list_voxcpm2_adapters()}
+    finally:
+        GENERATION_LOCK.release()
+
+
+@app.put("/api/voxcpm2/adapters/active")
+def set_active_voxcpm2_adapter(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    adapter_id = payload.get("adapter_id")
+    if adapter_id is not None and (not isinstance(adapter_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", adapter_id)):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator adaptera.")
+    with JOB_LOCK:
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można zmienić adaptera podczas generowania.")
+        with MODEL_TRANSITION_LOCK:
+            if not GENERATION_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Silnik audio jest zajęty.")
+            try:
+                if MODEL_STATUS.get("engine_id") == "voxcpm2" and MODEL_STATUS.get("status") in {"loaded", "loading", "unloading"}:
+                    raise HTTPException(status_code=409, detail="Wyładuj VoxCPM2 przed zmianą adaptera. Wybór zadziała przy następnym wczytaniu.")
+                if adapter_id is not None:
+                    adapter = inspect_voxcpm2_lora_adapter(VOXCPM2_ADAPTERS_DIR / adapter_id, VOXCPM2_ADAPTERS_DIR)
+                    if adapter.get("state") != "ready":
+                        raise HTTPException(status_code=400, detail=str(adapter.get("error") or "Adapter nie jest gotowy."))
+                with VOXCPM2_ADAPTER_LOCK:
+                    try:
+                        write_voxcpm2_adapter_selection(adapter_id)
+                    except (OSError, ValueError) as error:
+                        raise HTTPException(status_code=400, detail=f"Nie udało się zapisać wyboru adaptera: {error}") from error
+                return list_voxcpm2_adapters()
+            finally:
+                GENERATION_LOCK.release()
+
+
+@app.delete("/api/voxcpm2/adapters/{adapter_id}")
+def delete_voxcpm2_adapter(adapter_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if payload.get("confirm_id") != adapter_id:
+        raise HTTPException(status_code=400, detail="Potwierdź usunięcie, podając identyfikator adaptera.")
+    with JOB_LOCK:
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można usuwać adaptera podczas generowania.")
+        with MODEL_TRANSITION_LOCK:
+            if not GENERATION_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Silnik audio jest zajęty.")
+            try:
+                with MODEL_STATE_LOCK:
+                    if MODEL_STATUS.get("engine_id") == "voxcpm2" and MODEL_STATUS.get("status") in {"loaded", "loading", "unloading"}:
+                        raise HTTPException(status_code=409, detail="Wyładuj VoxCPM2 przed usunięciem adaptera.")
+                with VOXCPM2_ADAPTER_LOCK:
+                    if voxcpm2_adapter_selection() == adapter_id:
+                        raise HTTPException(status_code=409, detail="Najpierw wybierz model bazowy albo inny adapter.")
+                    try:
+                        removed = remove_voxcpm2_lora_adapter(VOXCPM2_ADAPTERS_DIR / adapter_id, VOXCPM2_ADAPTERS_DIR)
+                    except ValueError as error:
+                        raise HTTPException(status_code=400, detail=str(error)) from error
+                return {"status": "removed", "removed_bytes": removed, **list_voxcpm2_adapters()}
+            finally:
+                GENERATION_LOCK.release()
+
+
 def omnivoice_adapter_selection() -> str | None:
     try:
         value = json.loads(OMNIVOICE_ADAPTER_SELECTION_PATH.read_text(encoding="utf-8"))
@@ -7795,13 +7950,22 @@ def load_voxcpm():
             repository = "openbmb/VoxCPM2"
             with interprocess_file_lock(model_repository_lock_path(cache_root, repository)):
                 pinned_snapshot = _validated_hub_snapshot(cache_root, repository, VOXCPM2_REVISION)
-                loaded_model = VoxCPM.from_pretrained(
-                    str(pinned_snapshot),
-                    load_denoiser=False,
-                    optimize=True,
-                    device="cuda",
-                    local_files_only=True,
-                )
+                with VOXCPM2_ADAPTER_LOCK:
+                    adapter_id = voxcpm2_adapter_selection()
+                    adapter_path = None
+                    if adapter_id is not None:
+                        adapter_report = inspect_voxcpm2_lora_adapter(VOXCPM2_ADAPTERS_DIR / adapter_id, VOXCPM2_ADAPTERS_DIR)
+                        if adapter_report.get("state") != "ready":
+                            raise RuntimeError(f"Wybrany adapter VoxCPM2 nie jest gotowy: {adapter_report.get('error') or adapter_report.get('state')}.")
+                        adapter_path = Path(str(adapter_report["path"]))
+                    loaded_model = VoxCPM.from_pretrained(
+                        str(pinned_snapshot),
+                        load_denoiser=False,
+                        optimize=True,
+                        device="cuda",
+                        local_files_only=True,
+                        lora_weights_path=str(adapter_path) if adapter_path is not None else None,
+                    )
         except Exception as error:
             set_model_status("error", last_error=str(error), loaded_at=None, device=None)
             raise
