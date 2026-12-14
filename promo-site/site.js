@@ -113,10 +113,10 @@ const copy = {
     audioReportBody: "Zgłoś brakującą kwestię, wymowę, przycięcie nagrania lub źle dobrany głos.",
     audioReportAction: "Zgłoś błąd audio",
     releaseKicker: "07 <span>·</span> MOD I INSTALACJA",
-    releaseStatus: "INFORMACJE O PUBLIKACJI",
+    releaseStatus: "DOSTĘPNY NA NEXUS MODS",
     releaseTitle: "Ścieżka do<br><em>nowego brzmienia.</em>",
-    releaseBody: "Gotowy mod będzie udostępniony na Nexus Mods. Kiedy strona publikacji będzie dostępna, ten przycisk poprowadzi prosto do pobrania i instrukcji instalacji.",
-    nexusButton: "Publikacja w przygotowaniu",
+    releaseBody: "Pobierz moda i sprawdź instrukcję instalacji na stronie Nexus Mods.",
+    nexusButton: "Zobacz mod na Nexus Mods",
     releaseStepsLabel: "Kolejne etapy projektu",
     stageOneLabel: "ETAP 01",
     stageOneTitle: "Generowanie głosów AI",
@@ -128,8 +128,8 @@ const copy = {
     stageTwoStatus: "W PRZYGOTOWANIU",
     stageThreeLabel: "ETAP 03",
     stageThreeTitle: "Publikacja na Nexus Mods",
-    stageThreeBody: "Pliki i instrukcja pojawią się wraz z wydaniem.",
-    stageThreeStatus: "PO WYDANIU",
+    stageThreeBody: "Mod jest dostępny na stronie Nexus Mods.",
+    stageThreeStatus: "OPUBLIKOWANO",
     supportKicker: "08 <span>·</span> NIECH OPOWIEŚĆ TRWA",
     supportTitle: "Wspieraj <em>niezależną pracę.</em>",
     supportBody: "Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.",
@@ -157,7 +157,7 @@ const copy = {
     visitPage: "Odwiedź stronę",
     linkComingSoon: "Link wkrótce",
     nexusActive: "Zobacz mod na Nexus Mods",
-    nexusStatusActive: "POBIERANIE I INSTRUKCJA"
+    nexusStatusActive: "DOSTĘPNY NA NEXUS MODS"
   },
   en: {
     documentTitle: "Planescape: Torment: Enhanced Edition — Full Polish Audio",
@@ -271,10 +271,10 @@ const copy = {
     audioReportBody: "Report a missing line, pronunciation issue, clipped recording, or mismatched voice.",
     audioReportAction: "Report an audio issue",
     releaseKicker: "07 <span>·</span> MOD AND INSTALLATION",
-    releaseStatus: "RELEASE INFORMATION",
+    releaseStatus: "AVAILABLE ON NEXUS MODS",
     releaseTitle: "The path to<br><em>a new sound.</em>",
-    releaseBody: "The finished mod is planned for release on Nexus Mods. Once its listing is live, this button will lead to the download and installation guide.",
-    nexusButton: "Release in preparation",
+    releaseBody: "Download the mod and read its installation guide on Nexus Mods.",
+    nexusButton: "View the mod on Nexus Mods",
     releaseStepsLabel: "Project milestones",
     stageOneLabel: "STAGE 01",
     stageOneTitle: "AI voice generation",
@@ -286,8 +286,8 @@ const copy = {
     stageTwoStatus: "IN PREPARATION",
     stageThreeLabel: "STAGE 03",
     stageThreeTitle: "Nexus Mods release",
-    stageThreeBody: "Files and installation guide will arrive with the release.",
-    stageThreeStatus: "AFTER RELEASE",
+    stageThreeBody: "The mod is available on Nexus Mods.",
+    stageThreeStatus: "PUBLISHED",
     supportKicker: "08 <span>·</span> KEEP THE STORY ALIVE",
     supportTitle: "Support <em>independent work.</em>",
     supportBody: "If you’d like to help the project grow, you can support the creator through one of these services. Every contribution helps make time for more lines and polish the mod.",
@@ -315,7 +315,7 @@ const copy = {
     visitPage: "Visit page",
     linkComingSoon: "Coming soon",
     nexusActive: "View the mod on Nexus Mods",
-    nexusStatusActive: "DOWNLOAD AND GUIDE"
+    nexusStatusActive: "AVAILABLE ON NEXUS MODS"
   }
 };
 
