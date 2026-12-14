@@ -11,6 +11,7 @@ from typing import Any, Callable
 from app.atomic_files import interprocess_file_lock
 from app.hybrid_dubbing import LocalWhisperTranscriber, model_directory_status
 from app.local_models import remove_managed_model_directory
+from app.model_downloads import download_hub_repository
 
 MODEL_REPOSITORY = "openai/whisper-large-v3-turbo"
 MODEL_REVISION = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
@@ -27,51 +28,17 @@ def download_whisper_model(
     progress: Callable[[dict[str, Any]], None],
     cancelled: threading.Event,
 ) -> None:
-    """Download only the pinned model files to the configured local directory."""
-    from huggingface_hub import hf_hub_download
-    from tqdm.auto import tqdm
-
+    """Download the pinned files to Whisper's managed directory with exact byte progress."""
     model_path.mkdir(parents=True, exist_ok=True)
-    downloaded = 0
-    current_name = ""
-
-    class ProgressBar(tqdm):
-        def __init__(self, *args: Any, **kwargs: Any):
-            nonlocal current_name, downloaded
-            current_name = str(kwargs.get("desc") or "plik modelu")
-            super().__init__(*args, **kwargs)
-            downloaded += int(self.n)
-            report()
-
-        def update(self, n: int = 1) -> Any:
-            nonlocal downloaded
-            if cancelled.is_set():
-                raise RuntimeError("Pobieranie modelu anulowano.")
-            result = super().update(n)
-            downloaded += int(n)
-            report(self.total)
-            return result
-
-    def report(file_total: int | None = None) -> None:
-        progress({
-            "downloaded_bytes": downloaded,
-            "total_bytes": MODEL_APPROX_BYTES,
-            "percent": min(99, round(downloaded / MODEL_APPROX_BYTES * 100)),
-            "current_file": current_name,
-            "file_total_bytes": file_total,
-        })
-
-    for filename in MODEL_FILES:
-        if cancelled.is_set():
-            raise RuntimeError("Pobieranie modelu anulowano.")
-        hf_hub_download(
-            repo_id=MODEL_REPOSITORY,
-            filename=filename,
-            revision=MODEL_REVISION,
-            local_dir=str(model_path),
-            tqdm_class=ProgressBar,
-        )
-    progress({"downloaded_bytes": MODEL_APPROX_BYTES, "total_bytes": MODEL_APPROX_BYTES, "percent": 100, "current_file": "Gotowe"})
+    download_hub_repository(
+        MODEL_REPOSITORY,
+        model_path,
+        progress,
+        cancelled,
+        revision=MODEL_REVISION,
+        destination=model_path,
+        allowed_files=MODEL_FILES,
+    )
 
 
 class AsrModelRuntime:

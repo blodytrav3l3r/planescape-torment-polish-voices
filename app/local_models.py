@@ -9,6 +9,10 @@ from typing import Any
 
 
 MODEL_ORDER = ("voxcpm2", "reverb", "omnivoice", "whisper")
+VOXCPM2_REVISION = "7936080b41163874f38610f46f438e2c0757f9fd"
+REVERB_REVISION = "v1.0.0"
+REVERB_CODEC_REPOSITORY = "eustlb/higgs-audio-v2-tokenizer"
+REVERB_CODEC_REVISION = "0e3a9177c2991016b8e5e17d23aa474ee665bef2"
 MODEL_NAMES = {
     "voxcpm2": ("VoxCPM2", "TTS", "openbmb/VoxCPM2"),
     "reverb": ("Reverb-TTS", "TTS", "software-mansion/Reverb-TTS"),
@@ -26,39 +30,86 @@ def build_model_catalog(
 ) -> list[dict[str, Any]]:
     """Normalize existing engine-specific status into four lightweight cards."""
     runtime_model = runtime.get("model") or {}
+    reverb_cache = dict(cached_models.get(MODEL_NAMES["reverb"][2], {}))
+    reverb_codec = cached_models.get(REVERB_CODEC_REPOSITORY, {})
+    reverb_cache.setdefault("state", "missing")
+    reverb_codec_state = reverb_codec.get("state", "missing")
+    reverb_cache["ready"] = bool(reverb_cache.get("ready") and reverb_codec.get("ready"))
+    reverb_cache["state"] = "ready" if reverb_cache["ready"] else "incomplete" if reverb_cache.get("state") != "missing" or reverb_codec_state != "missing" else "missing"
+    reverb_cache["size_bytes"] = int(reverb_cache.get("size_bytes", 0)) + int(reverb_codec.get("size_bytes", 0))
+    reverb_cache["revisions"] = [*reverb_cache.get("revisions", []), *reverb_codec.get("revisions", [])]
     return [
         _tts_model("voxcpm2", runtime, runtime_model, cached_models),
-        _tts_model("reverb", runtime, runtime_model, cached_models),
+        _tts_model("reverb", runtime, runtime_model, {**cached_models, MODEL_NAMES["reverb"][2]: reverb_cache}),
         _omnivoice_model(runtime.get("selected_engine"), runtime_model, omnivoice),
         _whisper_model(whisper),
     ]
 
 
-def inspect_hub_model(cache_root: Path, repository: str) -> dict[str, Any]:
+def inspect_hub_model(cache_root: Path, repository: str, expected_revision: str | None = None) -> dict[str, Any]:
     """Inspect only a known HF repo directory; never load or scan unrelated cache entries."""
+    try:
+        validate_hub_cache_root(cache_root)
+    except ValueError:
+        return {"path": str(cache_root), "ready": False, "state": "unsafe", "size_bytes": 0, "revisions": []}
     safe_name = "models--" + repository.replace("/", "--")
     repo_path = cache_root.expanduser().absolute() / safe_name
-    if repo_path.is_symlink():
+    if _has_redirect(repo_path):
         return {"path": str(repo_path), "ready": False, "state": "unsafe", "size_bytes": 0, "revisions": []}
     if not repo_path.exists() or not repo_path.is_dir():
         return {"path": str(repo_path), "ready": False, "state": "missing", "size_bytes": 0, "revisions": []}
+    repo_root = repo_path.resolve(strict=True)
     snapshots = repo_path / "snapshots"
     revisions = []
     unique_files: dict[str, int] = {}
     usable_revisions = []
-    if snapshots.is_dir() and not snapshots.is_symlink():
+    unsafe = False
+    blobs = repo_path / "blobs"
+    if (
+        _has_redirect(snapshots)
+        or _has_redirect(blobs)
+        or (snapshots.exists() and not _is_within(snapshots, repo_root))
+        or (blobs.exists() and not _is_within(blobs, repo_root))
+    ):
+        return {"path": str(repo_path), "ready": False, "state": "unsafe", "size_bytes": 0, "revisions": []}
+    try:
+        blobs_root = blobs.resolve(strict=True) if blobs.is_dir() else None
+    except (OSError, RuntimeError):
+        blobs_root = None
+    if snapshots.is_dir():
         for revision_path in snapshots.iterdir():
-            if revision_path.is_symlink() or not revision_path.is_dir():
+            if _has_redirect(revision_path):
+                unsafe = True
+                continue
+            if not _is_within(revision_path, repo_root):
+                unsafe = True
+                continue
+            if not revision_path.is_dir():
                 continue
             revisions.append(revision_path.name)
             revision_files: set[str] = set()
             for parent, directories, files in os.walk(revision_path, followlinks=False):
-                directories[:] = [name for name in directories if not (Path(parent) / name).is_symlink()]
+                safe_directories = []
+                for name in directories:
+                    directory = Path(parent) / name
+                    if _has_redirect(directory) or not _is_within(directory, repo_root):
+                        unsafe = True
+                        continue
+                    safe_directories.append(name)
+                directories[:] = safe_directories
                 for name in files:
                     path = Path(parent) / name
                     try:
                         if path.is_file():
                             resolved = str(path.resolve(strict=True))
+                            resolved_path = Path(resolved)
+                            if _has_redirect(path) and (
+                                blobs_root is None
+                                or not resolved_path.is_relative_to(blobs_root)
+                                or _has_redirect(resolved_path)
+                            ):
+                                unsafe = True
+                                continue
                             unique_files[resolved] = path.stat().st_size
                             revision_files.add(path.relative_to(revision_path).as_posix())
                     except (OSError, RuntimeError):
@@ -67,14 +118,44 @@ def inspect_hub_model(cache_root: Path, repository: str) -> dict[str, Any]:
             has_weights = any(name.lower().endswith((".safetensors", ".bin", ".pt", ".pth")) for name in revision_files)
             if has_config and has_weights:
                 usable_revisions.append(revision_path.name)
-    ready = bool(usable_revisions)
-    state = "ready" if ready else "incomplete" if revisions else "missing"
+    expected_commit = resolve_hub_revision(cache_root, repository, expected_revision) if expected_revision else None
+    if expected_revision and expected_commit is None:
+        refs = repo_path / "refs"
+        if _has_redirect(refs) or _has_redirect(refs / expected_revision) or "/" in expected_revision or "\\" in expected_revision:
+            unsafe = True
+    ready_revisions = usable_revisions if expected_revision is None else [revision for revision in usable_revisions if revision == expected_commit]
+    ready = bool(ready_revisions) and not unsafe
+    state = "unsafe" if unsafe else "ready" if ready else "incomplete" if revisions else "missing"
     return {"path": str(repo_path), "ready": ready, "state": state, "size_bytes": sum(unique_files.values()), "revisions": sorted(revisions)}
+
+
+def resolve_hub_revision(cache_root: Path, repository: str, revision: str) -> str | None:
+    """Resolve a pinned SHA or a safe Hugging Face cache ref without network access."""
+    normalized = revision.lower()
+    if len(normalized) == 40 and all(character in "0123456789abcdef" for character in normalized):
+        return normalized
+    if not revision or "/" in revision or "\\" in revision or revision in {".", ".."}:
+        return None
+    try:
+        validate_hub_cache_root(cache_root)
+    except ValueError:
+        return None
+    repo_path = cache_root.expanduser().absolute() / ("models--" + repository.replace("/", "--"))
+    refs = repo_path / "refs"
+    ref_path = refs / revision
+    if _has_redirect(repo_path) or _has_redirect(refs) or _has_redirect(ref_path):
+        return None
+    try:
+        commit = ref_path.read_text(encoding="utf-8").strip().lower()
+    except (OSError, UnicodeError):
+        return None
+    return commit if len(commit) == 40 and all(character in "0123456789abcdef" for character in commit) else None
 
 
 def remove_hub_model_revisions(cache_root: Path, repository: str, scanner: Any | None = None) -> dict[str, Any]:
     """Delete only snapshots belonging to a known repository via HF's reference-aware cache API."""
-    if repository not in {"openbmb/VoxCPM2", "software-mansion/Reverb-TTS"}:
+    validate_hub_cache_root(cache_root)
+    if repository not in {"openbmb/VoxCPM2", "software-mansion/Reverb-TTS", REVERB_CODEC_REPOSITORY}:
         raise ValueError("Nieznane repozytorium modelu.")
     if scanner is None:
         from huggingface_hub import scan_cache_dir
@@ -127,6 +208,23 @@ def _has_redirect(path: Path) -> bool:
         return True
 
 
+def validate_hub_cache_root(cache_root: Path) -> Path:
+    """Reject a redirected Hub directory before inspecting, downloading, or deleting its contents."""
+    target = cache_root.expanduser().absolute()
+    if _has_redirect(target):
+        raise ValueError("Katalog cache Hugging Face jest dowiązaniem lub punktem przekierowania.")
+    if target.exists() and not target.is_dir():
+        raise ValueError("Katalog cache Hugging Face nie jest katalogiem.")
+    return target
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        return path.resolve(strict=True).is_relative_to(parent)
+    except (OSError, RuntimeError):
+        return False
+
+
 def _tts_model(
     model_id: str,
     runtime: dict[str, Any],
@@ -149,7 +247,7 @@ def _tts_model(
         "path": cache.get("path", ""),
         "size_bytes": int(cache.get("size_bytes", 0)),
         "revision": cache.get("revisions", []),
-        "capabilities": ["load", "unload", "delete"],
+        "capabilities": ["install", "cancel_install", "validate", "load", "unload", "delete"],
     }
 
 
@@ -165,10 +263,11 @@ def _omnivoice_model(selected_engine: str | None, runtime_model: dict[str, Any],
         "state": state,
         "selected": selected_engine == "omnivoice",
         "loaded": loaded,
+        "runtime_ready": bool(model.get("runtime_ready")),
         "path": model.get("path", ""),
         "size_bytes": int(model.get("size_bytes", 0)),
         "revision": model.get("revision", ""),
-        "capabilities": ["install", "validate", "load", "unload", "delete", "lora"],
+        "capabilities": ["install", "cancel_install", "validate", "load", "unload", "delete", "lora"],
     }
 
 
@@ -186,5 +285,5 @@ def _whisper_model(model: dict[str, Any]) -> dict[str, Any]:
         "path": model.get("path", ""),
         "size_bytes": int(model.get("approximate_bytes", 0)),
         "revision": model.get("revision", ""),
-        "capabilities": ["install", "validate", "load", "unload", "delete"],
+        "capabilities": ["install", "cancel_install", "validate", "load", "unload", "delete"],
     }

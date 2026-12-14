@@ -35,6 +35,324 @@ def test_model_catalog_marks_only_current_tts_engine_as_loaded():
     assert {model["id"] for model in catalog if model["loaded"]} == {"reverb", "whisper"}
 
 
+def test_all_models_expose_the_shared_install_workflow():
+    catalog = build_model_catalog(
+        runtime={"selected_engine": "voxcpm2", "model": {"status": "unloaded", "engine_id": "voxcpm2"}},
+        omnivoice={"state": "missing", "path": "models/tts/omnivoice"},
+        whisper={"state": "missing", "path": "models/asr/whisper-large-v3-turbo"},
+        cached_models={},
+    )
+
+    assert all("install" in model["capabilities"] for model in catalog)
+    assert all("validate" in model["capabilities"] for model in catalog)
+
+
+def test_local_model_installer_reports_download_bytes_and_cancels(tmp_path):
+    import threading
+    import time
+
+    from app.local_model_installation import LocalModelInstallManager
+
+    first_chunk = threading.Event()
+    def install(_model_id, progress, cancelled):
+        progress({"stage": "downloading", "downloaded_bytes": 25, "total_bytes": 100, "current_file": "weights.bin"})
+        first_chunk.set()
+        cancelled.wait(2)
+        if cancelled.is_set():
+            raise RuntimeError("Pobieranie modelu anulowano.")
+        progress({"stage": "complete", "downloaded_bytes": 100, "total_bytes": 100, "percent": 100})
+
+    manager = LocalModelInstallManager(install)
+    assert manager.start("voxcpm2")["accepted"] is True
+    assert first_chunk.wait(1)
+    assert manager.snapshot()["downloaded_bytes"] == 25
+    assert manager.start("whisper")["accepted"] is False
+    assert manager.cancel()["accepted"] is True
+
+    deadline = time.monotonic() + 1
+    while manager.snapshot()["status"] == "cancelling" and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    state = manager.snapshot()
+    assert state["status"] == "cancelled"
+    assert state["current_file"] == "weights.bin"
+
+
+def test_hub_download_reports_actual_weighted_network_progress(tmp_path):
+    import threading
+
+    from app.model_downloads import download_hub_repository
+
+    events = []
+
+    class Sibling:
+        def __init__(self, filename, size):
+            self.rfilename = filename
+            self.size = size
+
+    class Api:
+        def model_info(self, repository, revision, files_metadata):
+            assert repository == "openbmb/VoxCPM2"
+            assert revision is None
+            assert files_metadata is True
+            return type("Info", (), {"sha": "c" * 40, "siblings": [Sibling("config.json", 100), Sibling("model.safetensors", 900)]})()
+
+    def downloader(**arguments):
+        progress = arguments["tqdm_class"](total=arguments["filename"] == "config.json" and 100 or 900, desc=arguments["filename"], disable=False)
+        progress.update(progress.total // 2)
+        progress.update(progress.total - progress.n)
+        progress.close()
+        return str(tmp_path / arguments["filename"])
+
+    revision = download_hub_repository(
+        "openbmb/VoxCPM2", tmp_path / "hub", events.append, threading.Event(),
+        api_factory=Api, file_downloader=downloader,
+    )
+
+    assert revision == "c" * 40
+    assert max(event["downloaded_bytes"] for event in events) == 1_000
+    partial = [event for event in events if event.get("percent") == 5]
+    assert partial
+    assert partial[0]["current_file"] == "config.json"
+
+
+def test_hub_download_pins_requested_tag_to_the_resolved_commit(tmp_path):
+    import threading
+
+    from app.model_downloads import download_hub_repository
+    from app.local_models import resolve_hub_revision
+
+    commit = "a" * 40
+
+    class Api:
+        def model_info(self, *_args, **_kwargs):
+            sibling = type("Sibling", (), {"rfilename": "config.json", "size": 1})()
+            return type("Info", (), {"sha": commit, "siblings": [sibling]})()
+
+    download_hub_repository(
+        "software-mansion/Reverb-TTS", tmp_path, lambda _event: None, threading.Event(),
+        revision="v1.0.0", allowed_files=("config.json",), required_files=("config.json",),
+        api_factory=Api, file_downloader=lambda **_kwargs: "cached",
+    )
+
+    assert resolve_hub_revision(tmp_path, "software-mansion/Reverb-TTS", "v1.0.0") == commit
+
+
+def test_hub_download_stops_when_cancelled_during_file_transfer(tmp_path):
+    import threading
+
+    from app.model_downloads import download_hub_repository
+
+    cancelled = threading.Event()
+
+    class Api:
+        def model_info(self, *_args, **_kwargs):
+            sibling = type("Sibling", (), {"rfilename": "model.safetensors", "size": 100})()
+            return type("Info", (), {"sha": "e" * 40, "siblings": [sibling]})()
+
+    def downloader(**arguments):
+        bar = arguments["tqdm_class"](total=100, desc="model.safetensors", disable=False)
+        bar.update(10)
+        cancelled.set()
+        bar.update(1)
+
+    try:
+        download_hub_repository("openbmb/VoxCPM2", tmp_path, lambda _event: None, cancelled, api_factory=Api, file_downloader=downloader)
+    except RuntimeError as error:
+        assert "anulowano" in str(error)
+    else:
+        raise AssertionError("Pobieranie powinno zostać przerwane po sygnale anulowania.")
+
+
+def test_hub_download_rejects_oversized_repository_before_network_transfer(tmp_path):
+    import threading
+
+    from app.model_downloads import download_hub_repository
+
+    class Api:
+        def model_info(self, *_args, **_kwargs):
+            sibling = type("Sibling", (), {"rfilename": "model.safetensors", "size": 8 * 1024**3})()
+            return type("Info", (), {"sha": "f" * 40, "siblings": [sibling]})()
+
+    called = []
+    try:
+        download_hub_repository(
+            "openbmb/VoxCPM2", tmp_path, lambda _event: None, threading.Event(),
+            api_factory=Api, file_downloader=lambda **_kwargs: called.append(True),
+        )
+    except RuntimeError as error:
+        assert "limit" in str(error).lower() or "rozmiar" in str(error).lower()
+    else:
+        raise AssertionError("Repozytorium ponad limit nie powinno być pobierane.")
+    assert not called
+
+
+def test_hub_download_checks_free_disk_space_before_transfer(monkeypatch, tmp_path):
+    import threading
+    import pytest
+
+    from app import model_downloads
+    from app.model_downloads import download_hub_repository
+
+    class Api:
+        def model_info(self, *_args, **_kwargs):
+            sibling = type("Sibling", (), {"rfilename": "config.json", "size": 1})()
+            return type("Info", (), {"sha": "d" * 40, "siblings": [sibling]})()
+
+    monkeypatch.setattr(model_downloads.shutil, "disk_usage", lambda _path: type("Usage", (), {"free": 1})())
+    called = []
+    with pytest.raises(RuntimeError, match="wolnego miejsca"):
+        download_hub_repository(
+            "openbmb/VoxCPM2", tmp_path, lambda _event: None, threading.Event(),
+            api_factory=Api, file_downloader=lambda **_kwargs: called.append(True),
+        )
+    assert not called
+
+
+def test_hub_download_rejects_unsafe_file_names(tmp_path):
+    import threading
+
+    from app.model_downloads import download_hub_repository
+
+    class Api:
+        def model_info(self, *_args, **_kwargs):
+            sibling = type("Sibling", (), {"rfilename": "../outside.bin", "size": 10})()
+            return type("Info", (), {"sha": "1" * 40, "siblings": [sibling]})()
+
+    try:
+        download_hub_repository("openbmb/VoxCPM2", tmp_path, lambda _event: None, threading.Event(), api_factory=Api)
+    except RuntimeError as error:
+        assert "ścież" in str(error).lower() or "path" in str(error).lower()
+    else:
+        raise AssertionError("Niebezpieczna ścieżka pliku powinna zostać odrzucona.")
+
+
+def test_hub_model_inspection_rejects_snapshot_symlinks_outside_blob_store(tmp_path):
+    import pytest
+
+    from app.local_models import inspect_hub_model
+
+    repo = tmp_path / "models--openbmb--VoxCPM2"
+    snapshot = repo / "snapshots" / "revision"
+    blobs = repo / "blobs"
+    snapshot.mkdir(parents=True)
+    blobs.mkdir()
+    (blobs / "weights").write_bytes(b"weights")
+    outside = tmp_path / "outside-config.json"
+    outside.write_text("{}", encoding="utf-8")
+    try:
+        (snapshot / "config.json").symlink_to(outside)
+    except OSError:
+        pytest.skip("System nie pozwala tworzyć dowiązań w katalogu testowym.")
+    (snapshot / "model.safetensors").write_bytes(b"weights")
+
+    assert inspect_hub_model(tmp_path, "openbmb/VoxCPM2")["state"] == "unsafe"
+
+
+def test_hub_model_inspection_rejects_snapshot_directory_redirects(tmp_path, monkeypatch):
+    from pathlib import Path
+    from app.local_models import inspect_hub_model
+
+    repo = tmp_path / "models--openbmb--VoxCPM2"
+    snapshots = repo / "snapshots"
+    snapshots.mkdir(parents=True)
+    redirected_revision = snapshots / "redirected"
+    redirected_revision.mkdir()
+    (redirected_revision / "config.json").write_text("{}", encoding="utf-8")
+    (redirected_revision / "model.safetensors").write_bytes(b"weights")
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == redirected_revision, raising=False)
+
+    assert inspect_hub_model(tmp_path, "openbmb/VoxCPM2")["state"] == "unsafe"
+
+
+def test_hub_cache_root_redirect_blocks_inspection_and_deletion(tmp_path, monkeypatch):
+    from pathlib import Path
+    import pytest
+
+    from app.local_models import inspect_hub_model, remove_hub_model_revisions
+
+    cache_root = tmp_path / "hub"
+    cache_root.mkdir()
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == cache_root, raising=False)
+
+    assert inspect_hub_model(cache_root, "openbmb/VoxCPM2")["state"] == "unsafe"
+    with pytest.raises(ValueError, match="cache Hugging Face"):
+        remove_hub_model_revisions(cache_root, "openbmb/VoxCPM2", scanner=lambda *_args: None)
+
+
+def test_hub_download_rejects_redirected_cache_root_before_network_access(tmp_path, monkeypatch):
+    import threading
+    from pathlib import Path
+    import pytest
+
+    from app.model_downloads import download_hub_repository
+
+    cache_root = tmp_path / "hub"
+    cache_root.mkdir()
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == cache_root, raising=False)
+    class Api:
+        def model_info(self, *_args, **_kwargs):
+            raise AssertionError("Nie należy łączyć się z siecią dla przekierowanego cache.")
+
+    with pytest.raises(ValueError, match="cache Hugging Face"):
+        download_hub_repository("openbmb/VoxCPM2", cache_root, lambda _event: None, threading.Event(), api_factory=Api)
+
+
+def test_install_phase_progress_waits_for_current_phase_total():
+    from app.server import _aggregate_install_phase_progress
+
+    mapped = _aggregate_install_phase_progress(
+        phases=[{"downloaded": 1_000, "total": 1_000, "files": 1}],
+        phase={"downloaded": 100, "total": None, "files": 0},
+        phase_index=1,
+        phase_weights=(0.45, 0.55),
+        event={"stage": "downloading", "downloaded_bytes": 100, "percent": None},
+    )
+
+    assert mapped["total_bytes"] is None
+    assert mapped["percent"] is None
+
+
+def test_model_loader_requires_a_complete_pinned_snapshot(monkeypatch, tmp_path):
+    import pytest
+
+    monkeypatch.setattr(server, "inspect_hub_model", lambda *_args, **_kwargs: {"ready": False, "state": "unsafe"})
+
+    with pytest.raises(RuntimeError, match="unsafe"):
+        server._validated_hub_snapshot(tmp_path, "openbmb/VoxCPM2", "a" * 40)
+
+
+def test_hub_model_inspection_requires_the_requested_revision(tmp_path):
+    from app.local_models import inspect_hub_model
+
+    repo = tmp_path / "models--software-mansion--Reverb-TTS"
+    commit = "b" * 40
+    snapshot = repo / "snapshots" / commit
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (snapshot / "model.safetensors").write_bytes(b"weights")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "v1.0.0").write_text(commit, encoding="utf-8")
+
+    assert inspect_hub_model(tmp_path, "software-mansion/Reverb-TTS", expected_revision="v1.0.0")["ready"] is True
+    assert inspect_hub_model(tmp_path, "software-mansion/Reverb-TTS", expected_revision="other-tag")["ready"] is False
+
+
+def test_active_local_model_installation_blocks_generation_and_model_load(monkeypatch):
+    class Manager:
+        def snapshot(self):
+            return {"status": "downloading", "model_id": "omnivoice"}
+
+    monkeypatch.setattr(server, "LOCAL_MODEL_INSTALL_MANAGER", Manager())
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    generation = client.post("/api/generation", json={})
+    loading = client.post("/api/model/load")
+
+    assert generation.status_code == 409
+    assert loading.status_code == 409
+
+
 def test_hub_cache_does_not_mark_a_partial_snapshot_ready(tmp_path):
     from app.local_models import inspect_hub_model
 
@@ -57,7 +375,7 @@ def test_local_models_endpoint_reads_existing_status_without_loading_models(monk
     monkeypatch.setattr(server, "runtime_snapshot", lambda: {"selected_engine": "voxcpm2", "model": {"status": "unloaded", "engine_id": "voxcpm2"}})
     monkeypatch.setattr(server, "omnivoice_model_snapshot", lambda: {"state": "missing", "path": str(tmp_path / "omnivoice"), "size_bytes": 0})
     monkeypatch.setattr(server, "_asr_runtime", lambda: Whisper())
-    monkeypatch.setattr(server, "inspect_hub_model", lambda _root, repository: {"ready": repository.endswith("VoxCPM2"), "path": str(tmp_path / repository), "size_bytes": 1, "revisions": []})
+    monkeypatch.setattr(server, "inspect_hub_model", lambda _root, repository, expected_revision=None: {"ready": repository.endswith("VoxCPM2"), "path": str(tmp_path / repository), "size_bytes": 1, "revisions": []})
     client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
 
     response = client.get("/api/local-models")
@@ -77,6 +395,31 @@ def test_local_models_tab_exposes_four_model_cards_and_one_detail_panel():
     assert 'id="localModelDetail"' in html
     assert 'id="omnivoiceManagerMount"' in html
     assert 'id="whisperModelMount"' in html
+    assert 'id="localModelInstallPanel"' in html
+    assert 'id="localModelInstallProgress"' in html
+
+
+def test_local_model_install_routes_use_the_same_model_job(monkeypatch):
+    class Manager:
+        def start(self, model_id):
+            return {"accepted": True, "job": {"model_id": model_id, "status": "preparing"}}
+
+        def cancel(self, model_id):
+            return {"accepted": True, "job": {"model_id": model_id, "status": "cancelling"}}
+
+    monkeypatch.setattr(server, "LOCAL_MODEL_INSTALL_MANAGER", Manager())
+    monkeypatch.setattr(server, "MODEL_STATUS", {"status": "unloaded", "engine_id": "voxcpm2"})
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    started = client.post("/api/local-models/reverb/install")
+    cancelled = client.post("/api/local-models/reverb/install/cancel")
+    invalid = client.post("/api/local-models/unknown/install")
+
+    assert started.status_code == 200
+    assert started.json()["job"]["model_id"] == "reverb"
+    assert cancelled.status_code == 200
+    assert cancelled.json()["job"]["status"] == "cancelling"
+    assert invalid.status_code == 404
 
 
 def test_omnivoice_adapter_selection_is_global_persistent_and_requires_unloaded_model(monkeypatch, tmp_path):

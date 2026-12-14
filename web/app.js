@@ -4,6 +4,8 @@ const ui = {
   activeTab: "dialogues",
   localModelId: "voxcpm2",
   localModels: [],
+  localModelInstallJob: null,
+  localModelInstallTimer: 0,
   localModelsRequestId: 0,
   hybridPage: 1,
   hybridPages: 1,
@@ -1381,6 +1383,9 @@ const LOCAL_MODEL_STATE_LABELS = Object.freeze({
   error: "Błąd",
 });
 
+const LOCAL_MODEL_INSTALL_ACTIVE_STATES = Object.freeze(["preparing", "installing_runtime", "metadata", "downloading", "verifying", "cancelling"]);
+const LOCAL_MODEL_INSTALL_STATE_LABELS = Object.freeze({ preparing: "Przygotowywanie", installing_runtime: "Instalowanie środowiska", metadata: "Pobieranie informacji o plikach", downloading: "Pobieranie z sieci", verifying: "Sprawdzanie plików", cancelling: "Anulowanie", cancelled: "Anulowano", complete: "Gotowe", error: "Błąd instalacji" });
+
 const LOCAL_MODEL_PURPOSES = Object.freeze({
   voxcpm2: "Generuje polskie kwestie i próbki głosu; obsługuje projektowanie głosu oraz sterowanie wykonaniem.",
   reverb: "Tworzy mowę na podstawie próbki referencyjnej i jej dokładnej transkrypcji, zachowując barwę głosu.",
@@ -1390,24 +1395,24 @@ const LOCAL_MODEL_PURPOSES = Object.freeze({
 
 const LOCAL_MODEL_GUIDANCE = Object.freeze({
   voxcpm2: {
-    summary: "Wagi VoxCPM2 są przechowywane we współdzielonym cache Hugging Face aplikacji. Wczytywanie używa plików lokalnych, więc pobierz brakujące wagi do tego samego cache.",
-    steps: ["Źródło: repozytorium openbmb/VoxCPM2 na Hugging Face.", "Lokalny katalog repozytorium: models/cache/huggingface/hub/models--openbmb--VoxCPM2.", "Uruchom polecenie w PowerShell, aby Hugging Face zapisał model we wspólnym katalogu aplikacji; nie rozpakowuj luźnych plików bezpośrednio do katalogu cache.", "Po pobraniu odśwież status i wczytaj model."],
+    summary: "Użyj przycisku „Pobierz i zainstaluj model”. Aplikacja pobiera przypiętą rewizję do wspólnego cache Hugging Face, pokazuje postęp i sprawdza kompletność przed wczytaniem.",
+    steps: ["Źródło: oficjalne repozytorium openbmb/VoxCPM2 na Hugging Face.", "Pliki trafiają do wspólnego katalogu cache modeli aplikacji.", "Przerwane pobieranie można wznowić; inne modele w cache pozostają nietknięte."],
   },
   reverb: {
-    summary: "Reverb-TTS korzysta ze współdzielonego cache Hugging Face aplikacji. Przy wczytywaniu brakujące wagi są pobierane z oficjalnego repozytorium; potem silnik może używać lokalnej kopii.",
-    steps: ["Źródło: repozytorium software-mansion/Reverb-TTS na Hugging Face.", "Lokalny katalog repozytorium: models/cache/huggingface/hub/models--software-mansion--Reverb-TTS.", "Pełną ścieżkę na tym komputerze pokazuje Lokalizacja wag powyżej."],
+    summary: "Użyj tego samego przycisku pobierania i walidacji. Aplikacja zapisuje Reverb-TTS we wspólnym cache Hugging Face i zachowuje wznowienie niepełnego pobierania.",
+    steps: ["Źródło: oficjalne repozytorium software-mansion/Reverb-TTS na Hugging Face.", "Pliki trafiają do wspólnego katalogu cache modeli aplikacji.", "Licencja wag Reverb-TTS pozostaje CC BY-NC 4.0."],
   },
   omnivoice: {
-    summary: "Najprościej wybierz „Zainstaluj model i środowisko” w panelu OmniVoice poniżej. Aplikacja pobiera przypiętą wersję z oficjalnego Hugging Face do katalogu wag powyżej i instaluje zależności w oddzielnym środowisku. Po pobraniu model działa lokalnie.",
-    steps: ["Ręcznie pobierz pliki z oficjalnej karty Hugging Face i umieść je bezpośrednio w katalogu wag: config.json, model.safetensors, tokenizer.json, tokenizer_config.json oraz folder audio_tokenizer/.", "Kliknij „Sprawdź pliki ręczne”, aby zweryfikować kompletność instalacji.", "Środowisko Pythona: .tools/venvs/omnivoice. Adaptery LoRA: models/tts/omnivoice-adapters/<nazwa>/; importuj je jako ZIP w sekcji Adaptery OmniVoice."],
+    summary: "Wspólny instalator pobiera przypięte wagi OmniVoice i przygotowuje izolowane środowisko Pythona. Obie części mają status i postęp w jednym panelu.",
+    steps: ["Źródło wag: oficjalna karta k2-fsa/OmniVoice na Hugging Face.", "Wagi trafiają do models/tts/omnivoice, a środowisko pozostaje w .tools/venvs/omnivoice.", "Adaptery LoRA: models/tts/omnivoice-adapters/<nazwa>/; importuj je jako ZIP w sekcji Adaptery OmniVoice."],
     links: [
       ["Oficjalne pliki modelu", "https://huggingface.co/k2-fsa/OmniVoice/tree/main"],
       ["Instrukcja i kod OmniVoice", "https://github.com/k2-fsa/OmniVoice"],
     ],
   },
   whisper: {
-    summary: "Whisper jest osobnym modelem rozpoznawania mowy. Pobierz go przyciskiem „Pobierz model” w sekcji modelu ASR na zakładce Dubbing hybrydowy; komplet plików zapisze się w lokalizacji wskazanej powyżej.",
-    steps: ["Źródło: repozytorium openai/whisper-large-v3-turbo na Hugging Face.", "Katalog aplikacji: models/asr/whisper-large-v3-turbo.", "Pobieranie odbywa się na tym komputerze; po jego zakończeniu rozpoznawanie działa lokalnie."],
+    summary: "Whisper jest instalowany tym samym panelem. Aplikacja pobiera przypięte pliki do lokalnego katalogu ASR, pokazuje rzeczywiste pobrane bajty i sprawdza kompletność.",
+    steps: ["Źródło: oficjalne repozytorium openai/whisper-large-v3-turbo na Hugging Face.", "Katalog aplikacji: models/asr/whisper-large-v3-turbo.", "Po zakończeniu rozpoznawanie działa lokalnie."],
   },
 });
 
@@ -1427,9 +1432,11 @@ async function refreshLocalModels() {
   const response = await api("/api/local-models");
   if (requestId !== ui.localModelsRequestId) return;
   ui.localModels = response.models || [];
+  ui.localModelInstallJob = response.installation || null;
   byId("localModelRootPath").textContent = response.models_root || localizedText("Nie ustalono ścieżki");
   renderLocalModelCards();
   renderLocalModelDetail();
+  scheduleLocalModelInstallRefresh();
 }
 
 function renderLocalModelCards() {
@@ -1451,7 +1458,8 @@ function renderLocalModelCards() {
     purpose.textContent = localizedText(LOCAL_MODEL_PURPOSES[model.id]);
     const state = document.createElement("span");
     state.className = "local-model-card-state";
-    state.textContent = localizedText(model.loaded ? "Wczytany do pamięci" : LOCAL_MODEL_STATE_LABELS[model.state] || "Sprawdzam…");
+    const installState = model.installation?.status;
+    state.textContent = localizedText(LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(installState) ? LOCAL_MODEL_INSTALL_STATE_LABELS[installState] : model.loaded ? "Wczytany do pamięci" : LOCAL_MODEL_STATE_LABELS[model.state] || "Sprawdzam…");
     const size = document.createElement("small");
     size.textContent = Number(model.size_bytes) > 0 ? formatGigabytes(model.size_bytes) : localizedText("Brak lokalnych wag");
     const path = document.createElement("small");
@@ -1500,27 +1508,148 @@ function renderLocalModelDetail() {
   const actions = byId("localModelDetailActions");
   actions.replaceChildren();
   addLocalModelCopyPathAction(actions, model);
-  if (model.kind === "ASR") {
-    byId("omnivoiceManager").hidden = true;
-    byId("hybridModelSection").hidden = false;
-    refreshAsrModel().catch(() => {});
-    addLocalModelDeleteAction(actions, model);
-    return;
-  }
   byId("hybridModelSection").hidden = true;
   byId("omnivoiceManager").hidden = model.id !== "omnivoice";
   if (model.id === "omnivoice") {
     refreshOmniVoiceModel().catch(() => {});
     refreshOmniVoiceAdapters().catch((error) => showToast(error.message, true));
   }
-  const action = document.createElement("button");
-  action.type = "button";
-  action.className = "button button-primary";
-  action.textContent = localizedText(model.loaded ? "Zwolnij model" : model.selected ? "Wczytaj model" : "Ustaw jako silnik i wczytaj");
-  action.disabled = !model.loaded && model.state !== "ready";
-  action.addEventListener("click", () => runLocalModelAction(model));
-  actions.append(action);
-  if (model.id !== "omnivoice") addLocalModelDeleteAction(actions, model);
+  if (model.id === "whisper") refreshAsrModel().catch(() => {});
+  renderLocalModelInstallPanel(model);
+  const activeInstallation = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(ui.localModelInstallJob?.status) ? ui.localModelInstallJob : null;
+  const installation = activeInstallation || model.installation;
+  const installing = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(installation?.status);
+  const needsInstall = ["missing", "incomplete", "error", "cancelled"].includes(model.state) || (model.id === "omnivoice" && !model.runtime_ready);
+  if (needsInstall && !installing && model.state !== "unsafe") {
+    const install = document.createElement("button");
+    install.type = "button";
+    install.className = "button button-primary";
+    install.textContent = localizedText(installation?.status === "error" || installation?.status === "cancelled" ? "Ponów instalację" : "Pobierz i zainstaluj model");
+    install.addEventListener("click", () => startLocalModelInstallation(model));
+    actions.append(install);
+  }
+  const validate = document.createElement("button");
+  validate.type = "button";
+  validate.className = "button button-quiet";
+  validate.textContent = localizedText("Sprawdź pliki modelu");
+  validate.disabled = installing || model.loaded;
+  validate.addEventListener("click", () => validateLocalModel(model));
+  actions.append(validate);
+  if (model.state === "ready" || model.state === "loaded") {
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "button button-quiet";
+    action.textContent = localizedText(model.loaded ? "Zwolnij model" : model.selected ? "Wczytaj model" : "Ustaw jako silnik i wczytaj");
+    action.disabled = installing;
+    action.addEventListener("click", () => runLocalModelAction(model));
+    actions.append(action);
+  }
+  addLocalModelDeleteAction(actions, model);
+}
+
+function renderLocalModelInstallPanel(model) {
+  const panel = byId("localModelInstallPanel");
+  const activeJob = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(ui.localModelInstallJob?.status) ? ui.localModelInstallJob : null;
+  const installation = activeJob || (model.installation?.model_id === model.id ? model.installation : null);
+  if (!installation || installation.status === "idle") {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const targetModel = ui.localModels.find((item) => item.id === installation.model_id);
+  byId("localModelInstallTitle").textContent = `${localizedText("Instalacja modelu")}${targetModel ? ` · ${targetModel.name}` : ""}`;
+  const state = installation.status || "preparing";
+  const stage = installation.stage || state;
+  byId("localModelInstallState").textContent = localizedText(LOCAL_MODEL_INSTALL_STATE_LABELS[state] || LOCAL_MODEL_INSTALL_STATE_LABELS[stage] || "Przygotowywanie");
+  byId("localModelInstallMessage").textContent = installation.error || installation.message || "";
+  byId("localModelInstallFile").textContent = installation.current_file || "";
+  const downloaded = Number(installation.downloaded_bytes);
+  const total = Number(installation.total_bytes);
+  byId("localModelInstallBytes").textContent = Number.isFinite(total) && total > 0
+    ? `${formatInstallBytes(downloaded)} / ${formatInstallBytes(total)}`
+    : downloaded > 0 ? `${formatInstallBytes(downloaded)} ${localizedText("pobrano")}` : "";
+  const progress = byId("localModelInstallProgress");
+  const progressValue = Number(installation.progress);
+  const determinate = Number.isFinite(progressValue) && LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(state);
+  progress.dataset.indeterminate = String(!determinate && LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(state));
+  progress.setAttribute("aria-valuetext", determinate ? `${Math.round(progressValue)}%` : byId("localModelInstallState").textContent);
+  if (determinate) {
+    progress.setAttribute("aria-valuenow", String(Math.round(progressValue)));
+    byId("localModelInstallProgressBar").style.width = `${Math.max(0, Math.min(100, progressValue))}%`;
+  } else if (state === "complete") {
+    progress.setAttribute("aria-valuenow", "100");
+    byId("localModelInstallProgressBar").style.width = "100%";
+  } else {
+    progress.removeAttribute("aria-valuenow");
+    byId("localModelInstallProgressBar").style.width = "0%";
+  }
+  const cancel = byId("localModelInstallCancel");
+  cancel.hidden = !LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(state);
+  cancel.disabled = state === "cancelling";
+  cancel.textContent = localizedText(state === "cancelling" ? "Anulowanie…" : "Anuluj instalację");
+  cancel.onclick = () => cancelLocalModelInstallation(targetModel || model);
+}
+
+function formatInstallBytes(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toLocaleString(currentLocale(), { maximumFractionDigits: 2 })} GB`;
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toLocaleString(currentLocale(), { maximumFractionDigits: 1 })} MB`;
+  return `${Math.round(bytes / 1024).toLocaleString(currentLocale())} kB`;
+}
+
+async function startLocalModelInstallation(model) {
+  try {
+    const result = await api(`/api/local-models/${encodeURIComponent(model.id)}/install`, { method: "POST" });
+    ui.localModelInstallJob = result.job;
+    ui.localModels = ui.localModels.map((item) => item.id === model.id ? { ...item, installation: result.job } : item);
+    renderLocalModelCards();
+    renderLocalModelDetail();
+    scheduleLocalModelInstallRefresh();
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function cancelLocalModelInstallation(model) {
+  try {
+    const result = await api(`/api/local-models/${encodeURIComponent(model.id)}/install/cancel`, { method: "POST" });
+    ui.localModelInstallJob = result.job;
+    ui.localModels = ui.localModels.map((item) => item.id === model.id ? { ...item, installation: result.job } : item);
+    renderLocalModelCards();
+    renderLocalModelDetail();
+    scheduleLocalModelInstallRefresh();
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+function scheduleLocalModelInstallRefresh() {
+  window.clearTimeout(ui.localModelInstallTimer);
+  if (!LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(ui.localModelInstallJob?.status)) return;
+  ui.localModelInstallTimer = window.setTimeout(async () => {
+    try {
+      const job = await api("/api/local-models/install");
+      ui.localModelInstallJob = job;
+      ui.localModels = ui.localModels.map((item) => item.id === job.model_id ? { ...item, installation: job } : item);
+      renderLocalModelCards();
+      if (ui.activeTab === "local-models") renderLocalModelDetail();
+      if (LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(job.status)) scheduleLocalModelInstallRefresh();
+      else if (ui.activeTab === "local-models") await refreshLocalModels();
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  }, 900);
+}
+
+async function validateLocalModel(model) {
+  try {
+    if (model.id === "omnivoice") await api("/api/omnivoice/model/validate", { method: "POST" });
+    if (model.id === "whisper") await refreshAsrModel();
+    await refreshLocalModels();
+    showToast(localizedText("Sprawdzenie plików modelu zakończone."));
+  } catch (error) {
+    showToast(error.message, true);
+  }
 }
 
 function renderLocalModelDownloadInfo(model) {
@@ -1535,15 +1664,8 @@ function renderLocalModelDownloadInfo(model) {
   });
   const commandPanel = byId("localModelDownloadCommand");
   const commandText = byId("localModelDownloadCommandText");
-  if (model.id === "voxcpm2" && model.path) {
-    const cacheRoot = model.path.replace(/[\\/]+models--[^\\/]+$/, "");
-    const hfHome = cacheRoot.replace(/[\\/]+hub$/, "").replace(/'/g, "''");
-    commandText.textContent = `$env:HF_HOME = '${hfHome}'; hf download openbmb/VoxCPM2`;
-    commandPanel.hidden = false;
-  } else {
-    commandText.textContent = "";
-    commandPanel.hidden = true;
-  }
+  commandText.textContent = "";
+  commandPanel.hidden = true;
   const links = byId("localModelSourceLinks");
   links.replaceChildren();
   const sourceLinks = [...(LOCAL_MODEL_SOURCE_LINKS[model.id] || []), ...(guidance.links || [])];
@@ -1589,7 +1711,7 @@ function addLocalModelDeleteAction(actions, model) {
   remove.type = "button";
   remove.className = "button button-danger";
   remove.textContent = "Usuń wagi modelu";
-  remove.disabled = model.loaded || ["loading", "downloading", "transcribing", "unloading"].includes(model.state);
+  remove.disabled = model.loaded || LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(ui.localModelInstallJob?.status) || LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(model.installation?.status) || ["loading", "downloading", "transcribing", "unloading"].includes(model.state);
   remove.addEventListener("click", () => deleteLocalModel(model));
   actions.append(remove);
 }
@@ -1612,7 +1734,11 @@ async function deleteLocalModel(model) {
 
 async function runLocalModelAction(model) {
   try {
-    if (model.kind === "ASR") return;
+    if (model.kind === "ASR") {
+      await changeAsrModel(model.loaded ? "unload" : "load");
+      await Promise.all([refreshAsrModel(), refreshLocalModels()]);
+      return;
+    }
     if (model.loaded) {
       await api("/api/model", { method: "DELETE" });
     } else {

@@ -59,7 +59,9 @@ from app.audio_storage import DEFAULT_AUDIO_OUTPUT_PROFILE, convert_audio_file, 
 from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 from app.omnivoice_model import LORA_ARCHIVE_MAX_BYTES, OMNIVOICE_REPOSITORY, OMNIVOICE_REVISION, import_lora_adapter_archive, inspect_lora_adapter, inspect_model, remove_lora_adapter, remove_lora_adapter_store, remove_model_files, validate_lora_adapter_store, validate_lora_adapter_store_removal, validate_removal_target, validate_runtime_target, validate_staging_target
 from app.omnivoice_runtime import OmniVoiceAdapter, OmniVoiceWorker
-from app.local_models import build_model_catalog, inspect_hub_model, remove_hub_model_revisions
+from app.local_models import REVERB_CODEC_REPOSITORY, REVERB_CODEC_REVISION, REVERB_REVISION, VOXCPM2_REVISION, build_model_catalog, inspect_hub_model, remove_hub_model_revisions, resolve_hub_revision, validate_hub_cache_root
+from app.local_model_installation import ACTIVE_INSTALL_STATES, LocalModelInstallManager
+from app.model_downloads import download_hub_repository, model_repository_lock_path
 
 
 TEST_CONFIG_PATH = os.environ.get("PST_TEST_CONFIG_PATH")
@@ -105,7 +107,6 @@ DEFAULT_VOICE_CONTROLS = {"mode": "controlled", "accent": "polish", "pitch": "na
 DEFAULT_GLOBAL_INFERENCE_STEPS = 30
 VOICE_QUALITY_VERSION = 7
 TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS", "omnivoice": "OmniVoice"}
-REVERB_REVISION = "v1.0.0"
 MAX_SAMPLE_TEXT = 1200
 MAX_VOICE_DESCRIPTION = 500
 MAX_PREVIEW_TEXT = 240
@@ -556,6 +557,7 @@ MODEL_STATE_LOCK = threading.RLock()
 GENERATION_LOCK = threading.Lock()
 AUDIO_QUALITY_LOCK = threading.Lock()
 MODEL_TRANSITION_LOCK = threading.Lock()
+LOCAL_MODEL_OPERATION_LOCK = threading.RLock()
 RUNTIME_STATS_LOCK = threading.Lock()
 GPU_STATS_LOCK = threading.Lock()
 GPU_STATS_CACHE: dict[str, Any] = {"available": None, "name": None, "total_bytes": None, "free_bytes": None, "allocated_bytes": None, "reserved_bytes": None, "error": None}
@@ -4425,24 +4427,25 @@ def game_dubbing_status() -> dict[str, Any]:
 
 @app.post("/api/game-dubbing/model/install")
 def install_game_dubbing_model() -> dict[str, Any]:
-    result = _asr_runtime().start_download()
-    if not result["accepted"] and result.get("state") == "error":
-        raise HTTPException(status_code=503, detail=_asr_runtime().status().get("error") or "Nie można rozpocząć instalacji modelu.")
+    result = install_local_model("whisper")
     return {**result, "model": _asr_runtime().status()}
 
 
 @app.post("/api/game-dubbing/model/cancel")
 def cancel_game_dubbing_model_install() -> dict[str, Any]:
-    result = _asr_runtime().cancel_download()
+    result = cancel_local_model_installation("whisper")
     return {**result, "model": _asr_runtime().status()}
 
 
 @app.post("/api/game-dubbing/model/load")
 def load_game_dubbing_model() -> dict[str, Any]:
-    result = _asr_runtime().start_load()
-    if not result["accepted"] and result.get("state") == "missing":
-        raise HTTPException(status_code=409, detail="Najpierw pobierz lokalny model Whisper.")
-    return {**result, "model": _asr_runtime().status()}
+    with LOCAL_MODEL_OPERATION_LOCK:
+        if LOCAL_MODEL_INSTALL_MANAGER.snapshot().get("status") in ACTIVE_INSTALL_STATES:
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji modelu przed wczytaniem Whisper.")
+        result = _asr_runtime().start_load()
+        if not result["accepted"] and result.get("state") == "missing":
+            raise HTTPException(status_code=409, detail="Najpierw pobierz lokalny model Whisper.")
+        return {**result, "model": _asr_runtime().status()}
 
 
 @app.post("/api/game-dubbing/model/unload")
@@ -6700,6 +6703,13 @@ def review_lines_bulk(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 @app.post("/api/generation")
 def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    with LOCAL_MODEL_OPERATION_LOCK:
+        if LOCAL_MODEL_INSTALL_MANAGER.snapshot().get("status") in ACTIVE_INSTALL_STATES:
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji modelu przed generowaniem.")
+        return _start_generation(payload)
+
+
+def _start_generation(payload: dict[str, Any]) -> dict[str, Any]:
     with JOB_LOCK:
         with MODEL_STATE_LOCK:
             if MODEL_STATUS["status"] == "unloading":
@@ -6985,27 +6995,200 @@ def get_runtime_status() -> dict[str, Any]:
     return runtime_snapshot()
 
 
+def _aggregate_install_phase_progress(
+    phases: list[dict[str, Any]],
+    phase: dict[str, Any],
+    phase_index: int,
+    phase_weights: tuple[float, ...],
+    event: dict[str, Any],
+) -> dict[str, Any]:
+    downloaded = sum(item["downloaded"] for item in phases) + phase["downloaded"]
+    total = None
+    if phase.get("total") and all(item.get("total") for item in phases):
+        total = sum(item["total"] for item in phases) + phase["total"]
+    percent = event.get("percent")
+    overall_percent = None
+    if percent is not None:
+        completed_weight = sum(phase_weights[index] * 100 for index in range(len(phases)))
+        overall_percent = round(completed_weight + phase_weights[phase_index] * float(percent))
+    return {
+        **event,
+        "downloaded_bytes": downloaded,
+        "total_bytes": total,
+        "percent": min(99, overall_percent) if overall_percent is not None else None,
+        "total_files": sum(item["files"] for item in phases) + phase["files"],
+    }
+
+
+def _run_local_model_installation(model_id: str, progress: Callable[[dict[str, Any]], None], cancelled: threading.Event) -> None:
+    if model_id in {"voxcpm2", "reverb"}:
+        repositories = {"voxcpm2": ("openbmb/VoxCPM2", VOXCPM2_REVISION), "reverb": ("software-mansion/Reverb-TTS", REVERB_REVISION)}
+        cache_root = huggingface_cache_directory(MODEL_ROOT)
+        phases: list[dict[str, Any]] = []
+        phase_weights = (1.0,) if model_id == "voxcpm2" else (0.45, 0.55)
+
+        def download_phase(repository: str, revision: str, **options: Any) -> None:
+            phase = {"downloaded": 0, "total": None, "files": 0}
+
+            def update(event: dict[str, Any]) -> None:
+                phase["downloaded"] = int(event.get("downloaded_bytes") or phase["downloaded"])
+                phase["total"] = event.get("total_bytes") or phase["total"]
+                phase["files"] = int(event.get("total_files") or phase["files"])
+                progress(_aggregate_install_phase_progress(phases, phase, len(phases), phase_weights, event))
+
+            download_hub_repository(repository, cache_root, update, cancelled, revision=revision, **options)
+            if phase["total"] is None:
+                phase["total"] = phase["downloaded"]
+            phases.append(phase)
+
+        repository, revision = repositories[model_id]
+        if model_id == "voxcpm2":
+            required_files = ("audiovae.pth", "config.json", "model.safetensors", "special_tokens_map.json", "tokenization_voxcpm2.py", "tokenizer.json", "tokenizer_config.json")
+            download_phase(repository, revision, allowed_files=required_files, required_files=required_files)
+        else:
+            download_phase(repository, revision, allowed_patterns=("model/safetensors/fp16/*", "model/tokenizer*", "model/chat_template.jinja", "voices/*.json"), required_files=("model/safetensors/fp16/config.json", "model/safetensors/fp16/model.safetensors", "model/tokenizer.json"))
+            download_phase(REVERB_CODEC_REPOSITORY, REVERB_CODEC_REVISION, allowed_files=("config.json", "model.safetensors", "preprocessor_config.json"), required_files=("config.json", "model.safetensors", "preprocessor_config.json"))
+        if cancelled.is_set():
+            raise RuntimeError("Pobieranie modelu anulowano.")
+        installed = inspect_hub_model(cache_root, repository, expected_revision=revision)
+        codec = inspect_hub_model(cache_root, REVERB_CODEC_REPOSITORY, expected_revision=REVERB_CODEC_REVISION) if model_id == "reverb" else {"ready": True}
+        if not installed["ready"] or not codec["ready"]:
+            raise RuntimeError("Pobrane pliki nie zawierają kompletnej konfiguracji i wag modelu.")
+        total_size = installed["size_bytes"] + codec.get("size_bytes", 0)
+        progress({"stage": "complete", "downloaded_bytes": total_size, "total_bytes": total_size, "percent": 100, "current_file": "Model gotowy", "message": "Model pobrany i sprawdzony."})
+        return
+
+    if model_id == "whisper":
+        _run_whisper_model_installation(progress, cancelled)
+        return
+
+    _run_omnivoice_model_installation(progress, cancelled)
+
+
+def _run_whisper_model_installation(progress: Callable[[dict[str, Any]], None], cancelled: threading.Event) -> None:
+    runtime = _asr_runtime()
+    started = runtime.start_download()
+    if not started["accepted"] and started.get("state") != "downloading":
+        if started.get("state") == "downloaded":
+            progress({"stage": "complete", "percent": 100, "message": "Whisper jest już zainstalowany."})
+            return
+        raise RuntimeError(runtime.status().get("error") or "Nie można rozpocząć pobierania Whisper.")
+    while True:
+        status = runtime.status()
+        state = status.get("state")
+        if cancelled.is_set() and state == "downloading":
+            runtime.cancel_download()
+        download = status.get("progress") or {}
+        progress({
+            "stage": "cancelling" if state == "cancelling" else "downloading" if state == "downloading" else "verifying",
+            "downloaded_bytes": int(download.get("downloaded_bytes") or 0),
+            "total_bytes": download.get("total_bytes"),
+            "percent": download.get("percent"),
+            "current_file": download.get("current_file") or "",
+            "message": "Pobieram pliki Whisper…" if state == "downloading" else "Sprawdzam pliki Whisper…",
+        })
+        if state not in {"downloading", "cancelling"}:
+            break
+        sleep(0.15)
+    if state == "downloaded":
+        progress({"stage": "complete", "percent": 100, "message": "Whisper jest zainstalowany i gotowy do wczytania."})
+        return
+    raise RuntimeError("Pobieranie Whisper anulowano." if state == "cancelled" else status.get("error") or "Nie udało się pobrać Whisper.")
+
+
+def _run_omnivoice_model_installation(progress: Callable[[dict[str, Any]], None], cancelled: threading.Event) -> None:
+    _start_omnivoice_installation()
+    while True:
+        if cancelled.is_set():
+            _request_omnivoice_install_cancel()
+        with OMNIVOICE_INSTALL_LOCK:
+            installation = copy.deepcopy(OMNIVOICE_INSTALL_STATE)
+        status = installation.get("status")
+        progress({
+            "stage": status if status in {"installing_runtime", "downloading", "cancelling"} else "preparing",
+            "downloaded_bytes": installation.get("downloaded_bytes"),
+            "total_bytes": installation.get("total_bytes"),
+            "percent": installation.get("progress") if status == "downloading" else None,
+            "current_file": installation.get("current_file") or "",
+            "message": installation.get("message") or "Instaluję OmniVoice…",
+        })
+        if status == "complete":
+            progress({"stage": "complete", "percent": 100, "message": installation.get("message") or "OmniVoice jest gotowy."})
+            return
+        if status in {"error", "cancelled"}:
+            raise RuntimeError(installation.get("error") or installation.get("message") or "Instalacja OmniVoice nie powiodła się.")
+        sleep(0.15)
+
+
+LOCAL_MODEL_INSTALL_MANAGER = LocalModelInstallManager(_run_local_model_installation)
+
+
 @app.get("/api/local-models")
 def get_local_model_catalog() -> dict[str, Any]:
     cache_root = huggingface_cache_directory(MODEL_ROOT)
     cached_models = {
-        repository: inspect_hub_model(cache_root, repository)
-        for repository in ("openbmb/VoxCPM2", "software-mansion/Reverb-TTS")
+        repository: inspect_hub_model(cache_root, repository, expected_revision=revision)
+        for repository, revision in (("openbmb/VoxCPM2", VOXCPM2_REVISION), ("software-mansion/Reverb-TTS", REVERB_REVISION))
     }
-    return {
-        "models": build_model_catalog(
+    cached_models[REVERB_CODEC_REPOSITORY] = inspect_hub_model(cache_root, REVERB_CODEC_REPOSITORY, expected_revision=REVERB_CODEC_REVISION)
+    installation = LOCAL_MODEL_INSTALL_MANAGER.snapshot()
+    models = build_model_catalog(
             runtime=runtime_snapshot(),
             omnivoice=omnivoice_model_snapshot(),
             whisper=_asr_runtime().status(),
             cached_models=cached_models,
-        ),
+        )
+    models = [
+        {**model, "installation": installation if installation.get("model_id") == model["id"] else None}
+        for model in models
+    ]
+    return {
+        "models": models,
+        "installation": installation,
         "cache_root": str(cache_root.resolve()),
         "models_root": str(MODEL_ROOT.resolve()),
     }
 
 
+@app.get("/api/local-models/install")
+def get_local_model_installation() -> dict[str, Any]:
+    return LOCAL_MODEL_INSTALL_MANAGER.snapshot()
+
+
+@app.post("/api/local-models/{model_id}/install")
+def install_local_model(model_id: str) -> dict[str, Any]:
+    if model_id not in {"voxcpm2", "reverb", "omnivoice", "whisper"}:
+        raise HTTPException(status_code=404, detail="Nieznany model lokalny.")
+    with LOCAL_MODEL_OPERATION_LOCK:
+        with JOB_LOCK:
+            if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+                raise HTTPException(status_code=409, detail="Poczekaj na zakończenie generowania przed instalacją modelu.")
+        with MODEL_STATE_LOCK:
+            if MODEL_STATUS.get("status") in {"loading", "unloading"}:
+                raise HTTPException(status_code=409, detail="Poczekaj na zakończenie zmiany stanu silnika przed instalacją modelu.")
+        result = LOCAL_MODEL_INSTALL_MANAGER.start(model_id)
+        if not result["accepted"] and result["job"].get("model_id") != model_id:
+            raise HTTPException(status_code=409, detail="Trwa instalacja innego modelu. Poczekaj na jej zakończenie.")
+        return result
+
+
+@app.post("/api/local-models/{model_id}/install/cancel")
+def cancel_local_model_installation(model_id: str) -> dict[str, Any]:
+    if model_id not in {"voxcpm2", "reverb", "omnivoice", "whisper"}:
+        raise HTTPException(status_code=404, detail="Nieznany model lokalny.")
+    result = LOCAL_MODEL_INSTALL_MANAGER.cancel(model_id)
+    if not result["accepted"]:
+        raise HTTPException(status_code=409, detail="Nie ma aktywnej instalacji tego modelu do anulowania.")
+    return result
+
+
 @app.delete("/api/local-models/{model_id}")
 def delete_local_model(model_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with LOCAL_MODEL_OPERATION_LOCK:
+        return _delete_local_model(model_id, payload)
+
+
+def _delete_local_model(model_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     model_specs = {
         "voxcpm2": ("openbmb/VoxCPM2", None),
         "reverb": ("software-mansion/Reverb-TTS", None),
@@ -7013,6 +7196,9 @@ def delete_local_model(model_id: str, payload: dict[str, Any] = Body(...)) -> di
     }
     if model_id not in model_specs:
         raise HTTPException(status_code=400, detail="Tego modelu nie można usuwać z tego panelu.")
+    installation = LOCAL_MODEL_INSTALL_MANAGER.snapshot()
+    if installation.get("status") in ACTIVE_INSTALL_STATES:
+        raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji modelu przed usuwaniem plików.")
     repository, managed_path = model_specs[model_id]
     cache_root = huggingface_cache_directory(MODEL_ROOT)
     expected_path = str(managed_path.resolve()) if managed_path else str((cache_root / ("models--" + repository.replace("/", "--"))).resolve())
@@ -7023,22 +7209,24 @@ def delete_local_model(model_id: str, payload: dict[str, Any] = Body(...)) -> di
             raise HTTPException(status_code=409, detail="Nie można usuwać modelu podczas generowania.")
         if model_id == "whisper":
             runtime = _asr_runtime()
-            status = runtime.status()
-            if status.get("state") in {"downloading", "cancelling", "loading", "transcribing", "unloading"}:
-                raise HTTPException(status_code=409, detail="Poczekaj na zakończenie pracy modelu Whisper.")
-            if Path(status.get("path", "")).expanduser().resolve() != Path(expected_path):
-                raise HTTPException(status_code=409, detail="Whisper jest skonfigurowany poza katalogiem zarządzanym. Usuwanie zablokowano.")
-            if status.get("loaded"):
-                runtime.unload()
-                runtime.wait_for_idle(60)
+            install_lock = MODEL_ROOT / "asr" / "whisper-large-v3-turbo.install.lock"
+            with interprocess_file_lock(install_lock):
                 status = runtime.status()
-                if status.get("loaded") or status.get("state") == "unloading":
-                    raise HTTPException(status_code=409, detail="Whisper nadal zwalnia pamięć. Ponów po zakończeniu.")
-            try:
-                removed = runtime.delete_managed_model(MODEL_ROOT / "asr" / "whisper-large-v3-turbo")
-            except (RuntimeError, ValueError) as error:
-                raise HTTPException(status_code=400, detail=str(error)) from error
-            return {"status": "removed", "repository": repository, "removed_bytes": removed, "path": expected_path}
+                if status.get("state") in {"downloading", "cancelling", "loading", "transcribing", "unloading"}:
+                    raise HTTPException(status_code=409, detail="Poczekaj na zakończenie pracy modelu Whisper.")
+                if Path(status.get("path", "")).expanduser().resolve() != Path(expected_path):
+                    raise HTTPException(status_code=409, detail="Whisper jest skonfigurowany poza katalogiem zarządzanym. Usuwanie zablokowano.")
+                if status.get("loaded"):
+                    runtime.unload()
+                    runtime.wait_for_idle(60)
+                    status = runtime.status()
+                    if status.get("loaded") or status.get("state") == "unloading":
+                        raise HTTPException(status_code=409, detail="Whisper nadal zwalnia pamięć. Ponów po zakończeniu.")
+                try:
+                    removed = runtime.delete_managed_model(MODEL_ROOT / "asr" / "whisper-large-v3-turbo")
+                except (RuntimeError, ValueError) as error:
+                    raise HTTPException(status_code=400, detail=str(error)) from error
+                return {"status": "removed", "repository": repository, "removed_bytes": removed, "path": expected_path}
         with MODEL_TRANSITION_LOCK:
             if not GENERATION_LOCK.acquire(blocking=False):
                 raise HTTPException(status_code=409, detail="Silnik audio jest zajęty.")
@@ -7047,7 +7235,14 @@ def delete_local_model(model_id: str, payload: dict[str, Any] = Body(...)) -> di
                     if MODEL_STATUS.get("engine_id") == model_id and MODEL_STATUS.get("status") in {"loaded", "loading", "unloading"}:
                         raise HTTPException(status_code=409, detail="Najpierw wyładuj ten silnik audio.")
                 try:
-                    return {"status": "removed", "path": expected_path, **remove_hub_model_revisions(cache_root, repository)}
+                    repositories = [repository, REVERB_CODEC_REPOSITORY] if model_id == "reverb" else [repository]
+                    removed = {"removed_bytes": 0, "removed_revisions": []}
+                    for target_repository in repositories:
+                        with interprocess_file_lock(model_repository_lock_path(cache_root, target_repository)):
+                            result = remove_hub_model_revisions(cache_root, target_repository)
+                        removed["removed_bytes"] += result["removed_bytes"]
+                        removed["removed_revisions"].extend(result["removed_revisions"])
+                    return {"status": "removed", "path": expected_path, "repository": repository, **removed}
                 except ImportError as error:
                     raise HTTPException(status_code=503, detail="Brakuje huggingface_hub; nie można bezpiecznie usunąć rewizji z cache.") from error
                 except (OSError, ValueError, RuntimeError) as error:
@@ -7262,26 +7457,43 @@ def open_omnivoice_model_folder() -> dict[str, str]:
 
 @app.post("/api/omnivoice/model/install")
 def install_omnivoice_model() -> dict[str, Any]:
+    with LOCAL_MODEL_OPERATION_LOCK:
+        result = install_local_model("omnivoice")
+        return {"status": result["job"]["status"], "job": result["job"]}
+
+
+def _start_omnivoice_installation() -> None:
     global OMNIVOICE_INSTALL_STATE
     with JOB_LOCK:
         if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
-            raise HTTPException(status_code=409, detail="Nie można instalować OmniVoice podczas generowania.")
+            raise RuntimeError("Nie można instalować OmniVoice podczas generowania.")
         with MODEL_STATE_LOCK:
             if MODEL_STATUS["status"] in {"loaded", "loading", "unloading"}:
-                raise HTTPException(status_code=409, detail="Wyładuj bieżący silnik przed instalacją OmniVoice.")
+                raise RuntimeError("Wyładuj bieżący silnik przed instalacją OmniVoice.")
         with OMNIVOICE_INSTALL_LOCK:
             if OMNIVOICE_INSTALL_STATE["status"] in {"preparing", "installing_runtime", "downloading", "cancelling"}:
-                return {"status": OMNIVOICE_INSTALL_STATE["status"]}
+                raise RuntimeError("Instalacja OmniVoice już trwa.")
             if not OMNIVOICE_STORAGE_LOCK.acquire(blocking=False):
-                raise HTTPException(status_code=409, detail="Inna operacja właśnie używa plików OmniVoice.")
+                raise RuntimeError("Inna operacja właśnie używa plików OmniVoice.")
             OMNIVOICE_INSTALL_CANCEL.clear()
-            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "preparing", "progress": 0, "message": "Przygotowuję osobne środowisko OmniVoice…", "error": None}
+            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "preparing", "progress": 0, "downloaded_bytes": 0, "total_bytes": None, "current_file": "", "message": "Przygotowuję osobne środowisko OmniVoice…", "error": None}
         try:
             threading.Thread(target=omnivoice_install_worker, daemon=True, name="omnivoice-installer").start()
         except RuntimeError as error:
             OMNIVOICE_STORAGE_LOCK.release()
-            raise HTTPException(status_code=500, detail="Nie udało się uruchomić instalatora OmniVoice.") from error
-    return {"status": "preparing"}
+            raise RuntimeError("Nie udało się uruchomić instalatora OmniVoice.") from error
+
+
+def _request_omnivoice_install_cancel() -> None:
+    global OMNIVOICE_INSTALL_STATE
+    with OMNIVOICE_INSTALL_LOCK:
+        if OMNIVOICE_INSTALL_STATE.get("status") not in {"preparing", "installing_runtime", "downloading", "cancelling"}:
+            return
+        OMNIVOICE_INSTALL_CANCEL.set()
+        process = OMNIVOICE_INSTALL_PROCESS
+        OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "cancelling", "message": "Przerywam instalację; zachowuję pobrane pliki…"}
+    if process and process.poll() is None:
+        process.terminate()
 
 
 def run_omnivoice_install_command(command: list[str], environment: dict[str, str] | None = None, progress_base: int = 0) -> None:
@@ -7304,13 +7516,25 @@ def run_omnivoice_install_command(command: list[str], environment: dict[str, str
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
+                if last_output:
+                    with OMNIVOICE_INSTALL_LOCK:
+                        if OMNIVOICE_INSTALL_STATE.get("status") == "installing_runtime":
+                            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "message": last_output[:240]}
                 continue
-            if event.get("stage") == "downloading":
-                total_files = max(1, int(event.get("total_files", 1)))
-                completed = int(event.get("completed_files", 0))
-                percent = int(event.get("percent", round(completed / total_files * 100)))
+            if event.get("stage") in {"metadata", "downloading", "verifying"}:
+                percent = event.get("percent")
                 with OMNIVOICE_INSTALL_LOCK:
-                    OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "downloading", "progress": progress_base + round(percent * (100 - progress_base) / 100), "message": f"Pobieram {event.get('file', 'pliki modelu')} · {completed}/{total_files} plików…"}
+                    state = "downloading" if event.get("stage") in {"metadata", "downloading", "verifying"} else "installing_runtime"
+                    mapped_percent = progress_base + round(int(percent) * (100 - progress_base) / 100) if percent is not None else None
+                    OMNIVOICE_INSTALL_STATE = {
+                        **OMNIVOICE_INSTALL_STATE,
+                        "status": state,
+                        "progress": mapped_percent,
+                        "downloaded_bytes": event.get("downloaded_bytes"),
+                        "total_bytes": event.get("total_bytes"),
+                        "current_file": event.get("current_file", ""),
+                        "message": event.get("message") or f"Pobieram {event.get('current_file', 'pliki modelu')}…",
+                    }
             elif event.get("stage") == "error":
                 last_output = str(event.get("error") or last_output)
         return_code = process.wait()
@@ -7338,7 +7562,7 @@ def omnivoice_install_worker() -> None:
         if not python_path.is_file():
             raise RuntimeError("Instalator nie utworzył oczekiwanego interpretera OmniVoice.")
         with OMNIVOICE_INSTALL_LOCK:
-            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "installing_runtime", "progress": 5, "message": "Instaluję zależności w odizolowanym środowisku…"}
+            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "installing_runtime", "progress": None, "message": "Instaluję zależności w odizolowanym środowisku…"}
         OMNIVOICE_RUNTIME_MARKER.unlink(missing_ok=True)
         run_omnivoice_install_command([str(python_path), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(OMNIVOICE_REQUIREMENTS)])
         OMNIVOICE_VENV_DIR.mkdir(parents=True, exist_ok=True)
@@ -7352,7 +7576,7 @@ def omnivoice_install_worker() -> None:
             raise RuntimeError(final_inspection.error or "Niebezpieczny katalog modelu.")
         if final_inspection.state != "ready":
             with OMNIVOICE_INSTALL_LOCK:
-                OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "downloading", "progress": 15, "message": f"Pobieram {OMNIVOICE_REPOSITORY} · {OMNIVOICE_REVISION[:12]}…"}
+                OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "downloading", "progress": None, "downloaded_bytes": 0, "total_bytes": None, "current_file": "", "message": f"Pobieram {OMNIVOICE_REPOSITORY} · {OMNIVOICE_REVISION[:12]}…"}
             validate_staging_target(OMNIVOICE_STAGING_DIR, MODEL_ROOT / "tts")
             OMNIVOICE_STAGING_DIR.mkdir(parents=True, exist_ok=True)
             environment = {**os.environ, "HF_HUB_OFFLINE": "0", "TRANSFORMERS_OFFLINE": "0", "HF_HOME": str(HF_HOME_PATH), "PST_OMNIVOICE_MODEL_DIR": str(OMNIVOICE_STAGING_DIR)}
@@ -7383,21 +7607,22 @@ def omnivoice_install_worker() -> None:
 
 @app.post("/api/omnivoice/model/cancel")
 def cancel_omnivoice_installation() -> dict[str, Any]:
-    global OMNIVOICE_INSTALL_STATE
-    with OMNIVOICE_INSTALL_LOCK:
-        if OMNIVOICE_INSTALL_STATE.get("status") not in {"preparing", "installing_runtime", "downloading"}:
-            raise HTTPException(status_code=409, detail="Nie ma aktywnej instalacji OmniVoice do anulowania.")
-        OMNIVOICE_INSTALL_CANCEL.set()
-        process = OMNIVOICE_INSTALL_PROCESS
-        OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "cancelling", "message": "Przerywam instalację; zachowuję pobrane pliki…"}
-    if process and process.poll() is None:
-        process.terminate()
-    return {"status": "cancelling"}
+    result = LOCAL_MODEL_INSTALL_MANAGER.cancel("omnivoice")
+    if not result["accepted"]:
+        raise HTTPException(status_code=409, detail="Nie ma aktywnej instalacji OmniVoice do anulowania.")
+    return {"status": result["job"]["status"], "job": result["job"]}
 
 
 @app.delete("/api/omnivoice/model")
 def delete_omnivoice_model(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with LOCAL_MODEL_OPERATION_LOCK:
+        return _delete_omnivoice_model(payload)
+
+
+def _delete_omnivoice_model(payload: dict[str, Any]) -> dict[str, Any]:
     confirmation = payload.get("confirm_path")
+    if LOCAL_MODEL_INSTALL_MANAGER.snapshot().get("status") in ACTIVE_INSTALL_STATES:
+        raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji OmniVoice przed usuwaniem wag.")
     expected_path = str(OMNIVOICE_MODEL_DIR.resolve())
     if confirmation != expected_path:
         raise HTTPException(status_code=400, detail=f"Potwierdź usunięcie, podając dokładną ścieżkę: {expected_path}")
@@ -7455,6 +7680,13 @@ def release_tts_model() -> None:
 
 @app.put("/api/model/engine")
 def select_model_engine(payload: dict[str, Any] = Body(...)) -> dict[str, str]:
+    with LOCAL_MODEL_OPERATION_LOCK:
+        if LOCAL_MODEL_INSTALL_MANAGER.snapshot().get("status") in ACTIVE_INSTALL_STATES:
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji modelu przed zmianą silnika.")
+        return _select_model_engine(payload)
+
+
+def _select_model_engine(payload: dict[str, Any]) -> dict[str, str]:
     engine_id = payload.get("engine_id")
     if engine_id not in TTS_ENGINES:
         raise HTTPException(status_code=400, detail="Wybierz VoxCPM2, Reverb-TTS albo OmniVoice.")
@@ -7491,16 +7723,19 @@ def select_model_engine(payload: dict[str, Any] = Body(...)) -> dict[str, str]:
 
 @app.post("/api/model/load")
 def start_model_load() -> dict[str, Any]:
-    with MODEL_STATE_LOCK:
-        if MODEL_STATUS["status"] == "loaded":
-            return {"status": "loaded"}
-        if MODEL_STATUS["status"] == "loading":
-            return {"status": "loading"}
-        if MODEL_STATUS["status"] == "unloading":
-            raise HTTPException(status_code=409, detail="Model jest właśnie zwalniany z pamięci.")
-        set_model_status("loading", last_error=None)
-    threading.Thread(target=load_model_worker, daemon=True, name="tts-model-loader").start()
-    return {"status": "loading"}
+    with LOCAL_MODEL_OPERATION_LOCK:
+        if LOCAL_MODEL_INSTALL_MANAGER.snapshot().get("status") in ACTIVE_INSTALL_STATES:
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji modelu przed wczytaniem silnika.")
+        with MODEL_STATE_LOCK:
+            if MODEL_STATUS["status"] == "loaded":
+                return {"status": "loaded"}
+            if MODEL_STATUS["status"] == "loading":
+                return {"status": "loading"}
+            if MODEL_STATUS["status"] == "unloading":
+                raise HTTPException(status_code=409, detail="Model jest właśnie zwalniany z pamięci.")
+            set_model_status("loading", last_error=None)
+        threading.Thread(target=load_model_worker, daemon=True, name="tts-model-loader").start()
+        return {"status": "loading"}
 
 
 def load_model_worker() -> None:
@@ -7556,13 +7791,17 @@ def load_voxcpm():
             TORCH_MODULE = torch_module
             if not torch_module.cuda.is_available():
                 raise RuntimeError("VoxCPM2 wymaga dostępnego CUDA; nie uruchamiam generowania na CPU.")
-            loaded_model = VoxCPM.from_pretrained(
-                "openbmb/VoxCPM2",
-                load_denoiser=False,
-                optimize=True,
-                device="cuda",
-                local_files_only=True,
-            )
+            cache_root = validate_hub_cache_root(huggingface_cache_directory(MODEL_ROOT))
+            repository = "openbmb/VoxCPM2"
+            with interprocess_file_lock(model_repository_lock_path(cache_root, repository)):
+                pinned_snapshot = _validated_hub_snapshot(cache_root, repository, VOXCPM2_REVISION)
+                loaded_model = VoxCPM.from_pretrained(
+                    str(pinned_snapshot),
+                    load_denoiser=False,
+                    optimize=True,
+                    device="cuda",
+                    local_files_only=True,
+                )
         except Exception as error:
             set_model_status("error", last_error=str(error), loaded_at=None, device=None)
             raise
@@ -7585,19 +7824,41 @@ def load_reverb():
             TORCH_MODULE = torch_module
             if not torch_module.cuda.is_available():
                 raise RuntimeError("Reverb-TTS wymaga dostępnego CUDA; nie uruchamiam generowania na CPU.")
-            loaded_model = TTS.from_pretrained(
-                "software-mansion/Reverb-TTS",
-                variant="fp16",
-                revision=REVERB_REVISION,
-                device="cuda",
-                dtype=torch_module.float16,
-            )
+            cache_root = validate_hub_cache_root(huggingface_cache_directory(MODEL_ROOT))
+            repositories = ("software-mansion/Reverb-TTS", REVERB_CODEC_REPOSITORY)
+            with ExitStack() as locks:
+                for repository in sorted(repositories):
+                    locks.enter_context(interprocess_file_lock(model_repository_lock_path(cache_root, repository)))
+                reverb_snapshot = _validated_hub_snapshot(cache_root, repositories[0], REVERB_REVISION)
+                codec_snapshot = _validated_hub_snapshot(cache_root, REVERB_CODEC_REPOSITORY, REVERB_CODEC_REVISION)
+                loaded_model = TTS.from_pretrained(
+                    str(reverb_snapshot),
+                    variant="fp16",
+                    revision=REVERB_REVISION,
+                    codec=str(codec_snapshot),
+                    device="cuda",
+                    dtype=torch_module.float16,
+                )
         except Exception as error:
             set_model_status("error", engine_id="reverb", last_error=str(error), loaded_at=None, device=None)
             raise
         TTS_MODEL = ReverbTTSAdapter(loaded_model)
         set_model_status("loaded", engine_id="reverb", loaded_at=time(), device=f"cuda:{torch_module.cuda.current_device()}", last_error=None)
         return TTS_MODEL
+
+
+def _validated_hub_snapshot(cache_root: Path, repository: str, revision: str) -> Path:
+    report = inspect_hub_model(cache_root, repository, expected_revision=revision)
+    if not report.get("ready"):
+        state = report.get("state", "missing")
+        raise RuntimeError(f"Snapshot {repository}@{revision} nie przeszedł kontroli bezpieczeństwa i kompletności (stan: {state}).")
+    commit = resolve_hub_revision(cache_root, repository, revision)
+    if not commit:
+        if len(revision) == 40 and all(character in "0123456789abcdef" for character in revision.lower()):
+            commit = revision.lower()
+        else:
+            raise RuntimeError(f"Nie znaleziono lokalnej, przypiętej rewizji {repository}@{revision}.")
+    return Path(report["path"]) / "snapshots" / commit
 
 
 def load_selected_engine():

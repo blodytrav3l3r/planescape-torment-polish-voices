@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/static/original-dubbing.css?v=2">
   <link rel="stylesheet" href="/static/hybrid-studio.css?v=3">
   <link rel="stylesheet" href="/static/omnivoice.css?v=3">
-  <link rel="stylesheet" href="/static/local-models.css?v=6">
+  <link rel="stylesheet" href="/static/local-models.css?v=7">
   <link rel="stylesheet" href="/static/acting-direction.css?v=3">
 </head>
 <body>
@@ -579,6 +579,13 @@
             <div class="local-model-detail-stats" id="localModelDetailStats"></div>
             <div class="local-model-detail-path"><span class="label">LOKALIZACJA WAG</span><code id="localModelDetailPath">—</code></div>
             <div id="localModelDetailActions" class="local-model-detail-actions"></div>
+            <section id="localModelInstallPanel" class="local-model-install-panel" aria-labelledby="localModelInstallTitle" hidden>
+              <header><div><span class="label">INSTALACJA · POSTĘP</span><h4 id="localModelInstallTitle">Pobieranie modelu</h4></div><strong id="localModelInstallState" role="status">—</strong></header>
+              <p id="localModelInstallMessage"></p>
+              <div id="localModelInstallProgress" class="local-model-install-progress" role="progressbar" aria-label="Postęp instalacji modelu" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Przygotowywanie instalacji"><span id="localModelInstallProgressBar"></span></div>
+              <div class="local-model-install-meta"><span id="localModelInstallFile"></span><span id="localModelInstallBytes"></span></div>
+              <button type="button" class="button button-quiet" id="localModelInstallCancel" hidden>Anuluj instalację</button>
+            </section>
             <section class="local-model-download-info" aria-labelledby="localModelDownloadHeading">
               <header><div><span class="label">ŹRÓDŁA I INSTALACJA</span><h4 id="localModelDownloadHeading">Gdzie znaleźć pliki i jak je pobrać</h4></div></header>
               <p id="localModelDownloadSummary"></p>
