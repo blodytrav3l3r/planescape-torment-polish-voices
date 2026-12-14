@@ -7365,7 +7365,9 @@ def omnivoice_install_worker() -> None:
             validate_staging_target(OMNIVOICE_STAGING_DIR, MODEL_ROOT / "tts")
             validate_removal_target(OMNIVOICE_MODEL_DIR, MODEL_ROOT / "tts")
             if OMNIVOICE_MODEL_DIR.exists():
-                raise RuntimeError("Katalog wag pojawił się w czasie pobierania. Nie nadpisano istniejących plików.")
+                if final_inspection.state != "missing" or not OMNIVOICE_MODEL_DIR.is_dir() or any(OMNIVOICE_MODEL_DIR.iterdir()):
+                    raise RuntimeError("Katalog wag pojawił się w czasie pobierania. Nie nadpisano istniejących plików.")
+                OMNIVOICE_MODEL_DIR.rmdir()
             OMNIVOICE_MODEL_DIR.parent.mkdir(parents=True, exist_ok=True)
             os.replace(OMNIVOICE_STAGING_DIR, OMNIVOICE_MODEL_DIR)
         with OMNIVOICE_INSTALL_LOCK:

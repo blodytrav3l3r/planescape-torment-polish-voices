@@ -3,6 +3,7 @@ import json
 import sys
 import struct
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -26,6 +27,52 @@ def test_omnivoice_model_status_reports_local_install_paths(client):
     assert result["repository"] == "k2-fsa/OmniVoice"
     assert result["path"].endswith("models\\tts\\omnivoice") or result["path"].endswith("models/tts/omnivoice")
     assert "runtime_path" in result
+
+
+def test_installer_downloads_model_when_weights_directory_already_exists_empty(monkeypatch, tmp_path):
+    model_root = tmp_path / "models"
+    model_dir = model_root / "tts" / "omnivoice"
+    model_dir.mkdir(parents=True)
+    staging_dir = model_root / "tts" / ".omnivoice-download"
+    runtime_dir = tmp_path / ".tools" / "venvs" / "omnivoice"
+    python_path = runtime_dir / "Scripts" / "python.exe"
+    python_path.parent.mkdir(parents=True)
+    python_path.write_bytes(b"python")
+    requirements = tmp_path / "requirements-omnivoice.txt"
+    requirements.write_text("", encoding="utf-8")
+    runtime_marker = runtime_dir / ".omnivoice-ready.json"
+    commands = []
+
+    def run_install_command(command, environment=None, progress_base=0):
+        commands.append(command)
+        if environment and environment.get("PST_OMNIVOICE_MODEL_DIR"):
+            target = Path(environment["PST_OMNIVOICE_MODEL_DIR"])
+            for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
+                (target / name).write_text("{}", encoding="utf-8")
+            header = json.dumps({"tensor": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode("utf-8")
+            (target / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header + b"data")
+            (target / "audio_tokenizer").mkdir()
+            (target / "audio_tokenizer" / "config.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(server, "MODEL_ROOT", model_root)
+    monkeypatch.setattr(server, "OMNIVOICE_MODEL_DIR", model_dir)
+    monkeypatch.setattr(server, "OMNIVOICE_STAGING_DIR", staging_dir)
+    monkeypatch.setattr(server, "OMNIVOICE_VENV_DIR", runtime_dir)
+    monkeypatch.setattr(server, "OMNIVOICE_RUNTIME_MARKER", runtime_marker)
+    monkeypatch.setattr(server, "OMNIVOICE_REQUIREMENTS", requirements)
+    monkeypatch.setattr(server, "omnivoice_python_path", lambda: python_path)
+    monkeypatch.setattr(server, "validate_removal_target", lambda *args: args[0])
+    monkeypatch.setattr(server, "validate_staging_target", lambda *args: args[0])
+    monkeypatch.setattr(server, "validate_runtime_target", lambda *args: args[0])
+    monkeypatch.setattr(server, "run_omnivoice_install_command", run_install_command)
+    monkeypatch.setattr(server, "OMNIVOICE_INSTALL_STATE", {"status": "preparing", "progress": 0, "message": "", "error": None})
+    server.OMNIVOICE_STORAGE_LOCK.acquire()
+
+    server.omnivoice_install_worker()
+
+    assert len(commands) == 2
+    assert server.OMNIVOICE_INSTALL_STATE["status"] == "complete"
+    assert (model_dir / "model.safetensors").is_file()
 
 
 def test_omnivoice_engine_options_require_confirmed_reference_transcript():

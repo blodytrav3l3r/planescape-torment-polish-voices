@@ -203,6 +203,8 @@ def inspect_model(model_dir: Path, revision: str = OMNIVOICE_REVISION) -> ModelI
         return ModelInspection("unsafe", str(path), revision, 0, (), "Katalog modelu jest dowiązaniem symbolicznym lub punktem przekierowania.")
     if not path.exists():
         return ModelInspection("missing", str(path), revision, 0, REQUIRED_FILES + ("audio_tokenizer/",))
+    if path.is_dir() and not any(path.iterdir()):
+        return ModelInspection("missing", str(path), revision, 0, REQUIRED_FILES + ("audio_tokenizer/ (brak plików tokenizera audio)",))
     unsafe_link = next((Path(parent) / name for parent, directories, files in os.walk(path, followlinks=False) for name in (*directories, *files) if _has_reparse_point(Path(parent) / name)), None)
     if unsafe_link:
         return ModelInspection("unsafe", str(path), revision, 0, (), f"Model zawiera dowiązanie poza kontrolowanym katalogiem: {unsafe_link.name}.")
