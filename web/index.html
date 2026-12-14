@@ -6,12 +6,14 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=44">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=32">
+  <link rel="stylesheet" href="/static/styles.css?v=46">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=36">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=1">
   <link rel="stylesheet" href="/static/original-dubbing.css?v=2">
   <link rel="stylesheet" href="/static/hybrid-studio.css?v=3">
+  <link rel="stylesheet" href="/static/omnivoice.css?v=3">
+  <link rel="stylesheet" href="/static/local-models.css?v=6">
   <link rel="stylesheet" href="/static/acting-direction.css?v=3">
 </head>
 <body>
@@ -73,7 +75,7 @@
       </section>
 
       <section class="runtime-panel card-surface" aria-label="Stan modelu i statystyki pracy">
-        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
+        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option><option value="omnivoice">OmniVoice · lokalnie</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
         <div class="runtime-details" id="runtimeDetails">
         <div class="runtime-metrics">
           <div><small>URZĄDZENIE</small><strong id="runtimeGpu">—</strong></div>
@@ -89,6 +91,25 @@
           <div><small>BŁĘDY SYNTEZY</small><strong id="runtimeFailures">—</strong></div>
         </div>
         <p id="runtimeNote">Czas obliczeń obejmuje wyłącznie pracę modelu. Pełny czas zadania może być dłuższy; statystyki sumaryczne są liczone od uruchomienia ich zapisu.</p>
+        <section class="omnivoice-manager card-surface" id="omnivoiceManager" aria-labelledby="omnivoiceManagerTitle" hidden>
+          <header class="omnivoice-manager-heading"><div><span class="label">MODEL LOKALNY · OSOBNE ŚRODOWISKO</span><h3 id="omnivoiceManagerTitle">OmniVoice</h3><p>Instalacja i wagi są oddzielone od VoxCPM2 oraz Reverb. Po instalacji synteza działa lokalnie.</p></div><strong id="omnivoiceModelState" class="omnivoice-model-state" data-state="checking" role="status">Sprawdzam…</strong></header>
+          <div class="omnivoice-model-stats"><article><small>WAGI · ZAJĘTE</small><strong id="omnivoiceModelSize">—</strong></article><article><small>WOLNE MIEJSCE</small><strong id="omnivoiceModelDisk">—</strong></article><article><small>REWIZJA</small><strong id="omnivoiceModelRevision">—</strong></article><article><small>ŚRODOWISKO PYTHONA</small><strong id="omnivoiceRuntimeState">—</strong></article></div>
+          <div class="omnivoice-model-location"><span class="label">KATALOG WAG · MODELS/ TTS/ OMNIVOICE</span><code id="omnivoiceModelPath">—</code><div class="omnivoice-model-path-actions"><button type="button" class="button button-quiet" id="omnivoiceOpenFolder">Otwórz folder wag</button><button type="button" class="button button-quiet" id="omnivoiceCopyPath">Kopiuj ścieżkę wag</button></div><span class="label">OSOBNE ŚRODOWISKO PYTHONA</span><code id="omnivoiceRuntimePath">—</code></div>
+          <p id="omnivoiceModelMessage" class="omnivoice-model-message" aria-live="polite">—</p><p id="omnivoiceModelProblem" class="omnivoice-model-problem" hidden></p>
+          <div class="omnivoice-model-progress" id="omnivoiceModelProgress" hidden><span id="omnivoiceModelProgressBar"></span></div>
+          <div class="omnivoice-model-actions"><button type="button" class="button button-primary" id="omnivoiceInstall">Zainstaluj model i środowisko</button><button type="button" class="button button-quiet" id="omnivoiceCancel" hidden>Anuluj instalację</button><button type="button" class="button button-quiet" id="omnivoiceValidate">Sprawdź pliki ręczne</button><button type="button" class="button button-quiet" id="omnivoiceDelete" hidden>Usuń wagi OmniVoice</button></div>
+          <section class="omnivoice-adapters" id="omnivoiceAdapters" aria-labelledby="omnivoiceAdaptersTitle">
+            <header><div><span class="label">ADAPTERY · LORA</span><h4 id="omnivoiceAdaptersTitle">Adapter głosu OmniVoice</h4><p>Jeden adapter może być aktywny globalnie. Zmiana zaczyna działać po ponownym wczytaniu OmniVoice.</p></div><strong id="omnivoiceActiveAdapter" role="status">Model bazowy</strong></header>
+            <form id="omnivoiceAdapterImportForm" class="omnivoice-adapter-import">
+              <label><span class="label">NAZWA ADAPTERA</span><input id="omnivoiceAdapterName" name="name" type="text" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" required placeholder="np. narrator_warm"></label>
+              <label><span class="label">ARCHIWUM ZIP</span><input id="omnivoiceAdapterFile" name="file" type="file" accept=".zip,application/zip" required></label>
+              <button type="submit" class="button button-quiet" id="omnivoiceAdapterImport">Importuj adapter</button>
+            </form>
+            <small>ZIP musi zawierać adapter_config.json i adapter_model.safetensors dla k2-fsa/OmniVoice · maks. 128 MB.</small>
+            <div id="omnivoiceAdapterList" class="omnivoice-adapter-list" aria-live="polite"></div>
+          </section>
+          <small class="omnivoice-license">Źródło: k2-fsa/OmniVoice · licencja wag CC-BY-NC · lokalne użycie niekomercyjne. Nie oznacza to zgody na klonowanie cudzego głosu.</small>
+        </section>
         </div>
       </section>
       <div class="job-panel card-surface" id="jobPanel" hidden aria-live="polite">
@@ -116,11 +137,12 @@
         <button type="button" class="studio-tab" data-studio-tab="voices">Ustawienia głosów</button>
         <button type="button" class="studio-tab" data-studio-tab="voice-library">Biblioteka głosów</button>
         <button type="button" class="studio-tab" data-studio-tab="audio-tools">Pliki audio</button>
+        <button type="button" class="studio-tab" data-studio-tab="local-models">Modele lokalne</button>
         <button type="button" class="studio-tab" data-studio-tab="hybrid-dubbing">Dubbing hybrydowy</button>
         <button type="button" class="studio-tab" data-studio-tab="mod-build">Budowanie moda</button>
       </nav>
       <div class="workspace">
-        <aside class="roster card-surface">
+        <aside class="roster card-surface" id="rosterPanel">
           <div class="section-title"><div><span class="label">OBSADA</span><h2>Postacie</h2></div><span class="count-badge" id="rosterCount">—</span></div>
           <label class="search-field roster-search"><span>⌕</span><input id="characterSearch" type="search" placeholder="Szukaj postaci…" autocomplete="off"></label>
           <div class="group-filter" id="groupFilters">
@@ -186,6 +208,7 @@
           <header class="hybrid-studio-header">
             <div><span class="label">ORYGINALNY DUBBING · LOKALNE ROZPOZNAWANIE · UZUPEŁNIENIE AI</span><h2 id="hybridStudioHeading">Dubbing hybrydowy</h2><p>Zachowaj polskie nagranie z gry i dograj AI wyłącznie brakujące fragmenty. Rozpoznanie wymaga sprawdzenia przed generowaniem.</p></div>
           </header>
+          <div class="hybrid-model-link card-surface"><span>Model Whisper jest zarządzany w zakładce „Modele lokalne”.</span><button type="button" class="button button-quiet" id="hybridOpenWhisperManager">Otwórz ustawienia Whisper</button></div>
           <section class="hybrid-model-panel card-surface" id="hybridModelSection" aria-labelledby="hybridModelHeading">
             <header><div><span class="label">MODEL ASR · STAN I ZASOBY</span><h3 id="hybridModelHeading">Whisper large-v3-turbo</h3><p id="hybridModelSummary">Model rozpoznaje polski dubbing na tym komputerze. Audio nie jest wysyłane do sieci.</p></div><strong id="hybridModelState" class="hybrid-model-state" data-state="checking" role="status">Sprawdzam…</strong></header>
             <div class="hybrid-model-stat-grid" role="group" aria-label="Statystyki modelu Whisper">
@@ -209,7 +232,7 @@
             <div id="hybridQueueContent" aria-live="polite"><p class="hybrid-empty">Brak aktywnych zadań.</p></div>
           </section>
           <section class="hybrid-browser" aria-labelledby="hybridBrowserHeading">
-            <header><div><span class="label">KWESTIE Z POLSKIM DUBBINGIEM GRY</span><h3 id="hybridBrowserHeading">Przegląd i kontrola</h3></div><div class="hybrid-browser-tools"><span class="count-badge" id="hybridResultsCount">— kwestii</span><button type="button" class="button button-quiet" id="hybridRefreshLines">Odśwież listę</button></div></header>
+            <header><div><span class="label">KWESTIE Z POLSKIM DUBBINGIEM GRY</span><h3 id="hybridBrowserHeading">Przegląd i kontrola</h3></div><div class="hybrid-browser-tools"><span class="count-badge" id="hybridResultsCount">— kwestii</span><button type="button" class="button button-quiet" id="hybridClearFilters" disabled>Wyczyść filtry</button><button type="button" class="button button-quiet" id="hybridRefreshLines">Odśwież listę</button></div></header>
             <div class="hybrid-filters">
               <label class="search-field"><span>⌕</span><input id="hybridSearch" type="search" maxlength="160" placeholder="STRREF, ResRef, postać, tekst…" autocomplete="off"></label>
               <label><span class="label">STATUS</span><select id="hybridStatusFilter"><option value="all">Wszystkie statusy</option><option value="unprocessed">Do rozpoznania</option><option value="queued">W kolejce</option><option value="running">W toku</option><option value="needs_review">Do sprawdzenia</option><option value="ready">Gotowe do generowania</option><option value="candidate">Kandydat do odsłuchu</option><option value="promoted">Aktywne · czeka na zatwierdzenie audio</option><option value="stale">Nieaktualne</option><option value="error">Błąd</option></select></label>
@@ -279,7 +302,7 @@
             <div id="packageBuildJobs" class="mod-build-job-list" aria-live="polite"><div class="audio-library-empty">Wczytuję zadania kompilacji…</div></div>
           </section>
           <section class="mod-release-history" aria-labelledby="packageHistoryHeading">
-            <div class="mod-build-section-heading"><div><span class="label">LOKALNE ARTEFAKTY</span><h3 id="packageHistoryHeading">Historia wydań</h3></div><div class="mod-history-tools"><label><span class="label">FILTR</span><select id="packageHistoryFilter"><option value="all">Wszystkie wydania</option><option value="full">Pełne wydania</option><option value="update">Aktualizacje</option></select></label><button id="refreshPackageReleases" type="button" class="button button-quiet">Odśwież</button></div></div>
+            <div class="mod-build-section-heading"><div><span class="label">LOKALNE ARTEFAKTY</span><h3 id="packageHistoryHeading">Historia wydań</h3></div><div class="mod-history-tools"><label><span class="label">FILTR</span><select id="packageHistoryFilter"><option value="all">Wszystkie wydania</option><option value="full">Pełne wydania</option><option value="update">Aktualizacje</option></select></label><button id="packageHistoryClearFilter" type="button" class="button button-quiet" disabled>Wyczyść filtry</button><button id="refreshPackageReleases" type="button" class="button button-quiet">Odśwież</button></div></div>
             <div id="packageReleaseHistory" class="mod-release-history-list" aria-live="polite"><div class="audio-library-empty">Wczytuję historię wydań…</div></div>
           </section>
         </section>
@@ -294,7 +317,7 @@
             <div class="voice-profile-preview"><span class="label">ODSŁUCH AKTYWNEJ PRÓBKI</span><audio id="voiceAudio" controls preload="none" aria-label="Odsłuch próbki głosu"></audio></div>
             <div class="voice-reference-fields">
               <label class="reference-language-field"><span class="label">JĘZYK PRÓBKI</span><select id="referenceLanguage"><option value="en">Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
-              <label class="transcript-field"><span class="label">TRANSKRYPCJA REFERENCJI</span><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"></label>
+              <div class="transcript-field"><label for="voiceTranscript"><span class="label">TRANSKRYPCJA REFERENCJI</span></label><div class="voice-transcript-input-row"><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"><button type="button" class="button button-quiet" id="suggestVoiceTranscript">Zaproponuj Whisper</button><button type="button" class="button button-primary" id="saveVoiceTranscriptButton">Zapisz tekst</button></div><small id="voiceTranscriptSuggestionStatus" role="status" hidden></small></div>
             </div>
               <small class="voice-reference-hint" id="voiceReferenceHint"></small>
               <section class="voice-reference-audit" id="voiceReferenceAudit" aria-live="polite">
@@ -306,8 +329,7 @@
                 <div class="voice-trim-source">
                   <label><span class="label">SZUKAJ KWESTII / STRREF / RESREF</span><input id="voiceTrimSearch" type="search" maxlength="160" placeholder="np. 106513 albo fragment dialogu"></label>
                   <label><span class="label">ŹRÓDŁO AUDIO</span><select id="voiceTrimSource"><option value="">Aktywna próbka referencyjna</option></select></label>
-                  <button type="button" class="button button-quiet" id="voiceTrimBrowse">Przeglądaj nagrania z moda</button>
-                  <button type="button" class="button button-quiet" id="voiceTrimMore" hidden>Wczytaj więcej</button>
+                  <div class="voice-trim-filter-actions"><button type="button" class="button button-quiet" id="voiceTrimClearFilters" disabled>Wyczyść filtry</button><button type="button" class="button button-quiet" id="voiceTrimBrowse">Przeglądaj nagrania z moda</button><button type="button" class="button button-quiet" id="voiceTrimMore" hidden>Wczytaj więcej</button></div>
                 </div>
                 <audio id="voiceTrimAudio" controls preload="metadata" aria-label="Odsłuch wybranego źródła audio"></audio>
                 <div class="voice-trim-timeline" aria-label="Zakres wycinanego fragmentu">
@@ -366,6 +388,7 @@
             <button type="button" class="voice-library-tab" data-voice-library-panel="gameVoiceLibrary" aria-controls="gameVoiceLibrary" aria-pressed="false">Polski dubbing z gry</button>
             <button type="button" class="voice-library-tab" data-voice-library-panel="voiceSamplesGlobalLibrary" aria-controls="voiceSamplesGlobalLibrary" aria-pressed="false">Wspólne próbki projektu</button>
             <button type="button" class="voice-library-tab" data-voice-library-panel="voiceSampleLibrary" aria-controls="voiceSampleLibrary" aria-pressed="false">Próbki wybranej postaci</button>
+            <button type="button" class="voice-library-tab" data-voice-library-panel="voiceLocalFilesLibrary" aria-controls="voiceLocalFilesLibrary" aria-pressed="false">Pliki z models/voices</button>
           </nav>
           <section class="voice-sample-library" id="gameVoiceLibrary" aria-labelledby="gameVoiceTitle" hidden>
             <div class="voice-sample-library-heading"><div>
@@ -416,10 +439,11 @@
             </div>
           </section>
           <section class="voice-sample-library voice-pattern-library" id="voicePatternLibrary" aria-labelledby="voicePatternLibraryTitle">
-            <div class="voice-sample-library-heading voice-sample-global-heading"><div><strong id="voicePatternLibraryTitle">Aktywne wzorce postaci</strong><small>Tu sprawdzisz, z jakiego nagrania generator korzysta dla każdej postaci.</small></div><span class="count-badge" id="voicePatternCount">— wzorców</span></div>
+            <div class="voice-sample-library-heading voice-sample-global-heading"><div><strong id="voicePatternLibraryTitle">Aktywne wzorce postaci</strong><small>Tu sprawdzisz, z jakiego nagrania generator korzysta dla każdej postaci.</small></div><div class="voice-sample-global-actions"><span class="count-badge" id="voicePatternCount">— wzorców</span><button type="button" class="button button-quiet" id="voicePatternClearFilters" disabled>Wyczyść filtry</button></div></div>
             <div class="voice-pattern-filters">
               <label class="search-field"><span aria-hidden="true">⌕</span><input id="voicePatternSearch" type="search" placeholder="Szukaj postaci, wzorca, StrRef…" autocomplete="off"></label>
               <label><span class="label">GRUPA</span><select id="voicePatternGroup"><option value="">Wszystkie grupy</option><option value="companions">Towarzysze</option><option value="key_npcs">Ważni NPC</option><option value="side_npcs">NPC poboczni</option><option value="minor_npcs">NPC pomniejsi</option></select></label>
+              <label><span class="label">POSTAĆ</span><select id="voicePatternCharacterSearch"><option value="">Wszystkie postacie</option></select></label>
               <label><span class="label">ŹRÓDŁO WZORCA</span><select id="voicePatternSource"><option value="">Wszystkie wzorce</option><option value="default">Domyślny wzorzec z moda</option><option value="custom">Własny wzorzec</option><option value="missing">Brak wzorca</option></select></label>
             </div>
             <div id="voiceReferencePatterns" class="voice-reference-patterns"></div>
@@ -434,10 +458,10 @@
               <summary><span>Dodaj lub utwórz próbkę</span><small>Wygeneruj nową albo wczytaj istniejące nagranie.</small></summary>
               <div class="voice-library-create">
               <section class="voice-design-maker" aria-labelledby="voiceDesignTitle">
-                <div class="voice-sample-library-heading"><div><span class="label">VOXCPM2 · BEZ REFERENCJI WAV</span><strong id="voiceDesignTitle">Zaprojektuj głos z opisu</strong><small>Opis prowadzi do stworzenia kandydackiej próbki WAV. Dialogi nadal będą generowane z aktywnego pliku audio.</small></div></div>
+                <div class="voice-sample-library-heading"><div><span class="label" id="voiceDesignEngineLabel">WYBRANY SILNIK · BEZ REFERENCJI WAV</span><strong id="voiceDesignTitle">Zaprojektuj głos z opisu</strong><small id="voiceDesignEngineNote">Opis prowadzi do stworzenia kandydackiej próbki WAV. Dialogi nadal będą generowane z aktywnego pliku audio.</small></div></div>
                 <label><span class="label">OPIS GŁOSU · ENGLISH</span><textarea id="voiceDesignDescription" maxlength="500" rows="2" placeholder="A calm, low-pitched voice with measured, deliberate delivery"></textarea></label>
                 <label><span class="label">TEKST WYPOWIADANY · POLSKI</span><textarea id="voiceDesignText" maxlength="1200" rows="2" placeholder="Wpisz polski tekst, który ma zostać nagrany."></textarea></label>
-                <div class="voice-design-actions"><small>Użyje jakości z ustawień wybranej postaci. Nie zmieni jej profilu ani silnika dialogów.</small><button id="designVoiceSample" type="button" class="button button-primary">Utwórz próbkę głosu</button></div>
+                <div class="voice-design-actions"><small id="voiceDesignQualityNote">Użyje jakości z ustawień wybranej postaci. Nie zmieni jej profilu ani silnika dialogów.</small><button id="designVoiceSample" type="button" class="button button-primary">Utwórz próbkę głosu</button></div>
                 <div id="voiceDesignProgress" class="voice-design-progress" role="status" aria-live="polite" hidden></div>
               </section>
               <section class="voice-sample-maker" aria-labelledby="voiceSampleMakerTitle">
@@ -447,21 +471,23 @@
               </section>
               <div class="voice-sample-import">
                 <div class="voice-sample-library-heading"><div><span class="label">WŁASNE NAGRANIE</span><strong>Dodaj plik audio</strong><small>Wczytaj nagranie WAV, OGG lub FLAC do biblioteki tej postaci.</small></div></div>
-                <div class="voice-sample-import-fields">
-                  <label class="voice-sample-transcript"><span class="label">TRANSKRYPCJA · OPCJONALNIE</span><input id="voiceSampleImportTranscript" type="text" maxlength="4000" placeholder="Wpisz dokładnie słowa z nagrania; wymagane dla Reverb-TTS"></label>
-                  <label class="voice-sample-language"><span class="label">JĘZYK PRÓBKI</span><select id="voiceSampleImportLanguage"><option value="en" selected>Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
-                  <label class="button button-quiet upload-button">Wybierz plik audio<input id="voiceSampleImportFile" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac" hidden></label>
-                  <button id="importVoiceSampleButton" type="button" class="button button-primary" disabled>Dodaj do biblioteki</button>
-                </div>
+                <button type="button" class="button button-quiet" data-open-sample-import>Wybierz plik i ustaw próbkę…</button>
                 <small class="voice-mode-hint">Obsługiwane formaty: WAV, OGG i FLAC do 50 MB.</small>
               </div>
             </details>
           </section>
           <section class="voice-sample-library voice-sample-library-global" id="voiceSamplesGlobalLibrary" aria-labelledby="voiceSampleGlobalTitle" hidden>
-            <div class="voice-sample-library-heading voice-sample-global-heading"><div><span class="label">WSZYSTKIE ZAPISANE PRÓBKI</span><strong id="voiceSampleGlobalTitle">Wspólne próbki projektu</strong><small>Odsłuchaj próbkę dowolnej postaci i przypisz ją wybranej postaci bez ponownego wgrywania pliku.</small><small class="voice-library-target" id="voiceSampleTarget">Cel przypisania: —</small></div><span class="count-badge" id="voiceSampleGlobalCount">0 próbek</span></div>
+            <div class="voice-sample-library-heading voice-sample-global-heading"><div><span class="label">WSZYSTKIE ZAPISANE PRÓBKI</span><strong id="voiceSampleGlobalTitle">Wspólne próbki projektu</strong><small>Odsłuchaj próbkę dowolnej postaci i przypisz ją wybranej postaci bez ponownego wgrywania pliku.</small><small class="voice-library-target" id="voiceSampleTarget">Cel przypisania: —</small></div><div class="voice-sample-global-actions"><span class="count-badge" id="voiceSampleGlobalCount">0 próbek</span><button type="button" class="button button-quiet" id="voiceLibraryClearFilters" disabled>Wyczyść filtry</button><button type="button" class="button button-quiet" data-open-sample-import>Dodaj plik audio</button></div></div>
             <label class="search-field voice-library-search"><span aria-hidden="true">⌕</span><input id="voiceLibrarySearch" type="search" placeholder="Szukaj głosu, postaci lub transkrypcji…" autocomplete="off"></label>
             <div id="voiceSamplesGlobal" class="voice-samples" hidden></div>
             <div id="voiceLibraryGlobalEmpty" class="voice-library-empty" hidden>Brak próbek w bibliotece projektu. Dodaj plik lub wygeneruj próbkę dla wybranej postaci.</div>
+          </section>
+          <section class="voice-sample-library voice-local-files-library" id="voiceLocalFilesLibrary" aria-labelledby="voiceLocalFilesTitle" hidden>
+            <div class="voice-sample-library-heading voice-sample-global-heading"><div><span class="label">LOKALNE PLIKI REFERENCYJNE</span><strong id="voiceLocalFilesTitle">Nagrania z models/voices</strong><small>To pliki wzorcowe zapisane lokalnie. Dodanie kopiuje nagranie do biblioteki próbek wskazanej postaci; oryginał i aktywny głos pozostają bez zmian.</small><small id="voiceLocalFilesStatus" role="status" aria-live="polite">Lista nie została jeszcze wczytana.</small></div><div class="voice-sample-global-actions"><span class="count-badge" id="voiceLocalFilesCount">0 plików</span><button type="button" class="button button-quiet" id="voiceLocalFilesClearFilters" disabled>Wyczyść filtry</button><button type="button" class="button button-quiet" id="voiceLocalFilesRefresh">Odśwież listę</button></div></div>
+            <div class="voice-local-files-filters"><label class="search-field"><span aria-hidden="true">⌕</span><input id="voiceLocalFilesSearch" type="search" placeholder="Szukaj pliku lub postaci…" autocomplete="off"></label><label><span class="label">WŁAŚCICIEL</span><select id="voiceLocalFilesOwner"><option value="">Wszystkie postacie</option></select></label></div>
+            <div class="voice-local-files-toolbar"><label><input id="voiceLocalFilesSelectVisible" type="checkbox"><span>Zaznacz widoczne</span></label><span id="voiceLocalFilesSelectionCount" class="voice-pattern-meta">0 zaznaczonych</span><button type="button" class="button button-quiet" id="voiceLocalFilesClearSelection" disabled>Wyczyść wybór</button><button type="button" class="button button-primary" id="voiceLocalFilesImportSelected" disabled>Dodaj zaznaczone</button></div>
+            <div id="voiceLocalFilesList" class="voice-local-files-list"></div>
+            <div id="voiceLocalFilesEmpty" class="voice-library-empty" hidden>Nie znaleziono lokalnych plików WAV.</div>
           </section>
         </section>
         <section class="audio-tools-view card-surface" id="audioToolsView" aria-labelledby="audioToolsHeading" hidden>
@@ -479,7 +505,7 @@
             <small id="audioProfileHint">Dla FLAC poziom reguluje jedynie stopień kompresji — jakość pozostaje bezstratna; OGG reguluje jakość dźwięku.</small>
           </section>
           <section class="audio-library-browser" aria-labelledby="audioLibraryHeading">
-            <div class="audio-tools-section-heading"><div><span class="label">BIBLIOTEKA PROJEKTU</span><h3 id="audioLibraryHeading">Wygenerowane nagrania</h3></div><button type="button" class="button button-quiet" id="refreshAudioLibrary">Odśwież listę</button></div>
+            <div class="audio-tools-section-heading"><div><span class="label">BIBLIOTEKA PROJEKTU</span><h3 id="audioLibraryHeading">Wygenerowane nagrania</h3></div><div class="audio-library-heading-actions"><button type="button" class="button button-quiet" id="audioLibraryClearFilters" disabled>Wyczyść filtry</button><button type="button" class="button button-quiet" id="refreshAudioLibrary">Odśwież listę</button></div></div>
             <div class="audio-library-filters">
               <div class="audio-library-search-control"><label class="label" for="audioLibrarySearch">SZUKAJ</label><label class="search-field"><span aria-hidden="true">⌕</span><input id="audioLibrarySearch" type="search" placeholder="Szukaj postaci, STRREF lub tekstu…" autocomplete="off"></label></div>
               <label><span class="label">POSTAĆ</span><select id="audioLibrarySpeaker"><option value="">Wszystkie postacie</option></select></label>
@@ -544,6 +570,26 @@
             <div class="audio-library-pagination"><button type="button" class="button button-quiet" id="audioLibraryPrevious">Poprzednia</button><span id="audioLibraryPage">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony biblioteki nagrań"><label for="audioLibraryPageInput">Idź do</label><input id="audioLibraryPageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony biblioteki nagrań"><button type="button" class="button button-quiet" id="audioLibraryPageGo">Idź</button></div><button type="button" class="button button-quiet" id="audioLibraryNext">Następna</button></div>
           </section>
         </section>
+        <section class="local-models-view card-surface" id="localModelsView" aria-labelledby="localModelsHeading" hidden>
+          <header class="local-models-header"><div><span class="label">ZARZĄDZANIE · LOKALNE WAGI · ZASOBY</span><h2 id="localModelsHeading">Modele lokalne</h2><p>Statusy modeli, ich lokalizacje i dostępne operacje. Otwarcie tej zakładki nie ładuje modeli do pamięci.</p></div><button type="button" class="button button-quiet" id="localModelsRefresh">Odśwież status</button></header>
+          <div class="local-model-root"><span class="label">WSPÓLNY KATALOG MODELI</span><code id="localModelRootPath">Ustalanie ścieżki…</code><button type="button" class="button button-quiet" id="localModelRootCopy">Kopiuj ścieżkę</button></div>
+          <div id="localModelCards" class="local-model-cards" role="group" aria-label="Modele lokalne" aria-live="polite"></div>
+          <section id="localModelDetail" class="local-model-detail" aria-labelledby="localModelDetailHeading">
+          <header><div><span class="label" id="localModelDetailKind">MODEL</span><h3 id="localModelDetailHeading">Wybierz model</h3><p id="localModelDetailSummary">Wybierz kartę modelu, aby zobaczyć jego stan i dostępne działania.</p><p id="localModelDetailPurpose" class="local-model-detail-purpose"></p></div><span class="local-model-state" id="localModelDetailState" role="status">—</span></header>
+            <div class="local-model-detail-stats" id="localModelDetailStats"></div>
+            <div class="local-model-detail-path"><span class="label">LOKALIZACJA WAG</span><code id="localModelDetailPath">—</code></div>
+            <div id="localModelDetailActions" class="local-model-detail-actions"></div>
+            <section class="local-model-download-info" aria-labelledby="localModelDownloadHeading">
+              <header><div><span class="label">ŹRÓDŁA I INSTALACJA</span><h4 id="localModelDownloadHeading">Gdzie znaleźć pliki i jak je pobrać</h4></div></header>
+              <p id="localModelDownloadSummary"></p>
+              <ol id="localModelDownloadSteps"></ol>
+              <div id="localModelDownloadCommand" class="local-model-download-command" hidden><code id="localModelDownloadCommandText"></code><button type="button" class="button button-quiet" id="localModelDownloadCommandCopy">Kopiuj polecenie</button></div>
+              <div class="local-model-source-links" id="localModelSourceLinks"></div>
+            </section>
+            <div id="omnivoiceManagerMount"></div>
+            <div id="whisperModelMount"></div>
+          </section>
+        </section>
       </div>
     </main>
     <dialog class="game-location-dialog" id="gameLocationDialog" aria-labelledby="gameLocationTitle">
@@ -557,11 +603,35 @@
         <footer><button type="button" class="button button-quiet" id="validateGameLocation">Sprawdź katalog</button><button type="button" class="button button-primary" id="saveGameLocation" disabled>Zapisz ścieżkę</button></footer>
       </form>
     </dialog>
+    <dialog class="voice-sample-import-dialog" id="voiceSampleImportDialog" aria-labelledby="voiceSampleImportTitle">
+      <section class="voice-sample-import-card">
+        <header><span class="label">BIBLIOTEKA GŁOSÓW · IMPORT</span><button type="button" class="button button-quiet" id="closeVoiceSampleImport" aria-label="Zamknij">×</button></header>
+        <h2 id="voiceSampleImportTitle">Dodaj próbkę audio</h2>
+        <p>Wybierz plik, nadaj mu nazwę i przypisz do postaci. Oryginalny plik pozostaje bez zmian.</p>
+        <label class="voice-sample-import-field"><span class="label">POSTAĆ, DO KTÓREJ PRZYPISAĆ PRÓBKĘ</span><select id="voiceSampleImportSpeaker"></select></label>
+        <label class="voice-sample-import-field"><span class="label">NAZWA PRÓBKI</span><input id="voiceSampleImportName" type="text" maxlength="120" required placeholder="np. Narrator · spokojny wariant"></label>
+        <label class="voice-sample-import-field"><span class="label">PLIK AUDIO</span><span class="voice-sample-file-row"><input id="voiceSampleImportFile" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac"><small id="voiceSampleImportFileName">Nie wybrano pliku · WAV, OGG lub FLAC do 50 MB</small></span></label>
+        <label class="voice-sample-import-field"><span class="label">TRANSKRYPCJA · OPCJONALNIE</span><input id="voiceSampleImportTranscript" type="text" maxlength="4000" placeholder="Dokładne słowa z nagrania; wymagane przy Reverb-TTS"></label>
+        <label class="voice-sample-import-field"><span class="label">JĘZYK PRÓBKI</span><select id="voiceSampleImportLanguage"><option value="en">Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
+        <label class="voice-sample-import-activate"><input id="voiceSampleImportActivate" type="checkbox"><span>Ustaw jako aktywny głos tej postaci</span></label>
+        <footer><button type="button" class="button button-quiet" id="cancelVoiceSampleImport">Anuluj</button><button type="button" class="button button-primary" id="importVoiceSampleButton" disabled>Dodaj próbkę</button></footer>
+      </section>
+    </dialog>
+    <dialog class="voice-sample-import-dialog" id="voiceLocalFileRenameDialog" aria-labelledby="voiceLocalFileRenameTitle">
+      <form class="voice-sample-import-card" id="voiceLocalFileRenameForm">
+        <header><span class="label">LOKALNE PLIKI REFERENCYJNE</span><button type="button" class="button button-quiet" id="closeVoiceLocalFileRename" aria-label="Zamknij">×</button></header>
+        <h2 id="voiceLocalFileRenameTitle">Zmień nazwę głosu</h2>
+        <p>Nazwa jest etykietą w bibliotece. Nie zmienia nazwy ani zawartości pliku na dysku.</p>
+        <label class="voice-sample-import-field"><span class="label">NAZWA GŁOSU</span><input id="voiceLocalFileRenameName" type="text" maxlength="120" required autocomplete="off"></label>
+        <div class="game-location-status" id="voiceLocalFileRenameStatus" role="status" aria-live="polite"></div>
+        <footer><button type="button" class="button button-quiet" id="cancelVoiceLocalFileRename">Anuluj</button><button type="submit" class="button button-primary">Zapisz nazwę</button></footer>
+      </form>
+    </dialog>
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/i18n.js?v=33" defer></script>
+  <script src="/static/i18n.js?v=40" defer></script>
   <script src="/static/game-voices.js?v=4" defer></script>
-  <script src="/static/app.js?v=75" defer></script>
+  <script src="/static/app.js?v=92" defer></script>
 </body>
 </html>

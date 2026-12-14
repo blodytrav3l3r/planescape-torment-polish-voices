@@ -33,10 +33,19 @@ from time import perf_counter, sleep, time
 from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
+from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config, read_tlk
+from app.model_storage import huggingface_cache_directory, huggingface_home, migrate_huggingface_repositories, resolve_models_root
+
+CONFIG, CONFIG_DIR = load_config()
+MODEL_ROOT = resolve_models_root(ROOT, CONFIG, CONFIG_DIR)
+HF_HOME_PATH = Path(os.environ.get("HF_HOME") or huggingface_home(MODEL_ROOT)).expanduser().resolve()
+os.environ.setdefault("HF_HOME", str(HF_HOME_PATH))
+
 from app.atomic_files import interprocess_file_lock, replace_file_with_retry
 from app.original_dubbing import original_sounds
 from app import hybrid_dubbing
 from app.asr_runtime import AsrModelRuntime
+from app.audio_quality import analyze_audio, compare_transcripts
 from app.acting_cues import acting_cues_for_segments
 from app.voice_markup import GAME_NOTE_PATTERN, INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
 import soundfile as sf
@@ -45,19 +54,20 @@ from app import game_voices, game_voice_library, game_voice_mapping
 from fastapi.responses import Response, FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config, read_tlk
 from app.voice_segments import split_text_for_synthesis, split_voice_segments
 from app.audio_storage import DEFAULT_AUDIO_OUTPUT_PROFILE, convert_audio_file, normalize_audio_output_profile, write_audio_file
 from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
+from app.omnivoice_model import LORA_ARCHIVE_MAX_BYTES, OMNIVOICE_REPOSITORY, OMNIVOICE_REVISION, import_lora_adapter_archive, inspect_lora_adapter, inspect_model, remove_lora_adapter, remove_lora_adapter_store, remove_model_files, validate_lora_adapter_store, validate_lora_adapter_store_removal, validate_removal_target, validate_runtime_target, validate_staging_target
+from app.omnivoice_runtime import OmniVoiceAdapter, OmniVoiceWorker
+from app.local_models import build_model_catalog, inspect_hub_model, remove_hub_model_revisions
 
 
-CONFIG, CONFIG_DIR = load_config()
 TEST_CONFIG_PATH = os.environ.get("PST_TEST_CONFIG_PATH")
 CONFIG_PATH = Path(TEST_CONFIG_PATH).expanduser().resolve() if TEST_CONFIG_PATH else CONFIG_PATHS[0]
 MANIFEST_PATH = configured_path(CONFIG, "paths", "manifest", CONFIG_DIR, "../manifests/generated/dialogues.json")
 STATE_PATH = Path(os.environ.get("PST_TEST_STATE_PATH", ROOT / "manifests" / "generated" / "studio-state.json")).expanduser().resolve()
 PROJECT_TRANSLATIONS_PATH = Path(os.environ.get("PST_TEST_TRANSLATIONS_PATH", ROOT / "translations" / "pl_PL" / "dialogue-overrides.json")).expanduser().resolve()
-VOICE_DIR = ROOT / "models" / "voices"
+VOICE_DIR = MODEL_ROOT / "voices"
 VOICE_SAMPLE_DIR = ROOT / "generated" / "voice-samples"
 PILOT_DIR = ROOT / "audio" / "pilot"
 PACKAGE_RESREF_ALIASES = {"HA106497V": "HA106497", "VH106513V": "VH106513"}
@@ -66,7 +76,7 @@ MOD_ROOT = configured_path(CONFIG, "source_mod", "english_root", CONFIG_DIR, "..
 GAME_ROOT_AT_START = configured_path(CONFIG, "game", "root", CONFIG_DIR, "../game")
 PENDING_GAME_ROOT = GAME_ROOT_AT_START
 GENERATED_DIR = configured_path(CONFIG, "paths", "generated_audio", CONFIG_DIR, "../generated/audio")
-HYBRID_ASR_MODEL_PATH = configured_path(CONFIG, "paths", "asr_model", CONFIG_DIR, "../models/asr/whisper-large-v3-turbo")
+HYBRID_ASR_MODEL_PATH = MODEL_ROOT / "asr" / "whisper-large-v3-turbo"
 HYBRID_RECORDS_PATH = STATE_PATH.with_name(STATE_PATH.stem + "-hybrid-dubbing.json")
 HYBRID_QUEUE_PATH = STATE_PATH.with_name(STATE_PATH.stem + "-hybrid-queue.json")
 HYBRID_QUEUE_LOCK_PATH = HYBRID_QUEUE_PATH.with_suffix(".lock")
@@ -74,6 +84,13 @@ HYBRID_WORKER_LOCK_PATH = HYBRID_QUEUE_PATH.with_name(HYBRID_QUEUE_PATH.stem + "
 HYBRID_CANDIDATE_DIR = STATE_PATH.parent / "hybrid-dubbing-candidates"
 HYBRID_CANDIDATE_STORAGE_LIMIT = 512 * 1024 * 1024
 HYBRID_ASR_MODEL_ID = "openai/whisper-large-v3-turbo"
+OMNIVOICE_MODEL_DIR = MODEL_ROOT / "tts" / "omnivoice"
+OMNIVOICE_ADAPTERS_DIR = MODEL_ROOT / "tts" / "omnivoice-adapters"
+OMNIVOICE_ADAPTER_SELECTION_PATH = OMNIVOICE_ADAPTERS_DIR / "selection.json"
+OMNIVOICE_STAGING_DIR = MODEL_ROOT / "tts" / ".omnivoice-download"
+OMNIVOICE_VENV_DIR = ROOT / ".tools" / "venvs" / "omnivoice"
+OMNIVOICE_RUNTIME_MARKER = OMNIVOICE_VENV_DIR / ".omnivoice-ready.json"
+OMNIVOICE_REQUIREMENTS = ROOT / "requirements-omnivoice.txt"
 PACKAGE_DIR = ROOT / "generated" / "packages"
 PACKAGE_RELEASE_LOCK = threading.RLock()
 PACKAGE_JOB_LOG_LIMIT = 80
@@ -81,12 +98,13 @@ RUNTIME_STATS_PATH = Path(os.environ.get("PST_TEST_RUNTIME_STATS_PATH", ROOT / "
 VERSION_PATH = ROOT / "VERSION"
 WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_LOCAL_VOICE_IMPORT_BYTES = 500 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
 DEFAULT_VOICE_CONTROLS = {"mode": "controlled", "accent": "polish", "pitch": "natural", "timbre": "", "style": "", "inference_steps": 30, "cfg_value": 2.0, "normalize": False, "retry_badcase": True, "retry_badcase_max_times": 3, "retry_badcase_ratio_threshold": 6.0, "reverb_steps": 8, "reverb_speed": 1.0, "reverb_remasking": True}
 DEFAULT_GLOBAL_INFERENCE_STEPS = 30
 VOICE_QUALITY_VERSION = 7
-TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS"}
+TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS", "omnivoice": "OmniVoice"}
 REVERB_REVISION = "v1.0.0"
 MAX_SAMPLE_TEXT = 1200
 MAX_VOICE_DESCRIPTION = 500
@@ -94,6 +112,8 @@ MAX_PREVIEW_TEXT = 240
 MAX_ACTING_INSTRUCTION = 240
 ACTING_INTENTS = {"neutral", "happy", "sad", "angry", "afraid", "ironic", "tender", "curious", "reluctant", "disgusted", "determined"}
 ACTING_DELIVERIES = {"neutral", "whisper", "hiss", "raised", "calm", "firm", "trembling", "breathy", "crying", "laughing", "slow", "quick"}
+OMNIVOICE_NONVERBAL_TAGS = {"laughter", "sigh", "confirmation-en", "question-en", "question-ah", "question-oh", "question-ei", "question-yi", "surprise-ah", "surprise-oh", "surprise-wa", "surprise-yo", "dissatisfaction-hnn"}
+OMNIVOICE_TAG_PATTERN = re.compile(r"\[([^\]]+)\]")
 ACTING_INTENT_INSTRUCTIONS = {
     "happy": "Convey warm, restrained happiness while keeping the character's identity.",
     "sad": "Convey quiet sadness without exaggerating or losing clear Polish pronunciation.",
@@ -320,6 +340,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "approved_ids": list,
         "voice_profiles": dict,
         "voice_samples": dict,
+        "local_voice_names": dict,
         "acting_directions": dict,
         "polish_text_overrides": dict,
         "excluded_strrefs": list,
@@ -351,6 +372,14 @@ def valid_persisted_state_shape(state: Any) -> bool:
         if not all(isinstance(value, (int, str)) and not isinstance(value, bool) and str(value).isdigit() for value in state.get(key, [])):
             return False
     if not all(isinstance(key, str) and isinstance(value, str) for key, value in state.get("polish_text_overrides", {}).items()):
+        return False
+    if not all(
+        isinstance(filename, str)
+        and re.fullmatch(r"[A-Za-z0-9._-]{1,180}\.wav", filename, re.IGNORECASE)
+        and isinstance(name, str)
+        and 0 < len(name.strip()) <= 120
+        for filename, name in state.get("local_voice_names", {}).items()
+    ):
         return False
     for line_id, directions in state.get("acting_directions", {}).items():
         if not isinstance(line_id, str) or not isinstance(directions, dict):
@@ -394,6 +423,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
             isinstance(sample, dict)
             and isinstance(sample.get("id"), str)
             and isinstance(sample.get("text"), str)
+            and ("name" not in sample or isinstance(sample["name"], str) and len(sample["name"]) <= 120)
             and ("origin" not in sample or sample["origin"] in {"external", "active-reference", "voice-design"})
             and ("filename" not in sample or isinstance(sample["filename"], str))
             and ("created_at" not in sample or isinstance(sample["created_at"], str))
@@ -486,7 +516,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "acting_directions": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -502,6 +532,7 @@ def read_state() -> dict[str, Any]:
         "approved_ids": state.get("approved_ids", []),
         "voice_profiles": state.get("voice_profiles", {}),
         "voice_samples": state.get("voice_samples", {}),
+        "local_voice_names": state.get("local_voice_names", {}),
         "acting_directions": state.get("acting_directions", {}),
         "polish_text_overrides": state.get("polish_text_overrides", {}),
         "excluded_strrefs": state.get("excluded_strrefs", []),
@@ -523,6 +554,7 @@ JOB_LOCK = threading.RLock()
 MODEL_LOCK = threading.Lock()
 MODEL_STATE_LOCK = threading.RLock()
 GENERATION_LOCK = threading.Lock()
+AUDIO_QUALITY_LOCK = threading.Lock()
 MODEL_TRANSITION_LOCK = threading.Lock()
 RUNTIME_STATS_LOCK = threading.Lock()
 GPU_STATS_LOCK = threading.Lock()
@@ -549,6 +581,7 @@ HYBRID_BATCH_MAX_ITEMS = 250
 AUDIO_LIBRARY_PROGRESS_LOCK = threading.RLock()
 AUDIO_LIBRARY_PROGRESS: dict[str, dict[str, Any]] = {}
 VOICE_DESIGN_PROGRESS_LOCK = threading.RLock()
+LOCAL_VOICE_IMPORT_LOCK = threading.RLock()
 VOICE_DESIGN_PROGRESS: dict[str, Any] = {"id": None, "active": False, "stage": "idle", "message": "", "updated_at": None}
 PACKAGE_JOBS: dict[str, dict[str, Any]] = {}
 AUDIO_VERSION_DELETION_JOBS: dict[str, dict[str, Any]] = {}
@@ -558,6 +591,13 @@ MAX_AUDIO_VERSION_SELECTION_UPDATES = 100
 LINE_JOB_STATUS: dict[str, str] = {}
 TTS_MODEL: Any = None
 TORCH_MODULE: Any = None
+OMNIVOICE_WORKER: OmniVoiceWorker | None = None
+OMNIVOICE_INSTALL_LOCK = threading.RLock()
+OMNIVOICE_STORAGE_LOCK = threading.Lock()
+OMNIVOICE_ADAPTER_LOCK = threading.RLock()
+OMNIVOICE_INSTALL_STATE: dict[str, Any] = {"status": "idle", "progress": 0, "message": "", "error": None}
+OMNIVOICE_INSTALL_CANCEL = threading.Event()
+OMNIVOICE_INSTALL_PROCESS: subprocess.Popen[str] | None = None
 MODEL_STATUS: dict[str, Any] = {"status": "unloaded", "loaded_at": None, "device": None, "last_error": None, "engine_id": "voxcpm2"}
 APP_STARTED_AT = time()
 RUNTIME_STAT_KEYS = (
@@ -777,6 +817,24 @@ def clean_target_tts_text(text: str) -> str:
     return clean_tts_text(normalized_repetitions)
 
 
+def clean_omnivoice_text(text: str) -> str:
+    tags: list[str] = []
+
+    def preserve_tag(match: re.Match[str]) -> str:
+        tag = match.group(1).strip().lower()
+        if tag not in OMNIVOICE_NONVERBAL_TAGS:
+            raise ValueError(f"Nieobsługiwany znacznik OmniVoice: [{match.group(1)}].")
+        placeholder = f"OMNIVOICETAGTOKEN{len(tags)}END"
+        tags.append(f"[{tag}]")
+        return placeholder
+
+    protected_text = OMNIVOICE_TAG_PATTERN.sub(preserve_tag, text)
+    cleaned = clean_tts_text(protected_text)
+    for index, tag in enumerate(tags):
+        cleaned = cleaned.replace(f"OMNIVOICETAGTOKEN{index}END", tag)
+    return cleaned
+
+
 def _replace_ellipsis(match: re.Match[str]) -> str:
     punctuation = "," if match.group("next") and match.group("next").islower() else "."
     return punctuation + match.group("space") + (match.group("next") or "")
@@ -842,6 +900,17 @@ def engine_generation_options(
 ) -> dict[str, Any]:
     if engine_id == "voxcpm2":
         return generation_options(text, profile, reference_path, preview, performance_instruction)
+    if engine_id == "omnivoice":
+        speech_text = clean_omnivoice_text(text)
+        transcript = str(profile.get("transcript", "")).strip()
+        if not speech_text:
+            raise RuntimeError("Tekst nie zawiera słów do wygenerowania po usunięciu znaczników.")
+        if not transcript:
+            raise RuntimeError("OmniVoice wymaga zatwierdzonej transkrypcji próbki referencyjnej.")
+        voice = model.prepare_voice(reference_path, transcript, profile.get("reference_language", "pl"))
+        controls = normalized_voice_controls({}, profile.get("controls"))
+        instruction = " ".join(filter(None, (performance_instruction, controls.get("style", ""))))
+        return {"text": speech_text, **voice, "language": "pl", "instruction": instruction or None, "num_step": controls["inference_steps"], "speed": 1.0}
     if engine_id != "reverb":
         raise RuntimeError(f"Nieobsługiwany silnik TTS: {engine_id}")
     speech_text = clean_target_tts_text(text)
@@ -874,6 +943,12 @@ def segment_token_text(engine_id: str, model: Any, segment: dict[str, Any], stat
     profile, path, _ = profile_reference(segment.get("speaker_id", NARRATOR_PROFILE_ID), state)
     direction = applicable_acting_direction(segment, state)
     controlled = profile and normalized_voice_controls({}, profile.get("controls"))["mode"] == "controlled"
+    if engine_id == "omnivoice":
+        instruction = " ".join(filter(None, (
+            acting_instruction(direction),
+            segment.get("inline_instruction", ""),
+        )))
+        return engine_generation_options(engine_id, model, segment["text"], profile or {}, path, performance_instruction=instruction)["text"]
     if segment.get("inline_style") and not controlled:
         raise RuntimeError("Znaczniki ekspresji fragmentu wymagają trybu VoxCPM2 kontrolowanego.")
     instruction = " ".join(filter(None, (
@@ -5225,7 +5300,15 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
     def transform(state: dict[str, Any]) -> dict[str, Any]:
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
 
-    update_state(transform)
+    with LOCAL_VOICE_IMPORT_LOCK:
+        if profile.get("kind") == "upload" and profile.get("filename"):
+            if Path(profile["filename"]).suffix.casefold() == ".wav":
+                _voice_local_file(profile["filename"])
+            else:
+                uploaded_path = (VOICE_DIR / profile["filename"]).resolve()
+                if uploaded_path.parent != VOICE_DIR.resolve() or not uploaded_path.is_file():
+                    raise HTTPException(status_code=400, detail="Nie znaleziono wgranego pliku próbki.")
+        update_state(transform)
     return voice_profile_view(speaker_id, include_audio_counts=True)
 
 
@@ -5251,6 +5334,310 @@ def reset_voice_reference(speaker_id: str) -> dict[str, Any]:
 
     update_state(restore_default)
     return voice_profile_view(speaker_id)
+
+
+def _voice_local_file_owner(filename: str) -> tuple[str | None, str | None]:
+    speaker_ids = sorted([NARRATOR_PROFILE_ID, *CHARACTER_BY_ID], key=len, reverse=True)
+    speaker_id = next((candidate for candidate in speaker_ids if filename.startswith(candidate + "-")), None)
+    if not speaker_id:
+        return None, None
+    name = "Narrator" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"]
+    return speaker_id, name
+
+
+def _voice_local_file(filename: str) -> Path:
+    if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,180}\.wav", filename, re.IGNORECASE):
+        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego pliku głosu.")
+    voice_directory = VOICE_DIR.resolve()
+    path = VOICE_DIR / filename
+    if path.is_symlink():
+        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego pliku głosu.")
+    resolved = path.resolve()
+    if resolved.parent != voice_directory or not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego pliku głosu.")
+    return resolved
+
+
+def _voice_local_filename_key(filename: Any) -> str:
+    return Path(filename).name.casefold() if isinstance(filename, str) and filename else ""
+
+
+def _voice_local_active_files(state: dict[str, Any]) -> dict[str, list[str]]:
+    sample_source_files = {
+        (speaker_id, sample.get("id")): _voice_local_filename_key(sample["source_filename"])
+        for speaker_id, samples in state.get("voice_samples", {}).items()
+        for sample in samples
+        if sample.get("source_kind") == "models/voices" and isinstance(sample.get("source_filename"), str) and sample.get("source_filename")
+    }
+    active_by_filename: dict[str, set[str]] = {}
+    for speaker_id, profile in state.get("voice_profiles", {}).items():
+        filename = _voice_local_filename_key(profile.get("filename")) if profile.get("kind") == "upload" else None
+        if filename:
+            active_by_filename.setdefault(filename, set()).add(speaker_id)
+        sample_id = profile.get("source_sample_id")
+        source_speaker_id = profile.get("source_sample_speaker_id") or speaker_id
+        source_filename = sample_source_files.get((source_speaker_id, sample_id)) if sample_id else None
+        if source_filename:
+            active_by_filename.setdefault(source_filename, set()).add(speaker_id)
+    return {
+        filename: sorted(
+            "Narrator" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(speaker_id, {}).get("speaker_name", speaker_id)
+            for speaker_id in speaker_ids
+        )
+        for filename, speaker_ids in active_by_filename.items()
+    }
+
+
+def _voice_local_files(state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    if not VOICE_DIR.is_dir():
+        return []
+    current_state = state if state is not None else state_snapshot()
+    local_names = current_state.get("local_voice_names", {})
+    active_files = _voice_local_active_files(current_state)
+    imported_names = {
+        _voice_local_filename_key(sample.get("source_filename"))
+        for samples in current_state.get("voice_samples", {}).values()
+        for sample in samples
+        if sample.get("source_kind") == "models/voices"
+    }
+    files = []
+    for path in VOICE_DIR.iterdir():
+        if path.suffix.lower() != ".wav" or path.is_symlink() or not path.is_file() or not re.fullmatch(r"[A-Za-z0-9._-]{1,180}\.wav", path.name, re.IGNORECASE):
+            continue
+        filename = path.name
+        speaker_id, speaker_name = _voice_local_file_owner(filename)
+        try:
+            resolved = _voice_local_file(filename)
+            size_bytes = resolved.stat().st_size
+            with sf.SoundFile(resolved) as audio:
+                duration = audio.frames / audio.samplerate if audio.samplerate else None
+        except (OSError, RuntimeError, ValueError, HTTPException):
+            size_bytes = path.stat().st_size
+            duration = None
+        files.append({
+            "filename": filename,
+            "display_name": local_names.get(filename, ""),
+            "speaker_id": speaker_id,
+            "speaker_name": speaker_name,
+            "active_for": active_files.get(filename.casefold(), []),
+            "size_bytes": size_bytes,
+            "duration_seconds": duration,
+            "imported": filename.casefold() in imported_names,
+            "audio_url": f"/api/voice-library/local-files/{filename}/audio",
+        })
+    return sorted(files, key=lambda item: (item["speaker_name"] or "", item["filename"].casefold()))
+
+
+def _normalize_local_voice_wav(source_path: Path, temporary_path: Path) -> None:
+    if source_path.stat().st_size > MAX_UPLOAD_BYTES:
+        raise ValueError("Próbka głosu przekracza limit 50 MB.")
+    with sf.SoundFile(source_path) as source:
+        if source.frames <= 0 or not 8000 <= source.samplerate <= 96000 or not 1 <= source.channels <= 2 or source.frames / source.samplerate > 600:
+            raise ValueError("Nieprawidłowa długość albo częstotliwość próbki.")
+        expected_frames = source.frames
+        sample_rate = source.samplerate
+        channel_count = source.channels
+    frames_written = 0
+    with sf.SoundFile(source_path) as source, sf.SoundFile(temporary_path, mode="w", samplerate=sample_rate, channels=channel_count, format="WAV", subtype="PCM_16") as normalized:
+        while True:
+            chunk = source.read(65536, dtype="float32", always_2d=True)
+            if not len(chunk):
+                break
+            normalized.write(chunk)
+            frames_written += len(chunk)
+    if frames_written != expected_frames:
+        raise ValueError("Nie udało się odczytać całego audio.")
+
+
+def _store_local_voice_sample(filename: str, speaker_id: str, state: dict[str, Any]) -> dict[str, Any]:
+    sample_id = uuid.uuid4().hex
+    sample_directory = VOICE_SAMPLE_DIR / speaker_id
+    sample_directory.mkdir(parents=True, exist_ok=True)
+    destination = sample_directory / f"{sample_id}.wav"
+    temporary = sample_directory / f".{sample_id}.tmp.wav"
+    try:
+        _normalize_local_voice_wav(_voice_local_file(filename), temporary)
+        temporary.replace(destination)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    profile = state.get("voice_profiles", {}).get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
+    sample = {
+        "id": sample_id,
+        "name": state.get("local_voice_names", {}).get(filename) or Path(filename).stem[:120],
+        "text": "",
+        "language": "en",
+        "origin": "external",
+        "filename": filename,
+        "source_filename": filename,
+        "source_kind": "models/voices",
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "controls": voice_controls_for_speaker(speaker_id, profile.get("controls", project_default_voice_controls(speaker_id))),
+    }
+    try:
+        def append_local_sample(current: dict[str, Any]) -> dict[str, Any]:
+            owner_samples = current.get("voice_samples", {}).get(speaker_id, [])
+            if any(item.get("source_kind") == "models/voices" and _voice_local_filename_key(item.get("source_filename")) == filename.casefold() for item in owner_samples):
+                return current
+            return {**current, "voice_samples": {**current.get("voice_samples", {}), speaker_id: [*owner_samples, sample]}}
+
+        update_state(append_local_sample)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    return sample
+
+
+@app.get("/api/voice-library/local-files")
+def list_local_voice_files() -> dict[str, Any]:
+    files = _voice_local_files()
+    return {"files": files, "total": len(files)}
+
+
+@app.put("/api/voice-library/local-files/{filename}/name")
+def rename_local_voice_file(filename: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 or any(ord(char) < 32 for char in name):
+        raise HTTPException(status_code=400, detail="Nazwa głosu musi mieć od 1 do 120 znaków.")
+    display_name = name.strip()
+    with LOCAL_VOICE_IMPORT_LOCK:
+        _voice_local_file(filename)
+        def update_name(current: dict[str, Any]) -> dict[str, Any]:
+            samples = {
+                speaker_id: [
+                    {**sample, "name": display_name}
+                    if sample.get("source_kind") == "models/voices" and _voice_local_filename_key(sample.get("source_filename")) == filename.casefold()
+                    else sample
+                    for sample in items
+                ]
+                for speaker_id, items in current.get("voice_samples", {}).items()
+            }
+            return {
+                **current,
+                "local_voice_names": {**current.get("local_voice_names", {}), filename: display_name},
+                "voice_samples": samples,
+            }
+
+        update_state(update_name)
+    return {"filename": filename, "display_name": display_name}
+
+
+@app.delete("/api/voice-library/local-files/{filename}")
+def delete_local_voice_file(filename: str) -> dict[str, Any]:
+    with LOCAL_VOICE_IMPORT_LOCK, STATE_LOCK:
+        path = _voice_local_file(filename)
+        current = copy.deepcopy(STATE)
+        active_owners = _voice_local_active_files(current).get(filename.casefold(), [])
+        if active_owners:
+            raise HTTPException(status_code=409, detail="Głos jest aktywny dla: " + ", ".join(active_owners) + ". Najpierw zmień aktywny głos.")
+        imported_copy = any(
+            sample.get("source_kind") == "models/voices" and _voice_local_filename_key(sample.get("source_filename")) == filename.casefold()
+            for samples in current.get("voice_samples", {}).values()
+            for sample in samples
+        )
+        tombstone = path.with_name(f".{filename}.{uuid.uuid4().hex}.deleting")
+        try:
+            path.rename(tombstone)
+        except OSError as error:
+            raise HTTPException(status_code=409, detail="Nie można teraz usunąć pliku. Zamknij odtwarzanie i ponów próbę.") from error
+
+        local_names = {key: value for key, value in current.get("local_voice_names", {}).items() if key != filename}
+        voice_samples = {
+            speaker_id: [
+                {**sample, "source_filename": ""}
+                if sample.get("source_kind") == "models/voices" and _voice_local_filename_key(sample.get("source_filename")) == filename.casefold()
+                else sample
+                for sample in samples
+            ]
+            for speaker_id, samples in current.get("voice_samples", {}).items()
+        }
+        try:
+            save_state({**current, "local_voice_names": local_names, "voice_samples": voice_samples})
+        except Exception:
+            tombstone.rename(path)
+            raise
+        try:
+            tombstone.unlink()
+        except OSError as error:
+            LOGGER.error("Nie udało się trwale usunąć lokalnego głosu %s: %s", filename, error)
+            try:
+                tombstone.rename(path)
+                save_state(current)
+            except OSError as rollback_error:
+                LOGGER.error("Nie udało się przywrócić lokalnego głosu %s: %s", filename, rollback_error)
+            raise HTTPException(status_code=500, detail="Nie udało się trwale usunąć pliku głosu.") from error
+    return {"deleted": True, "imported_copy_preserved": imported_copy}
+
+
+@app.get("/api/voice-library/local-files/{filename}/audio")
+def local_voice_file_audio(filename: str, request: Request) -> StreamingResponse:
+    path = _voice_local_file(filename)
+    if path.suffix.lower() != ".wav":
+        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego pliku głosu.")
+    return audio_response(path, "audio/wav", request)
+
+
+@app.post("/api/voice-library/local-files/import")
+def import_local_voice_files(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with LOCAL_VOICE_IMPORT_LOCK:
+        return _import_local_voice_files(payload)
+
+
+def _import_local_voice_files(payload: dict[str, Any]) -> dict[str, Any]:
+    filenames = payload.get("filenames")
+    if not isinstance(filenames, list) or not filenames or len(filenames) > 100 or any(not isinstance(item, str) for item in filenames):
+        raise HTTPException(status_code=400, detail="Wybierz od 1 do 100 lokalnych plików WAV.")
+    unique_names = list(dict.fromkeys(filenames))
+    catalog_items = []
+    estimated_output_bytes = 0
+    for filename in unique_names:
+        path = _voice_local_file(filename)
+        speaker_id, speaker_name = _voice_local_file_owner(filename)
+        if not speaker_id or not valid_voice_profile_id(speaker_id):
+            raise HTTPException(status_code=409, detail=f"Nie można ustalić postaci dla pliku {filename}.")
+        item_error = ""
+        estimated_bytes = 0
+        try:
+            if path.stat().st_size > MAX_UPLOAD_BYTES:
+                raise ValueError("Próbka głosu przekracza limit 50 MB.")
+            metadata = sf.info(path)
+            if metadata.frames <= 0 or not 8000 <= metadata.samplerate <= 96000 or not 1 <= metadata.channels <= 2 or metadata.frames / metadata.samplerate > 600:
+                raise ValueError("Nieprawidłowa długość albo częstotliwość próbki.")
+            estimated_bytes = metadata.frames * metadata.channels * 2 + 4096
+        except (OSError, RuntimeError, ValueError) as error:
+            item_error = str(error) or "Plik nie jest poprawnym audio WAV."
+        estimated_output_bytes += estimated_bytes
+        catalog_items.append((filename, speaker_id, speaker_name, item_error))
+    if estimated_output_bytes > MAX_LOCAL_VOICE_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="Przewidywany łączny rozmiar kopii WAV przekracza limit importu 500 MB.")
+    state = state_snapshot()
+    existing = {
+        _voice_local_filename_key(sample.get("source_filename"))
+        for samples in state.get("voice_samples", {}).values()
+        for sample in samples
+        if sample.get("source_kind") == "models/voices"
+    }
+    results: list[dict[str, Any]] = []
+    for filename, speaker_id, speaker_name, item_error in catalog_items:
+        filename_key = filename.casefold()
+        if filename_key in existing:
+            results.append({"filename": filename, "speaker_id": speaker_id, "already_imported": True})
+            continue
+        if item_error:
+            results.append({"filename": filename, "speaker_id": speaker_id, "error": item_error})
+            continue
+        try:
+            sample = _store_local_voice_sample(filename, speaker_id, state)
+            existing.add(filename_key)
+            results.append({
+                "filename": filename,
+                "speaker_id": speaker_id,
+                "speaker_name": speaker_name,
+                "sample": {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio"},
+            })
+        except (OSError, RuntimeError, ValueError) as error:
+            results.append({"filename": filename, "speaker_id": speaker_id, "error": str(error) or "Nie udało się dodać próbki."})
+    return {"items": results, "added": sum("sample" in item for item in results), "already_imported": sum(item.get("already_imported", False) for item in results), "failed": sum("error" in item for item in results)}
 
 
 @app.get("/api/voices/{speaker_id}/reference-options")
@@ -5325,18 +5712,19 @@ async def upload_voice_reference(
     except Exception as error:
         raise HTTPException(status_code=400, detail="Plik nie jest poprawnym audio WAV, OGG ani FLAC.") from error
 
-    VOICE_DIR.mkdir(parents=True, exist_ok=True)
-    filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}{suffix}"
-    destination = VOICE_DIR / filename
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
-    temporary.write_bytes(data)
-    temporary.replace(destination)
+    with LOCAL_VOICE_IMPORT_LOCK:
+        VOICE_DIR.mkdir(parents=True, exist_ok=True)
+        filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}{suffix}"
+        destination = VOICE_DIR / filename
+        temporary = destination.with_suffix(destination.suffix + ".tmp")
+        temporary.write_bytes(data)
+        temporary.replace(destination)
 
-    def transform(state: dict[str, Any]) -> dict[str, Any]:
-        profile = {"kind": "upload", "filename": filename, "transcript": transcript.strip(), "reference_language": source_language, "controls": controls}
-        return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
+        def transform(state: dict[str, Any]) -> dict[str, Any]:
+            profile = {"kind": "upload", "filename": filename, "transcript": transcript.strip(), "reference_language": source_language, "controls": controls}
+            return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
 
-    update_state(transform)
+        update_state(transform)
     return voice_profile_view(speaker_id)
 
 
@@ -5344,15 +5732,24 @@ async def upload_voice_reference(
 async def import_voice_sample(
     speaker_id: str,
     file: UploadFile = File(...),
+    sample_name: str = Form("", max_length=120),
+    activate: bool = Form(False),
     transcript: str = Form(""),
     reference_language_value: str = Form("pl", alias="reference_language"),
 ) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
     transcript = transcript.strip()
+    sample_name = sample_name.strip() or Path(file.filename or "próbka audio").stem[:120]
+    if not sample_name or len(sample_name) > 120:
+        raise HTTPException(status_code=400, detail="Nazwa próbki musi mieć od 1 do 120 znaków.")
     if len(transcript) > 4000:
         raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
     language = reference_language({"reference_language": reference_language_value})
+    state = state_snapshot()
+    current_profile = state["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
+    if activate and state.get("tts_engine") == "reverb" and not transcript:
+        raise HTTPException(status_code=409, detail="Dla Reverb wpisz dokładną transkrypcję próbki przed ustawieniem jej jako aktywnego głosu.")
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in ALLOWED_VOICE_SUFFIXES:
         raise HTTPException(status_code=400, detail="Wgraj próbkę WAV, OGG lub FLAC.")
@@ -5390,10 +5787,9 @@ async def import_voice_sample(
         temporary.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="Nie udało się zapisać próbki audio.") from error
 
-    state = state_snapshot()
-    current_profile = state["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
     sample = {
         "id": sample_id,
+        "name": sample_name,
         "text": transcript,
         "language": language,
         "origin": "external",
@@ -5402,16 +5798,36 @@ async def import_voice_sample(
         "controls": voice_controls_for_speaker(speaker_id, current_profile.get("controls", project_default_voice_controls(speaker_id))),
     }
 
-    def append_imported_sample(current: dict[str, Any]) -> dict[str, Any]:
-        return {**current, "voice_samples": {**current["voice_samples"], speaker_id: [*current["voice_samples"].get(speaker_id, []), sample]}}
-
+    activation_filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}.wav" if activate else ""
+    activation_path = VOICE_DIR / activation_filename if activate else None
     try:
-        update_state(append_imported_sample)
+        with LOCAL_VOICE_IMPORT_LOCK:
+            if activation_path:
+                VOICE_DIR.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(destination, activation_path)
+
+            def append_imported_sample(current: dict[str, Any]) -> dict[str, Any]:
+                next_state = {**current, "voice_samples": {**current["voice_samples"], speaker_id: [*current["voice_samples"].get(speaker_id, []), sample]}}
+                if not activate:
+                    return next_state
+                current_profile = current["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
+                profile = {
+                    "kind": "upload", "filename": activation_filename,
+                    "transcript": transcript, "reference_language": language,
+                    "controls": voice_controls_for_speaker(speaker_id, current_profile.get("controls", project_default_voice_controls(speaker_id))),
+                    "source_sample_id": sample_id,
+                }
+                return {**next_state, "voice_profiles": {**current["voice_profiles"], speaker_id: profile}}
+
+            update_state(append_imported_sample)
     except Exception:
         destination.unlink(missing_ok=True)
+        if activation_path:
+            activation_path.unlink(missing_ok=True)
         raise
     return {
         "speaker_id": speaker_id,
+        "activated": activate,
         "sample": {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"},
         "voice_samples": samples_for_character(speaker_id),
     }
@@ -5560,17 +5976,9 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
     except Exception as error:
         raise HTTPException(status_code=400, detail="Nie udało się odczytać wybranego pliku audio.") from error
 
-    VOICE_DIR.mkdir(parents=True, exist_ok=True)
     filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}-trim.wav"
     destination = VOICE_DIR / filename
     temporary = destination.with_suffix(".wav.tmp")
-    try:
-        sf.write(temporary, audio, sample_rate, format="WAV", subtype="PCM_16")
-        temporary.replace(destination)
-    except Exception as error:
-        temporary.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail="Nie udało się zapisać wyciętego nagrania.") from error
-
     active_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
     trimmed_profile = {
         "kind": "upload",
@@ -5613,14 +6021,19 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
             raise HTTPException(status_code=409, detail="Aktywna próbka zmieniła się podczas wycinania. Wybierz zakres ponownie.")
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: trimmed_profile}}
 
-    try:
-        update_state(activate_trimmed_profile)
-    except HTTPException:
-        destination.unlink(missing_ok=True)
-        raise
-    except Exception:
-        destination.unlink(missing_ok=True)
-        raise
+    with LOCAL_VOICE_IMPORT_LOCK:
+        VOICE_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            sf.write(temporary, audio, sample_rate, format="WAV", subtype="PCM_16")
+            temporary.replace(destination)
+        except Exception as error:
+            temporary.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail="Nie udało się zapisać wyciętego nagrania.") from error
+        try:
+            update_state(activate_trimmed_profile)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
     return voice_profile_view(speaker_id)
 
 
@@ -5771,8 +6184,11 @@ def design_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         raise HTTPException(status_code=409, detail="Projektowanie próbki głosu już trwa.")
     set_voice_design_progress(progress_id, "waiting", "Czekam na dostępność silnika audio…")
     try:
-        with temporary_voxcpm2_for_voice_design(progress_id) as model:
-            audio = finish_generated_audio(tracked_generate(model, "sample", voice_design_options(description, text, controls)), model.sample_rate)
+        use_omnivoice = state.get("tts_engine") == "omnivoice"
+        temporary_engine = temporary_omnivoice_for_voice_design if use_omnivoice else temporary_voxcpm2_for_voice_design
+        with temporary_engine(progress_id) as model:
+            options = omnivoice_voice_design_options(description, text, controls) if use_omnivoice else voice_design_options(description, text, controls)
+            audio = finish_generated_audio(tracked_generate(model, "sample", options), model.sample_rate)
             sample_id = uuid.uuid4().hex
             destination = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -5784,7 +6200,7 @@ def design_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
                 temporary.unlink(missing_ok=True)
                 raise
             elapsed = perf_counter() - started_at
-        sample = voice_design_sample_record(sample_id, description, text, controls, elapsed)
+        sample = voice_design_sample_record(sample_id, description, text, controls, elapsed, "omnivoice" if use_omnivoice else "voxcpm2")
         update_state(lambda current: {
             **current,
             "voice_samples": {**current["voice_samples"], speaker_id: [*current["voice_samples"].get(speaker_id, []), sample]},
@@ -5830,11 +6246,19 @@ def voice_design_options(description: str, text: str, controls: dict[str, Any]) 
     }
 
 
-def voice_design_sample_record(sample_id: str, description: str, text: str, controls: dict[str, Any], elapsed: float) -> dict[str, Any]:
+def omnivoice_voice_design_options(description: str, text: str, controls: dict[str, Any]) -> dict[str, Any]:
+    normalized_text = clean_omnivoice_text(text)
+    if not normalized_text:
+        raise HTTPException(status_code=400, detail="Wpisz tekst próbki do wypowiedzenia po polsku.")
+    return {"text": normalized_text, "language": "pl", "instruction": description, "num_step": controls["inference_steps"], "speed": 1.0}
+
+
+def voice_design_sample_record(sample_id: str, description: str, text: str, controls: dict[str, Any], elapsed: float, engine_id: str = "voxcpm2") -> dict[str, Any]:
+    omnivoice = engine_id == "omnivoice"
     return {
         "id": sample_id, "text": text, "spoken_text": text, "description": description,
         "transcript": "", "transcript_verified": False, "language": "pl",
-        "origin": "voice-design", "model_id": "openbmb/VoxCPM2", "model_version": "2.0.3", "engine_id": "voxcpm2",
+        "origin": "voice-design", "model_id": OMNIVOICE_REPOSITORY if omnivoice else "openbmb/VoxCPM2", "model_version": OMNIVOICE_REVISION if omnivoice else "2.0.3", "engine_id": engine_id,
         "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "controls": controls, "preview": False, "generation_seconds": round(elapsed, 1),
     }
@@ -5866,7 +6290,7 @@ def restore_voice_design_engine(previous_status: dict[str, Any], previous_engine
             release_tts_model()
         engine_id = previous_status.get("engine_id", previous_engine)
         set_model_status("loading", engine_id=engine_id, last_error=None)
-        (load_reverb if engine_id == "reverb" else load_voxcpm)()
+        ({"reverb": load_reverb, "omnivoice": load_omnivoice}.get(engine_id, load_voxcpm))()
         return
     if TTS_MODEL is not None:
         set_model_status("unloading", engine_id="voxcpm2")
@@ -5934,6 +6358,60 @@ def temporary_voxcpm2_for_voice_design(progress_id: str) -> Iterator[Any]:
                 JOB_LOCK.release()
 
 
+@contextmanager
+def temporary_omnivoice_for_voice_design(progress_id: str) -> Iterator[Any]:
+    job_locked = transition_locked = generation_locked = False
+    previous_engine = state_snapshot().get("tts_engine", "voxcpm2")
+    previous_status: dict[str, Any] = {}
+    previous_model = None
+    previous_loaded = False
+    try:
+        JOB_LOCK.acquire()
+        job_locked = True
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie aktywnego generowania dialogów.")
+        MODEL_TRANSITION_LOCK.acquire()
+        transition_locked = True
+        if not GENERATION_LOCK.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Silnik audio jest zajęty. Spróbuj ponownie po zakończeniu bieżącej operacji.")
+        generation_locked = True
+        with MODEL_STATE_LOCK:
+            previous_status = {**MODEL_STATUS}
+        if previous_status.get("status") in {"loading", "unloading"}:
+            raise HTTPException(status_code=409, detail="Poczekaj, aż bieżąca zmiana stanu modelu się zakończy.")
+        previous_model = TTS_MODEL
+        previous_loaded = previous_status.get("status") == "loaded" and previous_model is not None
+        JOB_LOCK.release()
+        job_locked = False
+        if previous_loaded and previous_status.get("engine_id") == "omnivoice":
+            model = previous_model
+        else:
+            if TTS_MODEL is not None:
+                set_model_status("unloading", engine_id=previous_status.get("engine_id", previous_engine))
+                release_tts_model()
+            set_voice_design_progress(progress_id, "loading", "Wczytuję OmniVoice tymczasowo…")
+            set_model_status("loading", engine_id="omnivoice", last_error=None)
+            model = load_omnivoice()
+        set_voice_design_progress(progress_id, "generating", "Projektuję próbkę głosu przez OmniVoice…")
+        yield model
+    finally:
+        try:
+            if generation_locked and transition_locked and previous_status:
+                set_voice_design_progress(progress_id, "restoring", "Przywracam poprzedni stan silnika…")
+                restore_voice_design_engine(previous_status, previous_engine, previous_loaded, previous_model)
+        except Exception as error:
+            LOGGER.exception("Nie udało się przywrócić poprzedniego silnika po projektowaniu przez OmniVoice.")
+            set_model_status("error", engine_id=previous_status.get("engine_id", previous_engine), loaded_at=None, device=None, last_error=str(error))
+            raise RuntimeError("Nie udało się przywrócić poprzedniego stanu silnika po projektowaniu głosu.") from error
+        finally:
+            if generation_locked:
+                GENERATION_LOCK.release()
+            if transition_locked:
+                MODEL_TRANSITION_LOCK.release()
+            if job_locked:
+                JOB_LOCK.release()
+
+
 @app.get("/api/voice-design/status")
 def voice_design_status() -> dict[str, Any]:
     with VOICE_DESIGN_PROGRESS_LOCK:
@@ -5943,6 +6421,7 @@ def voice_design_status() -> dict[str, Any]:
 @app.put("/api/voices/{speaker_id}/samples/{sample_id}/transcript")
 def confirm_voice_sample_transcript(speaker_id: str, sample_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     transcript = payload.get("transcript")
+    language = reference_language(payload, "en")
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
     if not isinstance(transcript, str) or not transcript.strip() or len(transcript.strip()) > 4000:
@@ -5952,17 +6431,21 @@ def confirm_voice_sample_transcript(speaker_id: str, sample_id: str, payload: di
         samples = current["voice_samples"].get(speaker_id, [])
         if not any(sample["id"] == sample_id for sample in samples):
             raise HTTPException(status_code=404, detail="Nie znaleziono próbki głosu.")
-        updated_samples = [
-            {**sample, "transcript": transcript.strip(), "transcript_verified": True}
-            if sample["id"] == sample_id and sample.get("origin") == "voice-design"
-            else sample
-            for sample in samples
-        ]
+        updated_samples = []
+        for sample in samples:
+            if sample["id"] != sample_id:
+                updated_samples.append(sample)
+            elif sample.get("origin") == "voice-design":
+                updated_samples.append({**sample, "transcript": transcript.strip(), "transcript_verified": True})
+            elif sample.get("source_kind") == "models/voices":
+                updated_samples.append({**sample, "text": transcript.strip(), "language": language, "transcript_verified": True})
+            else:
+                updated_samples.append(sample)
         target = next(sample for sample in updated_samples if sample["id"] == sample_id)
-        if target.get("origin") != "voice-design":
-            raise HTTPException(status_code=400, detail="Transkrypcja jest już dostępna w ustawieniach importowanej próbki.")
+        if target.get("origin") != "voice-design" and target.get("source_kind") != "models/voices":
+            raise HTTPException(status_code=400, detail="Nie można zmienić transkrypcji tej próbki.")
         profiles = {
-            profile_speaker_id: {**profile, "transcript": transcript.strip()}
+            profile_speaker_id: {**profile, "transcript": transcript.strip(), **({"reference_language": language} if target.get("source_kind") == "models/voices" else {})}
             if profile.get("source_sample_id") == sample_id
             and (
                 profile.get("source_sample_speaker_id") == speaker_id
@@ -5978,31 +6461,57 @@ def confirm_voice_sample_transcript(speaker_id: str, sample_id: str, payload: di
         }
 
     update_state(update_transcript)
-    return {"speaker_id": speaker_id, "sample_id": sample_id, "transcript": transcript.strip(), "transcript_verified": True}
+    return {"speaker_id": speaker_id, "sample_id": sample_id, "transcript": transcript.strip(), "language": language, "transcript_verified": True}
+
+
+@app.post("/api/voices/{speaker_id}/transcript/suggest")
+def suggest_voice_reference_transcript(speaker_id: str) -> dict[str, Any]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    profile, reference_path, _ = profile_reference(speaker_id)
+    if not profile or not reference_path or not reference_path.is_file():
+        raise HTTPException(status_code=404, detail="Najpierw wybierz plik referencyjny dla tej postaci.")
+    if profile.get("reference_language", "pl") != "pl":
+        raise HTTPException(status_code=409, detail="Lokalny Whisper w tej aplikacji rozpoznaje polski dubbing. Dla tej próbki wpisz transkrypcję ręcznie.")
+    if reference_path.stat().st_size > hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Plik referencyjny przekracza limit lokalnego Whisper.")
+    asr_status = _asr_runtime().status()
+    if not asr_status.get("ready"):
+        raise HTTPException(status_code=409, detail="Lokalny Whisper nie jest zainstalowany. Zainstaluj model w zakładce Dubbing hybrydowy albo wpisz transkrypcję ręcznie.")
+    try:
+        suggestion = _asr_runtime().transcribe(reference_path.read_bytes())
+    except Exception as error:
+        LOGGER.exception("Whisper nie rozpoznał próbki referencyjnej postaci %s.", speaker_id)
+        raise HTTPException(status_code=500, detail=f"Nie udało się rozpoznać próbki lokalnym Whisper: {error}") from error
+    text = str(suggestion.get("text", "")).strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="Whisper nie rozpoznał słów w próbce. Wpisz transkrypcję ręcznie.")
+    return {"speaker_id": speaker_id, "text": text, "language": "pl", "confirmed": False, "source": "local-whisper"}
 
 
 @app.post("/api/voices/{speaker_id}/samples/{sample_id}/activate")
 def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    state = state_snapshot()
-    sample = next((item for item in state["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
-    transcript = confirmed_voice_sample_transcript(sample) if sample else ""
-    if sample and sample.get("origin") == "voice-design" and state.get("tts_engine") == "reverb" and not transcript:
-        raise HTTPException(status_code=409, detail="Przed aktywacją dla Reverb odsłuchaj próbkę i potwierdź jej dokładną transkrypcję.")
-    source = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
-    if not sample or source.parent != (VOICE_SAMPLE_DIR / speaker_id).resolve() or not source.is_file():
-        raise HTTPException(status_code=404, detail="Nie znaleziono wygenerowanej próbki.")
-    VOICE_DIR.mkdir(parents=True, exist_ok=True)
-    filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}.wav"
-    destination = VOICE_DIR / filename
-    try:
-        destination.write_bytes(source.read_bytes())
-    except FileNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
-    current = state_snapshot()["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
-    profile = {"kind": "upload", "filename": filename, "transcript": transcript, "reference_language": sample.get("language", "pl"), "controls": voice_controls_for_speaker(speaker_id, sample.get("controls", current.get("controls", project_default_voice_controls(speaker_id)))), "source_sample_id": sample_id}
-    update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
+    with LOCAL_VOICE_IMPORT_LOCK:
+        state = state_snapshot()
+        sample = next((item for item in state["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
+        transcript = confirmed_voice_sample_transcript(sample) if sample else ""
+        if sample and (sample.get("origin") == "voice-design" or sample.get("source_kind") == "models/voices") and state.get("tts_engine") == "reverb" and not transcript:
+            raise HTTPException(status_code=409, detail="Przed aktywacją dla Reverb odsłuchaj próbkę i potwierdź jej dokładną transkrypcję.")
+        source = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
+        if not sample or source.parent != (VOICE_SAMPLE_DIR / speaker_id).resolve() or not source.is_file():
+            raise HTTPException(status_code=404, detail="Nie znaleziono wygenerowanej próbki.")
+        VOICE_DIR.mkdir(parents=True, exist_ok=True)
+        filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}.wav"
+        destination = VOICE_DIR / filename
+        try:
+            shutil.copyfile(source, destination)
+        except FileNotFoundError as error:
+            raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
+        current = state_snapshot()["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
+        profile = {"kind": "upload", "filename": filename, "transcript": transcript, "reference_language": sample.get("language", "pl"), "controls": voice_controls_for_speaker(speaker_id, sample.get("controls", current.get("controls", project_default_voice_controls(speaker_id)))), "source_sample_id": sample_id}
+        update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
     return voice_profile_view(speaker_id)
 
 
@@ -6015,34 +6524,35 @@ def assign_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
     if not isinstance(source_speaker_id, str) or not valid_voice_profile_id(source_speaker_id) or not isinstance(sample_id, str):
         raise HTTPException(status_code=400, detail="Wybierz próbkę z biblioteki głosów.")
 
-    state = state_snapshot()
-    sample = next((item for item in state["voice_samples"].get(source_speaker_id, []) if item["id"] == sample_id), None)
-    sample_directory = (VOICE_SAMPLE_DIR / source_speaker_id).resolve()
-    sample_path = (sample_directory / f"{sample_id}.wav").resolve()
-    if not sample or sample_path.parent != sample_directory or not sample_path.is_file():
-        raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio w bibliotece.")
+    with LOCAL_VOICE_IMPORT_LOCK:
+        state = state_snapshot()
+        sample = next((item for item in state["voice_samples"].get(source_speaker_id, []) if item["id"] == sample_id), None)
+        sample_directory = (VOICE_SAMPLE_DIR / source_speaker_id).resolve()
+        sample_path = (sample_directory / f"{sample_id}.wav").resolve()
+        if not sample or sample_path.parent != sample_directory or not sample_path.is_file():
+            raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio w bibliotece.")
 
-    current_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id, state) or {}
-    transcript = confirmed_voice_sample_transcript(sample)
-    if sample.get("origin") == "voice-design" and state.get("tts_engine") == "reverb" and not transcript:
-        raise HTTPException(status_code=409, detail="Przed przypisaniem dla Reverb odsłuchaj próbkę i potwierdź jej dokładną transkrypcję.")
-    profile = {
-        "kind": "upload",
-        "filename": Path(sample.get("filename") or f"{sample_id}.wav").name,
-        "transcript": transcript,
-        "reference_language": sample.get("language", "pl"),
-        "controls": voice_controls_for_speaker(speaker_id, current_profile.get("controls", project_default_voice_controls(speaker_id, state))),
-        "source_sample_speaker_id": source_speaker_id,
-        "source_sample_id": sample_id,
-    }
+        current_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id, state) or {}
+        transcript = confirmed_voice_sample_transcript(sample)
+        if (sample.get("origin") == "voice-design" or sample.get("source_kind") == "models/voices") and state.get("tts_engine") == "reverb" and not transcript:
+            raise HTTPException(status_code=409, detail="Przed przypisaniem dla Reverb odsłuchaj próbkę i potwierdź jej dokładną transkrypcję.")
+        profile = {
+            "kind": "upload",
+            "filename": Path(sample.get("filename") or f"{sample_id}.wav").name,
+            "transcript": transcript,
+            "reference_language": sample.get("language", "pl"),
+            "controls": voice_controls_for_speaker(speaker_id, current_profile.get("controls", project_default_voice_controls(speaker_id, state))),
+            "source_sample_speaker_id": source_speaker_id,
+            "source_sample_id": sample_id,
+        }
 
-    def assign(current: dict[str, Any]) -> dict[str, Any]:
-        current_sample = next((item for item in current["voice_samples"].get(source_speaker_id, []) if item["id"] == sample_id), None)
-        if not current_sample or not sample_path.is_file():
-            raise HTTPException(status_code=409, detail="Próbka została usunięta podczas przypisywania.")
-        return {**current, "voice_profiles": {**current["voice_profiles"], speaker_id: profile}}
+        def assign(current: dict[str, Any]) -> dict[str, Any]:
+            current_sample = next((item for item in current["voice_samples"].get(source_speaker_id, []) if item["id"] == sample_id), None)
+            if not current_sample or not sample_path.is_file():
+                raise HTTPException(status_code=409, detail="Próbka została usunięta podczas przypisywania.")
+            return {**current, "voice_profiles": {**current["voice_profiles"], speaker_id: profile}}
 
-    update_state(assign)
+        update_state(assign)
     return voice_profile_view(speaker_id)
 
 
@@ -6344,17 +6854,33 @@ def record_runtime_stats(category: str, updates: dict[str, int | float]) -> None
             set_model_status(MODEL_STATUS["status"], last_inference_seconds=round(float(updates["seconds"]), 2), last_inference_category=category)
 
 
-def tracked_generate(model: Any, category: str, options: dict[str, Any], job_id: str | None = None) -> Any:
+def tracked_generate(
+    model: Any,
+    category: str,
+    options: dict[str, Any],
+    job_id: str | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Any:
     started_at = perf_counter()
     try:
         if category == "dialogue" and job_id:
             capture = GenerationProgressCapture(job_id, sys.stderr)
             with redirect_stderr(capture):
-                audio = model.generate(**options)
+                audio = model.generate(cancel_event=cancel_event, **options) if isinstance(model, OmniVoiceAdapter) else model.generate(**options)
         else:
             audio = model.generate(**options)
-    except Exception:
+    except Exception as error:
         record_runtime_stats(category, {"seconds": perf_counter() - started_at, "calls": 1, "failures": 1})
+        if isinstance(model, OmniVoiceAdapter) and not model.loaded:
+            release_tts_model()
+            cancelled = cancel_event is not None and cancel_event.is_set()
+            set_model_status(
+                "unloaded" if cancelled else "error",
+                engine_id="omnivoice",
+                loaded_at=None,
+                device=None,
+                last_error=None if cancelled else str(error),
+            )
         raise
     audio_seconds = len(audio) / float(model.sample_rate)
     record_runtime_stats(category, {"seconds": perf_counter() - started_at, "audio_seconds": audio_seconds, "calls": 1})
@@ -6459,11 +6985,466 @@ def get_runtime_status() -> dict[str, Any]:
     return runtime_snapshot()
 
 
+@app.get("/api/local-models")
+def get_local_model_catalog() -> dict[str, Any]:
+    cache_root = huggingface_cache_directory(MODEL_ROOT)
+    cached_models = {
+        repository: inspect_hub_model(cache_root, repository)
+        for repository in ("openbmb/VoxCPM2", "software-mansion/Reverb-TTS")
+    }
+    return {
+        "models": build_model_catalog(
+            runtime=runtime_snapshot(),
+            omnivoice=omnivoice_model_snapshot(),
+            whisper=_asr_runtime().status(),
+            cached_models=cached_models,
+        ),
+        "cache_root": str(cache_root.resolve()),
+        "models_root": str(MODEL_ROOT.resolve()),
+    }
+
+
+@app.delete("/api/local-models/{model_id}")
+def delete_local_model(model_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    model_specs = {
+        "voxcpm2": ("openbmb/VoxCPM2", None),
+        "reverb": ("software-mansion/Reverb-TTS", None),
+        "whisper": ("openai/whisper-large-v3-turbo", MODEL_ROOT / "asr" / "whisper-large-v3-turbo"),
+    }
+    if model_id not in model_specs:
+        raise HTTPException(status_code=400, detail="Tego modelu nie można usuwać z tego panelu.")
+    repository, managed_path = model_specs[model_id]
+    cache_root = huggingface_cache_directory(MODEL_ROOT)
+    expected_path = str(managed_path.resolve()) if managed_path else str((cache_root / ("models--" + repository.replace("/", "--"))).resolve())
+    if payload.get("confirm_path") != expected_path or payload.get("confirm_repository") != repository:
+        raise HTTPException(status_code=400, detail=f"Potwierdź usunięcie modelu {repository} z lokalizacji: {expected_path}")
+    with JOB_LOCK:
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można usuwać modelu podczas generowania.")
+        if model_id == "whisper":
+            runtime = _asr_runtime()
+            status = runtime.status()
+            if status.get("state") in {"downloading", "cancelling", "loading", "transcribing", "unloading"}:
+                raise HTTPException(status_code=409, detail="Poczekaj na zakończenie pracy modelu Whisper.")
+            if Path(status.get("path", "")).expanduser().resolve() != Path(expected_path):
+                raise HTTPException(status_code=409, detail="Whisper jest skonfigurowany poza katalogiem zarządzanym. Usuwanie zablokowano.")
+            if status.get("loaded"):
+                runtime.unload()
+                runtime.wait_for_idle(60)
+                status = runtime.status()
+                if status.get("loaded") or status.get("state") == "unloading":
+                    raise HTTPException(status_code=409, detail="Whisper nadal zwalnia pamięć. Ponów po zakończeniu.")
+            try:
+                removed = runtime.delete_managed_model(MODEL_ROOT / "asr" / "whisper-large-v3-turbo")
+            except (RuntimeError, ValueError) as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+            return {"status": "removed", "repository": repository, "removed_bytes": removed, "path": expected_path}
+        with MODEL_TRANSITION_LOCK:
+            if not GENERATION_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Silnik audio jest zajęty.")
+            try:
+                with MODEL_STATE_LOCK:
+                    if MODEL_STATUS.get("engine_id") == model_id and MODEL_STATUS.get("status") in {"loaded", "loading", "unloading"}:
+                        raise HTTPException(status_code=409, detail="Najpierw wyładuj ten silnik audio.")
+                try:
+                    return {"status": "removed", "path": expected_path, **remove_hub_model_revisions(cache_root, repository)}
+                except ImportError as error:
+                    raise HTTPException(status_code=503, detail="Brakuje huggingface_hub; nie można bezpiecznie usunąć rewizji z cache.") from error
+                except (OSError, ValueError, RuntimeError) as error:
+                    raise HTTPException(status_code=500, detail=f"Nie udało się bezpiecznie usunąć rewizji modelu: {error}") from error
+            finally:
+                GENERATION_LOCK.release()
+def omnivoice_adapter_selection() -> str | None:
+    try:
+        value = json.loads(OMNIVOICE_ADAPTER_SELECTION_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        LOGGER.exception("Nie udało się odczytać wyboru adaptera OmniVoice.")
+        return None
+    adapter_id = value.get("adapter_id") if isinstance(value, dict) else None
+    return adapter_id if isinstance(adapter_id, str) else None
+
+
+def write_omnivoice_adapter_selection(adapter_id: str | None) -> None:
+    root = validate_lora_adapter_store(OMNIVOICE_ADAPTERS_DIR, MODEL_ROOT / "tts")
+    destination = root / "selection.json"
+    if _is_filesystem_redirect(destination):
+        raise ValueError("Plik wyboru adaptera jest dowiązaniem lub punktem przekierowania.")
+    temporary = root / f"selection-{uuid.uuid4().hex}.tmp"
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(temporary, flags, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump({"adapter_id": adapter_id}, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        replace_file_with_retry(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _is_filesystem_redirect(path: Path) -> bool:
+    if path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)()):
+        return True
+    try:
+        return bool(path.lstat().st_file_attributes & 0x400)
+    except FileNotFoundError:
+        return False
+    except AttributeError:
+        return False
+    except OSError:
+        return True
+
+
+def list_omnivoice_adapters() -> dict[str, Any]:
+    selected_id = omnivoice_adapter_selection()
+    adapters = []
+    if OMNIVOICE_ADAPTERS_DIR.is_dir():
+        for path in sorted(OMNIVOICE_ADAPTERS_DIR.iterdir(), key=lambda item: item.name.casefold()):
+            if path.name == OMNIVOICE_ADAPTER_SELECTION_PATH.name or not path.is_dir():
+                continue
+            item = inspect_lora_adapter(path, OMNIVOICE_ADAPTERS_DIR)
+            adapters.append({"id": path.name, **item, "active": path.name == selected_id})
+    return {"adapters": adapters, "active_id": selected_id, "path": str(OMNIVOICE_ADAPTERS_DIR.resolve())}
+
+
+@app.get("/api/omnivoice/adapters")
+def get_omnivoice_adapters() -> dict[str, Any]:
+    return list_omnivoice_adapters()
+
+
+@app.post("/api/omnivoice/adapters/import")
+async def import_omnivoice_adapter(name: str = Form(...), file: UploadFile = File(...)) -> dict[str, Any]:
+    content = await file.read(LORA_ARCHIVE_MAX_BYTES + 1)
+    if len(content) > LORA_ARCHIVE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Archiwum adaptera przekracza limit 128 MB.")
+    if not OMNIVOICE_STORAGE_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Pliki OmniVoice są właśnie używane.")
+    try:
+        if inspect_model(OMNIVOICE_MODEL_DIR).state != "ready":
+            raise HTTPException(status_code=409, detail="Najpierw zainstaluj kompletne wagi OmniVoice.")
+        OMNIVOICE_ADAPTERS_DIR.parent.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(OMNIVOICE_ADAPTERS_DIR.parent).free < len(content) * 2:
+            raise HTTPException(status_code=507, detail="Brakuje wolnego miejsca na adapter LoRA.")
+        with OMNIVOICE_ADAPTER_LOCK:
+            try:
+                adapter = import_lora_adapter_archive(content, name, OMNIVOICE_ADAPTERS_DIR, OMNIVOICE_MODEL_DIR)
+            except (ValueError, FileExistsError) as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"adapter": {"id": name, **adapter}, **list_omnivoice_adapters()}
+    finally:
+        OMNIVOICE_STORAGE_LOCK.release()
+
+
+@app.put("/api/omnivoice/adapters/active")
+def set_active_omnivoice_adapter(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    adapter_id = payload.get("adapter_id")
+    if adapter_id is not None and (not isinstance(adapter_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", adapter_id)):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator adaptera.")
+    with JOB_LOCK:
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można zmienić adaptera podczas generowania.")
+        with MODEL_TRANSITION_LOCK:
+            if not GENERATION_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Silnik audio jest zajęty.")
+            try:
+                if MODEL_STATUS.get("engine_id") == "omnivoice" and MODEL_STATUS.get("status") in {"loaded", "loading", "unloading"}:
+                    raise HTTPException(status_code=409, detail="Wyładuj OmniVoice przed zmianą adaptera. Wybór zostanie użyty przy następnym wczytaniu.")
+                if adapter_id is not None:
+                    adapter_path = OMNIVOICE_ADAPTERS_DIR / adapter_id
+                    adapter = inspect_lora_adapter(adapter_path, OMNIVOICE_ADAPTERS_DIR)
+                    if adapter.get("state") != "ready":
+                        raise HTTPException(status_code=400, detail=str(adapter.get("error") or "Adapter nie jest gotowy."))
+                with OMNIVOICE_ADAPTER_LOCK:
+                    try:
+                        write_omnivoice_adapter_selection(adapter_id)
+                    except (OSError, ValueError) as error:
+                        raise HTTPException(status_code=400, detail=f"Nie udało się bezpiecznie zapisać wyboru adaptera: {error}") from error
+                return list_omnivoice_adapters()
+            finally:
+                GENERATION_LOCK.release()
+
+
+@app.delete("/api/omnivoice/adapters/{adapter_id}")
+def delete_omnivoice_adapter(adapter_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if payload.get("confirm_id") != adapter_id:
+        raise HTTPException(status_code=400, detail="Potwierdź usunięcie, podając identyfikator adaptera.")
+    with JOB_LOCK:
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można usuwać adaptera podczas generowania.")
+        with MODEL_TRANSITION_LOCK:
+            if not GENERATION_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Silnik audio jest zajęty.")
+            try:
+                with MODEL_STATE_LOCK:
+                    if MODEL_STATUS.get("engine_id") == "omnivoice" and MODEL_STATUS.get("status") in {"loaded", "loading", "unloading"}:
+                        raise HTTPException(status_code=409, detail="Wyładuj OmniVoice przed usunięciem adaptera.")
+                with OMNIVOICE_ADAPTER_LOCK:
+                    if omnivoice_adapter_selection() == adapter_id:
+                        raise HTTPException(status_code=409, detail="Najpierw wybierz model bazowy albo inny adapter.")
+                    try:
+                        removed = remove_lora_adapter(OMNIVOICE_ADAPTERS_DIR / adapter_id, OMNIVOICE_ADAPTERS_DIR)
+                    except ValueError as error:
+                        raise HTTPException(status_code=400, detail=str(error)) from error
+                return {"status": "removed", "removed_bytes": removed, **list_omnivoice_adapters()}
+            finally:
+                GENERATION_LOCK.release()
+def omnivoice_python_path() -> Path:
+    executable = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    return OMNIVOICE_VENV_DIR / executable
+
+
+def omnivoice_runtime_ready() -> bool:
+    python_path = omnivoice_python_path()
+    try:
+        validate_runtime_target(OMNIVOICE_VENV_DIR, ROOT / ".tools" / "venvs", python_path)
+    except ValueError:
+        return False
+    if not python_path.is_file() or not OMNIVOICE_RUNTIME_MARKER.is_file():
+        return False
+    try:
+        marker = json.loads(OMNIVOICE_RUNTIME_MARKER.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    return marker.get("package") == "omnivoice" and marker.get("version") == "0.2.1"
+
+
+def omnivoice_model_snapshot() -> dict[str, Any]:
+    inspection = inspect_model(OMNIVOICE_MODEL_DIR)
+    staging_inspection = inspect_model(OMNIVOICE_STAGING_DIR)
+    with OMNIVOICE_INSTALL_LOCK:
+        installation = copy.deepcopy(OMNIVOICE_INSTALL_STATE)
+    disk_path = OMNIVOICE_MODEL_DIR
+    while not disk_path.exists() and disk_path != disk_path.parent:
+        disk_path = disk_path.parent
+    disk = shutil.disk_usage(disk_path)
+    return {
+        **inspection.__dict__,
+        "staging_size_bytes": staging_inspection.size_bytes,
+        "staging_state": staging_inspection.state,
+        "repository": OMNIVOICE_REPOSITORY,
+        "runtime_path": str(OMNIVOICE_VENV_DIR.resolve()),
+        "runtime_ready": omnivoice_runtime_ready(),
+        "free_bytes": disk.free,
+        "loaded": MODEL_STATUS.get("engine_id") == "omnivoice" and MODEL_STATUS.get("status") == "loaded",
+        "installation": installation,
+        "license": "Wagi CC-BY-NC; przeznaczone do lokalnego użycia niekomercyjnego.",
+    }
+
+
+@app.get("/api/omnivoice/model")
+def get_omnivoice_model() -> dict[str, Any]:
+    return omnivoice_model_snapshot()
+
+
+@app.post("/api/omnivoice/model/validate")
+def validate_omnivoice_model() -> dict[str, Any]:
+    return omnivoice_model_snapshot()
+
+
+@app.post("/api/omnivoice/model/open-folder")
+def open_omnivoice_model_folder() -> dict[str, str]:
+    try:
+        validate_removal_target(OMNIVOICE_MODEL_DIR, MODEL_ROOT / "tts")
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    OMNIVOICE_MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    command = ["explorer", str(OMNIVOICE_MODEL_DIR)] if os.name == "nt" else ["xdg-open", str(OMNIVOICE_MODEL_DIR)]
+    try:
+        subprocess.Popen(command, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        raise HTTPException(status_code=500, detail=f"Nie udało się otworzyć folderu modelu: {error}") from error
+    return {"path": str(OMNIVOICE_MODEL_DIR.resolve())}
+
+
+@app.post("/api/omnivoice/model/install")
+def install_omnivoice_model() -> dict[str, Any]:
+    global OMNIVOICE_INSTALL_STATE
+    with JOB_LOCK:
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można instalować OmniVoice podczas generowania.")
+        with MODEL_STATE_LOCK:
+            if MODEL_STATUS["status"] in {"loaded", "loading", "unloading"}:
+                raise HTTPException(status_code=409, detail="Wyładuj bieżący silnik przed instalacją OmniVoice.")
+        with OMNIVOICE_INSTALL_LOCK:
+            if OMNIVOICE_INSTALL_STATE["status"] in {"preparing", "installing_runtime", "downloading", "cancelling"}:
+                return {"status": OMNIVOICE_INSTALL_STATE["status"]}
+            if not OMNIVOICE_STORAGE_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Inna operacja właśnie używa plików OmniVoice.")
+            OMNIVOICE_INSTALL_CANCEL.clear()
+            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "preparing", "progress": 0, "message": "Przygotowuję osobne środowisko OmniVoice…", "error": None}
+        try:
+            threading.Thread(target=omnivoice_install_worker, daemon=True, name="omnivoice-installer").start()
+        except RuntimeError as error:
+            OMNIVOICE_STORAGE_LOCK.release()
+            raise HTTPException(status_code=500, detail="Nie udało się uruchomić instalatora OmniVoice.") from error
+    return {"status": "preparing"}
+
+
+def run_omnivoice_install_command(command: list[str], environment: dict[str, str] | None = None, progress_base: int = 0) -> None:
+    global OMNIVOICE_INSTALL_PROCESS, OMNIVOICE_INSTALL_STATE
+    if OMNIVOICE_INSTALL_CANCEL.is_set():
+        raise RuntimeError("Instalację OmniVoice anulowano. Pobrane pliki zachowano.")
+    process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=environment)
+    with OMNIVOICE_INSTALL_LOCK:
+        OMNIVOICE_INSTALL_PROCESS = process
+    last_output = ""
+    try:
+        if process.stdout is None:
+            raise RuntimeError("Nie udało się otworzyć strumienia postępu instalacji OmniVoice.")
+        for line in process.stdout:
+            if OMNIVOICE_INSTALL_CANCEL.is_set():
+                process.terminate()
+                process.wait(timeout=10)
+                raise RuntimeError("Instalację OmniVoice anulowano. Pobrane pliki zachowano.")
+            last_output = line.strip() or last_output
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("stage") == "downloading":
+                total_files = max(1, int(event.get("total_files", 1)))
+                completed = int(event.get("completed_files", 0))
+                percent = int(event.get("percent", round(completed / total_files * 100)))
+                with OMNIVOICE_INSTALL_LOCK:
+                    OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "downloading", "progress": progress_base + round(percent * (100 - progress_base) / 100), "message": f"Pobieram {event.get('file', 'pliki modelu')} · {completed}/{total_files} plików…"}
+            elif event.get("stage") == "error":
+                last_output = str(event.get("error") or last_output)
+        return_code = process.wait()
+        if OMNIVOICE_INSTALL_CANCEL.is_set():
+            raise RuntimeError("Instalację OmniVoice anulowano. Pobrane pliki zachowano.")
+        if return_code:
+            raise RuntimeError(last_output or f"Proces instalacji zakończył się kodem {return_code}.")
+    finally:
+        with OMNIVOICE_INSTALL_LOCK:
+            if OMNIVOICE_INSTALL_PROCESS is process:
+                OMNIVOICE_INSTALL_PROCESS = None
+
+
+def omnivoice_install_worker() -> None:
+    global OMNIVOICE_INSTALL_STATE
+    try:
+        validate_removal_target(OMNIVOICE_MODEL_DIR, MODEL_ROOT / "tts")
+        validate_staging_target(OMNIVOICE_STAGING_DIR, MODEL_ROOT / "tts")
+        python_path = omnivoice_python_path()
+        validate_runtime_target(OMNIVOICE_VENV_DIR, ROOT / ".tools" / "venvs", python_path)
+        if not python_path.is_file():
+            OMNIVOICE_VENV_DIR.parent.mkdir(parents=True, exist_ok=True)
+            run_omnivoice_install_command([sys.executable, "-m", "venv", str(OMNIVOICE_VENV_DIR)])
+        validate_runtime_target(OMNIVOICE_VENV_DIR, ROOT / ".tools" / "venvs", python_path)
+        if not python_path.is_file():
+            raise RuntimeError("Instalator nie utworzył oczekiwanego interpretera OmniVoice.")
+        with OMNIVOICE_INSTALL_LOCK:
+            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "installing_runtime", "progress": 5, "message": "Instaluję zależności w odizolowanym środowisku…"}
+        OMNIVOICE_RUNTIME_MARKER.unlink(missing_ok=True)
+        run_omnivoice_install_command([str(python_path), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(OMNIVOICE_REQUIREMENTS)])
+        OMNIVOICE_VENV_DIR.mkdir(parents=True, exist_ok=True)
+        marker_temporary = OMNIVOICE_RUNTIME_MARKER.with_suffix(".tmp")
+        marker_temporary.write_text(json.dumps({"package": "omnivoice", "version": "0.2.1", "repository": OMNIVOICE_REPOSITORY}), encoding="utf-8")
+        marker_temporary.replace(OMNIVOICE_RUNTIME_MARKER)
+        final_inspection = inspect_model(OMNIVOICE_MODEL_DIR)
+        if final_inspection.state == "incomplete":
+            raise RuntimeError("Istnieją ręczne lub niekompletne pliki modelu. Zachowuję je; usuń je po potwierdzeniu albo uzupełnij ręcznie przed ponowieniem pobierania.")
+        if final_inspection.state == "unsafe":
+            raise RuntimeError(final_inspection.error or "Niebezpieczny katalog modelu.")
+        if final_inspection.state != "ready":
+            with OMNIVOICE_INSTALL_LOCK:
+                OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "downloading", "progress": 15, "message": f"Pobieram {OMNIVOICE_REPOSITORY} · {OMNIVOICE_REVISION[:12]}…"}
+            validate_staging_target(OMNIVOICE_STAGING_DIR, MODEL_ROOT / "tts")
+            OMNIVOICE_STAGING_DIR.mkdir(parents=True, exist_ok=True)
+            environment = {**os.environ, "HF_HUB_OFFLINE": "0", "TRANSFORMERS_OFFLINE": "0", "HF_HOME": str(HF_HOME_PATH), "PST_OMNIVOICE_MODEL_DIR": str(OMNIVOICE_STAGING_DIR)}
+            run_omnivoice_install_command([str(python_path), "-m", "app.omnivoice_download_worker"], environment, 15)
+        inspection = inspect_model(OMNIVOICE_MODEL_DIR if final_inspection.state == "ready" else OMNIVOICE_STAGING_DIR)
+        if inspection.state != "ready":
+            issue = inspection.error or ", ".join(inspection.missing) or "sprawdź strukturę pobranych plików"
+            raise RuntimeError("Pobrane pliki OmniVoice są niekompletne lub niebezpieczne: " + issue)
+        if final_inspection.state != "ready":
+            validate_staging_target(OMNIVOICE_STAGING_DIR, MODEL_ROOT / "tts")
+            validate_removal_target(OMNIVOICE_MODEL_DIR, MODEL_ROOT / "tts")
+            if OMNIVOICE_MODEL_DIR.exists():
+                raise RuntimeError("Katalog wag pojawił się w czasie pobierania. Nie nadpisano istniejących plików.")
+            OMNIVOICE_MODEL_DIR.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(OMNIVOICE_STAGING_DIR, OMNIVOICE_MODEL_DIR)
+        with OMNIVOICE_INSTALL_LOCK:
+            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "complete", "progress": 100, "message": "OmniVoice jest zainstalowany i gotowy do sprawdzenia.", "error": None}
+    except Exception as error:
+        LOGGER.exception("Instalacja OmniVoice nie powiodła się.")
+        with OMNIVOICE_INSTALL_LOCK:
+            status = "cancelled" if OMNIVOICE_INSTALL_CANCEL.is_set() else "error"
+            OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": status, "message": "Instalacja nie została ukończona; pobrane pliki zachowano.", "error": str(error)}
+    finally:
+        OMNIVOICE_STORAGE_LOCK.release()
+
+
+@app.post("/api/omnivoice/model/cancel")
+def cancel_omnivoice_installation() -> dict[str, Any]:
+    global OMNIVOICE_INSTALL_STATE
+    with OMNIVOICE_INSTALL_LOCK:
+        if OMNIVOICE_INSTALL_STATE.get("status") not in {"preparing", "installing_runtime", "downloading"}:
+            raise HTTPException(status_code=409, detail="Nie ma aktywnej instalacji OmniVoice do anulowania.")
+        OMNIVOICE_INSTALL_CANCEL.set()
+        process = OMNIVOICE_INSTALL_PROCESS
+        OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "cancelling", "message": "Przerywam instalację; zachowuję pobrane pliki…"}
+    if process and process.poll() is None:
+        process.terminate()
+    return {"status": "cancelling"}
+
+
+@app.delete("/api/omnivoice/model")
+def delete_omnivoice_model(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    confirmation = payload.get("confirm_path")
+    expected_path = str(OMNIVOICE_MODEL_DIR.resolve())
+    if confirmation != expected_path:
+        raise HTTPException(status_code=400, detail=f"Potwierdź usunięcie, podając dokładną ścieżkę: {expected_path}")
+    with JOB_LOCK:
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+            raise HTTPException(status_code=409, detail="Nie można usuwać modelu podczas generowania.")
+        with MODEL_TRANSITION_LOCK:
+            if not GENERATION_LOCK.acquire(blocking=False):
+                raise HTTPException(status_code=409, detail="Poczekaj na zakończenie użycia silnika audio.")
+            try:
+                with MODEL_STATE_LOCK:
+                    if MODEL_STATUS.get("status") in {"loading", "unloading"}:
+                        raise HTTPException(status_code=409, detail="Poczekaj, aż ładowanie lub zwalnianie silnika się zakończy.")
+                    if MODEL_STATUS.get("status") == "loaded" and MODEL_STATUS.get("engine_id") != "omnivoice":
+                        raise HTTPException(status_code=409, detail="Najpierw wyładuj aktywny silnik audio.")
+                    set_model_status("unloading", engine_id="omnivoice")
+                with OMNIVOICE_INSTALL_LOCK:
+                    if OMNIVOICE_INSTALL_STATE["status"] in {"preparing", "installing_runtime", "downloading", "cancelling"}:
+                        raise HTTPException(status_code=409, detail="Nie można usuwać modelu podczas instalacji lub pobierania.")
+                with OMNIVOICE_STORAGE_LOCK:
+                    if MODEL_STATUS.get("loaded") or isinstance(TTS_MODEL, OmniVoiceAdapter):
+                        release_tts_model()
+                    try:
+                        validate_removal_target(OMNIVOICE_MODEL_DIR, MODEL_ROOT / "tts")
+                        validate_lora_adapter_store_removal(OMNIVOICE_ADAPTERS_DIR, MODEL_ROOT / "tts")
+                        removed = remove_model_files(OMNIVOICE_MODEL_DIR, MODEL_ROOT / "tts")
+                        removed += remove_lora_adapter_store(OMNIVOICE_ADAPTERS_DIR, MODEL_ROOT / "tts")
+                    except ValueError as error:
+                        raise HTTPException(status_code=400, detail=str(error)) from error
+                with OMNIVOICE_INSTALL_LOCK:
+                    OMNIVOICE_INSTALL_STATE = {**OMNIVOICE_INSTALL_STATE, "status": "idle", "progress": 0, "message": "Model usunięty. Środowisko Pythona pozostaje zainstalowane.", "error": None}
+                set_model_status("unloaded", engine_id="omnivoice", loaded_at=None, device=None, last_error=None)
+                return {"status": "removed", "removed_bytes": removed, "path": expected_path}
+            except Exception:
+                if MODEL_STATUS.get("status") == "unloading":
+                    set_model_status("unloaded", engine_id="omnivoice", loaded_at=None, device=None)
+                raise
+            finally:
+                GENERATION_LOCK.release()
+
+
 def release_tts_model() -> None:
-    global TTS_MODEL
+    global TTS_MODEL, OMNIVOICE_WORKER
     with MODEL_LOCK:
         old_model = TTS_MODEL
         TTS_MODEL = None
+        if isinstance(old_model, OmniVoiceAdapter):
+            old_model.unload()
+            OMNIVOICE_WORKER = None
         del old_model
         gc.collect()
         if TORCH_MODULE is not None and TORCH_MODULE.cuda.is_available():
@@ -6474,7 +7455,7 @@ def release_tts_model() -> None:
 def select_model_engine(payload: dict[str, Any] = Body(...)) -> dict[str, str]:
     engine_id = payload.get("engine_id")
     if engine_id not in TTS_ENGINES:
-        raise HTTPException(status_code=400, detail="Wybierz VoxCPM2 albo Reverb-TTS.")
+        raise HTTPException(status_code=400, detail="Wybierz VoxCPM2, Reverb-TTS albo OmniVoice.")
     with JOB_LOCK:
         if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
             raise HTTPException(status_code=409, detail="Nie można zmienić silnika podczas generowania dialogów.")
@@ -6564,7 +7545,7 @@ def load_voxcpm():
     with MODEL_LOCK:
         if TTS_MODEL is not None:
             return TTS_MODEL
-        os.environ.setdefault("HF_HOME", str(ROOT / ".tools" / "huggingface"))
+        os.environ.setdefault("HF_HOME", str(HF_HOME_PATH))
         set_model_status("loading", last_error=None)
         try:
             import torch as torch_module
@@ -6593,7 +7574,7 @@ def load_reverb():
     with MODEL_LOCK:
         if TTS_MODEL is not None:
             return TTS_MODEL
-        os.environ.setdefault("HF_HOME", str(ROOT / ".tools" / "huggingface"))
+        os.environ.setdefault("HF_HOME", str(HF_HOME_PATH))
         set_model_status("loading", engine_id="reverb", last_error=None)
         try:
             import torch as torch_module
@@ -6621,7 +7602,52 @@ def load_selected_engine():
     engine_id = state_snapshot().get("tts_engine", "voxcpm2")
     if engine_id == "reverb":
         return load_reverb()
+    if engine_id == "omnivoice":
+        return load_omnivoice()
     return load_voxcpm()
+
+
+def load_omnivoice():
+    global TTS_MODEL, OMNIVOICE_WORKER
+    with MODEL_LOCK:
+        if isinstance(TTS_MODEL, OmniVoiceAdapter):
+            return TTS_MODEL
+        with OMNIVOICE_INSTALL_LOCK:
+            if OMNIVOICE_INSTALL_STATE["status"] in {"preparing", "installing_runtime", "downloading", "cancelling"}:
+                raise RuntimeError("OmniVoice jest właśnie instalowany. Poczekaj na zakończenie instalacji.")
+        if not OMNIVOICE_STORAGE_LOCK.acquire(blocking=False):
+            raise RuntimeError("Pliki OmniVoice są właśnie zmieniane. Spróbuj ponownie po zakończeniu operacji.")
+        try:
+            return _load_omnivoice_locked()
+        finally:
+            OMNIVOICE_STORAGE_LOCK.release()
+
+
+def _load_omnivoice_locked():
+    global TTS_MODEL, OMNIVOICE_WORKER
+    with MODEL_LOCK:
+        if isinstance(TTS_MODEL, OmniVoiceAdapter):
+            return TTS_MODEL
+        inspection = inspect_model(OMNIVOICE_MODEL_DIR)
+        if inspection.state != "ready":
+            missing = ", ".join(inspection.missing) or "sprawdź instalację modelu"
+            raise RuntimeError(f"OmniVoice nie jest gotowy. Brakuje: {missing}.")
+        adapter_id = omnivoice_adapter_selection()
+        adapter_path = OMNIVOICE_ADAPTERS_DIR / adapter_id if adapter_id else None
+        if adapter_path is not None and inspect_lora_adapter(adapter_path, OMNIVOICE_ADAPTERS_DIR).get("state") != "ready":
+            raise RuntimeError("Wybrany adapter OmniVoice jest niekompletny. Wybierz inny adapter albo model bazowy.")
+        worker = OmniVoiceWorker(ROOT, OMNIVOICE_MODEL_DIR, omnivoice_python_path(), adapter_path=adapter_path, adapter_root=OMNIVOICE_ADAPTERS_DIR)
+        set_model_status("loading", engine_id="omnivoice", last_error=None)
+        try:
+            result = worker.load()
+        except Exception as error:
+            worker.close()
+            set_model_status("error", engine_id="omnivoice", last_error=str(error), loaded_at=None, device=None)
+            raise
+        OMNIVOICE_WORKER = worker
+        TTS_MODEL = OmniVoiceAdapter(worker)
+        set_model_status("loaded", engine_id="omnivoice", loaded_at=time(), device=result.get("device", "cuda:0"), last_error=None)
+        return TTS_MODEL
 
 
 def run_generation(
@@ -6711,7 +7737,7 @@ def run_generation(
                             engine_id, model, segment["text"], profile or {}, reference_path,
                             performance_instruction=performance_instruction,
                         )
-                        rendered = tracked_generate(model, "dialogue", options, job_id)
+                        rendered = tracked_generate(model, "dialogue", options, job_id, cancel_event)
                         rendered_audio = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)
                         if rendered_audio.size < round(sample_rate * 0.1):
                             raise RuntimeError("Silnik zwrócił pusty lub zbyt krótki segment audio (poniżej 0,1 s).")
@@ -6918,6 +7944,90 @@ def generated_audio(line_id: str, request: Request) -> StreamingResponse:
         raise HTTPException(status_code=404, detail="Polskie nagranie nie zostało jeszcze wygenerowane.")
     media_types = {".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg"}
     return audio_response(path, media_types.get(path.suffix.lower(), "application/octet-stream"), request)
+
+
+def _read_bounded_quality_audio(path: Path) -> bytes:
+    if path.is_symlink():
+        raise ValueError("Nie można analizować pliku audio będącego dowiązaniem symbolicznym.")
+    with path.open("rb") as source:
+        audio_bytes = source.read(hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES + 1)
+    if len(audio_bytes) > hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES:
+        raise OverflowError("Plik audio przekracza limit 16 MB kontroli jakości.")
+    return audio_bytes
+
+
+def _quality_expected_text(line: dict[str, Any], state: dict[str, Any]) -> str:
+    expected_source_text = package_polish_text(line, state)
+    expected_source_text = OMNIVOICE_TAG_PATTERN.sub(
+        lambda match: " " if match.group(1).strip().lower() in OMNIVOICE_NONVERBAL_TAGS else match.group(0),
+        expected_source_text,
+    )
+    return clean_tts_text(expected_source_text)
+
+
+@app.post("/api/audio/{line_id}/quality-check")
+def check_generated_audio_quality(line_id: str) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    if not line:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
+    if LINE_JOB_STATUS.get(line_id) in {"queued", "generating"}:
+        raise HTTPException(status_code=409, detail="Poczekaj na zakończenie generowania tej kwestii.")
+    if not AUDIO_QUALITY_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Trwa już inna kontrola jakości audio. Spróbuj ponownie za chwilę.")
+    try:
+        return _check_audio_quality_for_line(line_id, line)
+    finally:
+        AUDIO_QUALITY_LOCK.release()
+
+
+def _check_audio_quality_for_line(line_id: str, line: dict[str, Any]) -> dict[str, Any]:
+    current_state = state_snapshot()
+    if not has_saved_generated_audio(line, current_state):
+        raise HTTPException(status_code=409, detail="Najpierw wygeneruj polskie audio dla tej kwestii.")
+    audio_path = active_generated_path(line)
+    try:
+        audio_bytes = _read_bounded_quality_audio(audio_path)
+    except OverflowError as error:
+        raise HTTPException(status_code=413, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=404, detail="Nie można odczytać zapisanego audio.") from error
+    expected_text = _quality_expected_text(line, current_state)
+    if not expected_text:
+        raise HTTPException(status_code=409, detail="Ta kwestia nie ma tekstu do porównania.")
+    runtime = _asr_runtime()
+    if not runtime.status().get("ready"):
+        raise HTTPException(status_code=409, detail="Brakuje lokalnego modelu Whisper. Zainstaluj go w zakładce Dubbing hybrydowy.")
+    try:
+        recognized = runtime.transcribe(audio_bytes)
+        waveform = analyze_audio(audio_bytes)
+    except (ValueError, RuntimeError) as error:
+        LOGGER.warning("Kontrola jakości audio dla STRREF %s nie powiodła się: %s", line["strref"], error)
+        raise HTTPException(status_code=422, detail=str(error)[:400]) from error
+    current_path = active_generated_path(line)
+    try:
+        latest_audio_hash = hashlib.sha256(_read_bounded_quality_audio(current_path)).hexdigest()
+    except OverflowError as error:
+        raise HTTPException(status_code=409, detail="Audio zmieniło się podczas kontroli. Uruchom ją ponownie.") from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail="Audio zmieniło się podczas kontroli. Uruchom ją ponownie.") from error
+    except OSError as error:
+        raise HTTPException(status_code=409, detail="Audio zmieniło się podczas kontroli. Uruchom ją ponownie.") from error
+    latest_text = _quality_expected_text(line, state_snapshot())
+    audio_hash = hashlib.sha256(audio_bytes).hexdigest()
+    if latest_audio_hash != audio_hash or latest_text != expected_text:
+        raise HTTPException(status_code=409, detail="Tekst lub audio zmieniło się podczas kontroli. Uruchom ją ponownie.")
+    return {
+        "line_id": line_id,
+        "strref": line["strref"],
+        "expected_text": expected_text,
+        "recognized_text": str(recognized.get("text", "")),
+        "comparison": compare_transcripts(expected_text, str(recognized.get("text", ""))),
+        "waveform": waveform,
+        "audio_sha256": audio_hash,
+        "informational_only": True,
+    }
 
 
 @app.get("/api/media/voice/{speaker_id}")

@@ -1,11 +1,19 @@
 # Project UI rules
 
+## Visual identity and consistency
+
+- Every new or changed UI element must visibly belong to the existing Planescape: Torment Voice Studio design system. Reuse shared colors, typography, surfaces, borders, radii, spacing, focus states, and button treatments from `web/styles.css` and the nearest component stylesheet; do not ship browser-default controls or one-off visual styles.
+- Treat native controls that browsers render independently (especially file pickers, selects, date inputs, and range controls) as part of the design. Style their visible shell and subcontrols to match the application, or provide an accessible styled wrapper while retaining native keyboard and screen-reader behavior.
+- Keep custom controls visually aligned in height and spacing with neighboring fields and buttons. Verify hover, focus, disabled, selected, and error states as applicable.
+- Before finishing a UI change, compare it with adjacent application components at desktop and narrow widths. Correct any mismatch, overlap, clipping, inconsistent density, or spacing that makes the new element look imported from another product.
+
 ## Form controls
 
 - Style every `select` with the shared global theme in `web/styles.css`: dark background, themed border and text, consistent 36 px minimum height, readable padding, and the shared inset chevron. Do not leave browser default select styling visible.
 - Keep select controls aligned with neighboring inputs and buttons. Use full-width sizing inside filter grids and provide enough right padding so the selected text does not overlap the chevron.
 - If a select needs a different size or layout, add a scoped override while preserving the shared colors, border, focus treatment, and chevron.
 - Check new and changed form controls at desktop and narrow viewport widths; labels, selected values, and focus states must remain legible and unclipped.
+- Style file inputs to match the shared dark field and button system, including the visible file-selection button. Do not leave platform-default gray file picker chrome in the interface.
 
 ## Spacing and visual hierarchy
 

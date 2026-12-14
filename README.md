@@ -56,7 +56,7 @@ Uruchom w PowerShell:
 .\scripts\run_voice_studio.ps1
 ```
 
-Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. W panelu stanu silnika można wybrać VoxCPM2 albo Reverb-TTS; aplikacja ładuje jeden model naraz na CUDA. Reverb używa wariantu wag FP16 safetensors i jawnie ustawia inferencję modelu na FP16. Wagi pobierają się przy pierwszym załadowaniu i trafiają do cache Hugging Face w `.tools/huggingface`. Dla Reverb trzeba podać dokładną transkrypcję oraz język nagrania referencyjnego; najlepsze wyniki wymagają czystej próbki jednej osoby o długości około 3–10 sekund. Parametry samplera są osobne dla każdego profilu. VoxCPM2 zachowuje własne ustawienia CFG, kroków i ponowień. W panelu można wygenerować i odsłuchać kandydacką polską próbkę, a potem ustawić ją jako referencję postaci. Własne pliki referencyjne, ustawienia, próbki, wybór silnika i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
+Panel jest dostępny pod `http://127.0.0.1:8765`. Przy starcie odświeża prywatny manifest w `manifests/generated/`. W panelu stanu silnika można wybrać VoxCPM2 albo Reverb-TTS; aplikacja ładuje jeden model naraz na CUDA. Reverb używa wariantu wag FP16 safetensors i jawnie ustawia inferencję modelu na FP16. Wszystkie wagi trafiają do katalogu `models` wskazanego w `config/local.toml`; cache Hugging Face znajduje się w `models/cache/huggingface`. Przy pierwszym uruchomieniu po aktualizacji launcher kopiuje modele i pliki głosów do nowego katalogu, sprawdza SHA-256 kopii i zachowuje stare pliki jako zabezpieczenie. Dla Reverb trzeba podać dokładną transkrypcję oraz język nagrania referencyjnego; najlepsze wyniki wymagają czystej próbki jednej osoby o długości około 3–10 sekund. Parametry samplera są osobne dla każdego profilu. VoxCPM2 zachowuje własne ustawienia CFG, kroków i ponowień. W panelu można wygenerować i odsłuchać kandydacką polską próbkę, a potem ustawić ją jako referencję postaci. Własne pliki referencyjne, ustawienia, próbki, wybór silnika i akceptacja linii oraz nagrania pozostają w katalogach wykluczonych przez Git.
 
 Przy pierwszym uruchomieniu launcher otworzy okno wyboru katalogu gry oraz poprosi o katalog źródłowy angielskiego moda. Sprawdzi `lang/pl_PL/dialog.tlk`, `chitin.key` oraz pliki moda `setup-PST_AI_Voices.tp2` i `PST_AI_Voices/tra/en_US`. Zapisze obie ścieżki lokalnie w ignorowanym przez Git `config/local.toml`. Przy kolejnych uruchomieniach sprawdza zapisaną ścieżkę; jeśli katalog gry jest niedostępny lub nie zawiera wymaganych plików, ponownie otworzy okno wyboru. Ścieżkę można też zmienić w oknie „Lokalizacja gry” w interfejsie; nowa lokalizacja zacznie działać po restarcie i przebudowaniu manifestu.
 
@@ -64,14 +64,13 @@ W interfejsie można też poprawić brakujące polskie teksty oraz wykluczyć wp
 
 ## Środowisko TTS
 
-Wymagany jest Python 3.11 oraz PyTorch z CUDA dla NVIDIA. Zależności instalujemy w osobnym środowisku `.venv-voices`; cache modelu trafia do ignorowanego `.tools/`:
+Wymagany jest Python 3.11 oraz PyTorch z CUDA dla NVIDIA. Zależności instalujemy w osobnym środowisku `.venv-voices`; wagi modeli są zarządzane w katalogu `models`:
 
 ```powershell
 python -m venv .venv-voices
 .\.venv-voices\Scripts\python.exe -m pip install --upgrade pip
 .\.venv-voices\Scripts\python.exe -m pip install torch==2.11.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cu128
 .\.venv-voices\Scripts\python.exe -m pip install -r requirements-lock.txt
-$env:HF_HOME = (Join-Path $PWD '.tools\huggingface')
 ```
 
 Na Windowsie VoxCPM2 korzysta z Triton Windows 3.6, zgodnego z PyTorch 2.11, aby włączyć `torch.compile` przy ładowaniu modelu. Pierwsze uruchomienie może dłużej kompilować model; kolejne uruchomienia używają pamięci podręcznej w `.tools\`.

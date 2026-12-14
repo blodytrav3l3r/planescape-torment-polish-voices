@@ -8,6 +8,7 @@ Planescape: Torment Polish Voice Studio to lokalna aplikacja do przygotowywania 
 - [Wymagania](#wymagania)
 - [Konfiguracja](#konfiguracja)
 - [Instalacja i uruchomienie](#instalacja-i-uruchomienie)
+- [Modele lokalne i adaptery](#modele-lokalne-i-adaptery)
 - [Dane i ich trwałość](#dane-i-ich-trwałość)
 - [Praca w interfejsie](#praca-w-interfejsie)
 - [Generowanie i kontrola audio](#generowanie-i-kontrola-audio)
@@ -49,6 +50,8 @@ Główne komponenty:
 | --- | --- |
 | `app/server.py` | Serwer HTTP/API, stan pracowni, zadania generowania, profile głosów, przegląd audio i budowanie paczki. |
 | `app/tts_engines.py` | Adaptery silników VoxCPM2 i Reverb-TTS. |
+| `app/local_models.py` | Katalog modeli lokalnych i bezpieczne operacje zarządzania cache Hugging Face oraz lokalnymi wagami. |
+| `app/omnivoice_worker.py` | Osobny proces OmniVoice uruchamiany we własnym środowisku Pythona; ładuje też wybrany adapter LoRA. |
 | `app/voice_segments.py` | Podział wypowiedzi na role i fragmenty syntezy. |
 | `web/` | Interfejs statyczny HTML/CSS/JavaScript. |
 | `scripts/build_dialogue_manifest.py` | Czyta źródła gry/moda i buduje manifest oraz raport. |
@@ -89,12 +92,12 @@ language = "pl_PL"
 english_root = "D:/ModSources/EN"
 
 [paths]
+models = "../models"
 generated_audio = "../generated/audio"
 manifest = "../manifests/generated/dialogues.json"
-asr_model = "../models/asr/whisper-large-v3-turbo"
 ```
 
-Ścieżki względne są rozwiązywane względem katalogu pliku konfiguracyjnego. Konfiguracja obsługuje lokalizację gry, źródeł moda, manifestu, wygenerowanego audio i lokalnego modelu transkrypcji. Stan pracowni, importowane referencje oraz próbki pozostają domyślnie pod katalogami projektu wskazanymi w tabeli danych. Nie dodawaj `config/local.toml` do Git.
+Ścieżki względne są rozwiązywane względem katalogu pliku konfiguracyjnego. `paths.models` wskazuje wspólny katalog modeli; można podać ścieżkę bezwzględną, np. na osobnym dysku. W tym katalogu VoxCPM2 i Reverb zachowują własny układ cache Hugging Face w `cache/huggingface`, a OmniVoice i Whisper mają swoje podkatalogi. Osobne środowisko Pythona OmniVoice pozostaje w `.tools/venvs/omnivoice/`. Konfiguracja obsługuje też lokalizację gry, źródeł moda, manifestu, wygenerowanego audio i lokalnego modelu transkrypcji. Stan pracowni, importowane referencje oraz próbki pozostają domyślnie pod katalogami projektu wskazanymi w tabeli danych. Nie dodawaj `config/local.toml` do Git.
 
 ## Instalacja i uruchomienie
 
@@ -130,9 +133,19 @@ Zatrzymanie serwera: `Ctrl+C` w oknie PowerShell. Jeśli korzystasz z pliku `Sta
 
 ### Pierwsze ładowanie modelu
 
-Wybór modelu i ładowanie GPU odbywają się w panelu stanu silnika. Można rozpocząć pracę z interfejsem, zanim model zostanie załadowany; generowanie załaduje wybrany silnik automatycznie. Przy pierwszym ładowaniu pobierane są wagi, a VoxCPM2 może kompilować optymalizacje. Cache trafia do `.tools/` wewnątrz projektu. Następne uruchomienia mogą skorzystać z cache.
+Wybór modelu i ładowanie GPU odbywają się w panelu stanu silnika. Można rozpocząć pracę z interfejsem, zanim model zostanie załadowany; generowanie załaduje wybrany silnik automatycznie. Przy pierwszym ładowaniu pobierane są wagi, a VoxCPM2 może kompilować optymalizacje. Wagi są zarządzane w katalogu `paths.models` z `config/local.toml`. Przy pierwszym uruchomieniu po aktualizacji launcher kopiuje znane repozytoria TTS do `models/cache/huggingface`, Whisper do `models/asr/whisper-large-v3-turbo`, a istniejące OmniVoice, adaptery i pliki głosów do odpowiadających im podkatalogów. Kopię sprawdza przez porównanie SHA-256 plików; źródła pozostają bez zmian. Jeśli katalog docelowy jest kompletny, aplikacja go zachowuje. Jeśli jest niekompletny, a stara kopia kompletna, niekompletny wariant pozostaje w `models/cache/huggingface/hub/` pod nazwą `.models--…incomplete-backup-…`, a poprawna kopia staje się aktywna. Po potwierdzeniu działania modelu można ręcznie usunąć taki katalog awaryjny. Inne konflikty docelowe nie są automatycznie nadpisywane. Cache kompilacji Triton pozostaje w `.tools/`.
 
 W danej chwili aplikacja obsługuje jeden wybrany silnik: `voxcpm2` (VoxCPM2) albo `reverb` (Reverb-TTS). Zmiana silnika zwalnia poprzednio załadowany model i może potrwać.
+
+## Modele lokalne i adaptery
+
+Zakładka „Modele lokalne” zbiera statusy, ścieżki i operacje czterech lokalnych modeli: VoxCPM2, Reverb-TTS, OmniVoice i Whisper. Samo otwarcie widoku nie ładuje wag. Szczegóły cyklu życia pozostają specyficzne dla silnika; modele TTS korzystają z jednego aktywnego silnika, a Whisper z panelu rozpoznawania.
+
+Wagi VoxCPM2 i Reverb znajdują się we współdzielonym cache Hugging Face pod `models/cache/huggingface/hub/`. Usuwanie korzysta z rejestru rewizji biblioteki i zachowuje bloby używane przez inne modele. Wagi Whisper są w zarządzanym katalogu `models/asr/whisper-large-v3-turbo`. Wagi OmniVoice i adaptery LoRA znajdują się odpowiednio w `models/tts/omnivoice/` oraz `models/tts/omnivoice-adapters/`; jego osobne środowisko Pythona pozostaje w `.tools/venvs/omnivoice/`.
+
+Usuwanie wymaga potwierdzenia ścieżki oraz bezczynnego modelu. Usunięcie OmniVoice kasuje również jego adaptery i wybór aktywnego adaptera, ale zachowuje środowisko Pythona, próbki głosu i wygenerowane audio. Usunięcie Whisper jest dostępne tylko wtedy, gdy jest skonfigurowany dokładnie zarządzany katalog aplikacji.
+
+Adapter LoRA importuje się jako ZIP do 128 MB, zawierający `adapter_config.json` i `adapter_model.safetensors` dla `k2-fsa/OmniVoice`. Można wskazać jeden aktywny adapter globalny albo wybrać model bazowy. Przed zmianą lub usunięciem adaptera OmniVoice musi być wyładowany; wybór zacznie działać po kolejnym wczytaniu modelu. Adapter nakłada się w osobnym procesie OmniVoice i nie zmienia wag bazowych na dysku.
 
 ## Dane i ich trwałość
 
@@ -228,6 +241,8 @@ Wybierz nagranie źródłowe lub aktywną próbkę, ustaw początek i koniec, od
 5. Naciśnij `Generuj zaznaczone`. Panel pokazuje kolejkę, liczbę ukończonych kwestii, tokeny, upływ czasu, szacowany czas do końca, bieżące tempo oraz ostatnie logi generowania.
 6. Możesz przejść do innych widoków lub odświeżyć kartę; klient ponownie pobiera status aktywnego zadania. Nie restartuj procesu serwera, jeśli zadanie ma być kontynuowane.
 7. Odsłuchaj zapisane wyniki i zatwierdź pojedyncze kwestie albo bieżący wybór/grupę. Błędy pozostają widoczne w panelu zadania i logach.
+
+Po wygenerowaniu możesz wybrać **Sprawdź wymowę i jakość** w karcie kwestii. Aplikacja użyje lokalnego Whispera do porównania rozpoznanej wypowiedzi z tekstem oraz pokaże podstawowe problemy sygnału. Pierwsza kontrola może poczekać na wczytanie Whispera. To tylko pomoc do odsłuchu: Whisper może się mylić, a raport nie zatwierdza ani nie podmienia nagrania. Szczegóły: [lokalna kontrola jakości polskiego audio](plan-polish-audio-quality.md).
 
 Generator może automatycznie pominąć notatki techniczne, tagi i oznaczenia tymczasowego tekstu, które nie powinny być czytane. Tekst widoczny i zapisywany jako tłumaczenie pozostaje bez zmian. Długie kwestie dzielone są na krótsze fragmenty, a następnie łączone w jedno audio.
 

@@ -1,0 +1,51 @@
+.omnivoice-manager{display:grid;gap:16px;margin-top:16px;padding:16px;border-color:#37483c;background:linear-gradient(145deg,#17211b,#131a16)}
+.voice-transcript-input-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;margin-top:6px}
+.voice-transcript-input-row input{min-width:0}
+#voiceTranscriptSuggestionStatus{display:block;margin-top:8px;color:var(--muted);font-size:10px;line-height:1.5}
+.omnivoice-manager[hidden]{display:none}
+.omnivoice-manager-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding-bottom:12px;border-bottom:1px solid #2d3931}
+.omnivoice-manager-heading h3{margin:4px 0;font:600 19px var(--serif);color:var(--text)}
+.omnivoice-manager-heading p{max-width:680px;margin:0;color:var(--muted);font-size:11px;line-height:1.55}
+.omnivoice-model-state{flex:none;padding:6px 9px;border:1px solid #465448;border-radius:4px;color:#b8c5bb;font:9px var(--mono)}
+.omnivoice-model-state[data-state="ready"],.omnivoice-model-state[data-state="complete"]{border-color:#42654a;color:#a8d0a8}
+.omnivoice-model-state[data-state="error"],.omnivoice-model-state[data-state="incomplete"],.omnivoice-model-state[data-state="unsafe"]{border-color:#704b42;color:#e4a998}
+.omnivoice-model-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}
+.omnivoice-model-stats article{display:grid;gap:8px;min-width:0;padding:12px;border:1px solid #2d3931;border-radius:5px;background:#141b17}
+.omnivoice-model-stats small{color:#8e9b91;font:8px var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.omnivoice-model-stats strong{color:#e7e8df;font:600 12px var(--sans);overflow-wrap:anywhere}
+.omnivoice-model-location{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;padding:12px;border:1px solid #2d3931;border-radius:5px;background:#141b17}
+.omnivoice-model-location .label{grid-column:1/-1;color:#8e9b91;font:8px var(--mono);letter-spacing:.08em}
+.omnivoice-model-location code{min-width:0;color:#aebdae;font:10px/1.5 var(--mono);overflow-wrap:anywhere}
+.omnivoice-model-path-actions{display:flex;flex-wrap:wrap;gap:8px}
+.omnivoice-model-message,.omnivoice-model-problem{margin:0;color:var(--muted);font-size:10px;line-height:1.55}
+.omnivoice-model-problem{padding:10px 12px;border:1px solid #704b42;border-radius:5px;color:#e4a998;background:#211a18;overflow-wrap:anywhere}
+.omnivoice-model-progress{height:5px;overflow:hidden;border-radius:99px;background:#2c3830}
+.omnivoice-model-progress span{display:block;width:12%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#a87838,#e2c47d);animation:omnivoice-progress 1.4s ease-in-out infinite alternate}
+.omnivoice-model-actions{display:flex;flex-wrap:wrap;gap:8px}
+.omnivoice-license{color:#89958b;font-size:9px;line-height:1.5}
+@keyframes omnivoice-progress{to{width:62%}}
+@media(max-width:640px){.omnivoice-manager{padding:12px}.omnivoice-manager-heading{flex-direction:column}.omnivoice-model-stats{grid-template-columns:1fr 1fr}.omnivoice-model-location{grid-template-columns:1fr}.omnivoice-model-location .label{grid-column:auto}.omnivoice-model-path-actions{display:grid;grid-template-columns:1fr 1fr}.omnivoice-model-path-actions .button{white-space:normal}.omnivoice-model-actions{display:grid}.omnivoice-model-actions .button{width:100%}.voice-transcript-input-row{grid-template-columns:1fr}.voice-transcript-input-row .button{width:100%}}
+@media(max-width:400px){.omnivoice-model-stats{grid-template-columns:1fr}.omnivoice-model-path-actions{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.omnivoice-model-progress span{width:100%;animation:none}}
+.omnivoice-adapters{display:grid;gap:12px;padding:16px;border:1px solid #2d3931;border-radius:5px;background:#141b17}
+.omnivoice-adapters>header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.omnivoice-adapters h4{margin:4px 0;color:var(--text);font:600 16px var(--serif)}
+.omnivoice-adapters p,.omnivoice-adapters>small{margin:0;color:var(--muted);font-size:10px;line-height:1.55}
+.omnivoice-adapters>header strong{flex:none;color:#d9bd83;font:10px var(--mono)}
+.omnivoice-adapter-import{display:grid;grid-template-columns:minmax(150px,.8fr) minmax(200px,1.2fr) auto;gap:8px;align-items:end}
+.omnivoice-adapter-import label{display:grid;gap:6px;min-width:0}
+.omnivoice-adapter-import label .label{color:#8e9b91;font:8px var(--mono);letter-spacing:.08em}
+.omnivoice-adapter-import input{width:100%;min-width:0}
+.omnivoice-adapter-import input:not([type="file"]){height:36px;padding:8px 10px;border:1px solid #303a34;border-radius:4px;background:#121714;color:#e1e5de;font:11px var(--sans)}
+.omnivoice-adapter-import input[type="file"]{display:block;min-height:36px;padding:4px 6px;border:1px solid #303a34;border-radius:5px;background:#121714;color:#aeb8af;font:10px var(--sans)}
+.omnivoice-adapter-import input[type="file"]::file-selector-button{min-height:26px;margin:0 8px 0 0;padding:4px 9px;border:1px solid #344039;border-radius:4px;background:#202722;color:#c5cdc5;font:10px var(--sans);cursor:pointer}
+.omnivoice-adapter-import input[type="file"]::file-selector-button:hover{background:#2b352f;border-color:#58645b}
+.omnivoice-adapter-import input[type="file"]:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.omnivoice-adapter-list{display:grid;gap:8px}
+.omnivoice-adapter-empty{padding:12px;border:1px dashed #344138;border-radius:4px;color:var(--muted);font-size:10px}
+.omnivoice-adapter-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px;border:1px solid #2d3931;border-radius:4px;background:#18211b}
+.omnivoice-adapter-row[data-active="true"]{border-color:#6d633e}
+.omnivoice-adapter-row strong{display:block;color:var(--text);font-size:12px;overflow-wrap:anywhere}
+.omnivoice-adapter-row small{display:block;margin-top:4px;color:var(--muted);font-size:9px;overflow-wrap:anywhere}
+.omnivoice-adapter-row-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+@media(max-width:640px){.omnivoice-adapter-import{grid-template-columns:1fr}.omnivoice-adapter-import .button{width:100%}.omnivoice-adapters>header,.omnivoice-adapter-row{grid-template-columns:1fr;flex-direction:column}.omnivoice-adapter-row-actions{justify-content:flex-start}.omnivoice-adapter-row-actions .button{flex:1}}

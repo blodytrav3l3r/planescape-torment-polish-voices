@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from app.atomic_files import interprocess_file_lock
 from app.hybrid_dubbing import LocalWhisperTranscriber, model_directory_status
+from app.local_models import remove_managed_model_directory
 
 MODEL_REPOSITORY = "openai/whisper-large-v3-turbo"
 MODEL_REVISION = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
@@ -181,6 +182,17 @@ class AsrModelRuntime:
             self._state = "unloading"
             self._start_worker("whisper-unload", self._unload_worker)
             return {"accepted": True, "state": self._state}
+
+    def delete_managed_model(self, expected_path: Path) -> int:
+        """Remove only the configured managed model while excluding concurrent loads/transcriptions."""
+        with self._lock:
+            if self._busy() or self._active_transcriptions or self._transcriber is not None:
+                raise RuntimeError("Whisper musi być bezczynny i wyładowany przed usunięciem wag.")
+            removed_bytes = remove_managed_model_directory(self.model_path, expected_path)
+            self._state = "missing"
+            self._error = None
+            self._progress = {"downloaded_bytes": 0, "total_bytes": MODEL_APPROX_BYTES, "percent": 0, "current_file": ""}
+            return removed_bytes
 
     def _get_or_load_transcriber(self) -> LocalWhisperTranscriber:
         with self._lock:

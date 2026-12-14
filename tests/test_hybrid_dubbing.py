@@ -305,6 +305,7 @@ def test_transcription_save_requires_known_game_line_and_explicit_review(monkeyp
         {"source": "game", "text": "Mówię wyraźnie, aby przetestować", "start": 0.1, "end": 0.6, "speaker_id": line["speaker_id"], "role": "character"},
         {"source": "ai", "text": "próbkę głosu.", "start": None, "end": None, "speaker_id": line["speaker_id"], "role": "character"},
     ]
+    payload["acknowledge_unmatched_source_words"] = True
     saved = server.save_game_dubbing_transcription(line["id"], payload)
     assert saved["state"] == "ready"
     assert saved["segments"][1]["source"] == "ai"

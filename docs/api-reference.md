@@ -17,14 +17,26 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 | `GET /api/summary` | Liczniki dialogów, postaci, audio, zatwierdzeń, zaznaczeń, braków tekstu i statystyki grup. |
 | `GET /api/report` | Raport manifestu i konflikty StrRef/ResRef, jeśli raport jest dostępny. |
 | `GET /api/runtime` | Stan modelu, urządzenia, pamięci i statystyki generowania. |
+| `GET /api/local-models` | Zbiorczy, tylko odczytowy katalog VoxCPM2, Reverb-TTS, OmniVoice i Whisper wraz z `models_root` i `cache_root`; nie ładuje modeli. |
+| `DELETE /api/local-models/{model_id}` | Usuwa wagi VoxCPM2/Reverb z użyciem cache Hugging Face albo zarządzany katalog Whisper. Wymaga `confirm_path` i `confirm_repository`; blokuje usuwanie modelu TTS używanego w tej chwili. |
 | `GET /api/server/logs?limit=50` | Ostatnie wpisy z lokalnego bufora generowania; `limit` ma zakres 1–100. |
 | `GET /api/voice-settings/quality` | Globalna liczba kroków jakości. |
 | `PUT /api/voice-settings/quality` | Ustawia globalne `inference_steps` (liczba całkowita 4–50); odrzuca zmianę w trakcie generowania. |
 | `GET /api/audio/settings` | Domyślny profil zapisu `format`, `quality`, `sample_rate`. |
 | `PUT /api/audio/settings` | Zapisuje domyślny format/jakość/próbkowanie nowych i ponownie generowanych nagrań. Format: `wav`, `flac`, `ogg`; jakość: `compact`, `balanced`, `high`; próbkowanie: `source`, `22050`, `24000`, `32000`, `48000`. |
-| `PUT /api/model/engine` | Ustawia `engine_id`: `voxcpm2` albo `reverb`. Przykład: `{"engine_id":"voxcpm2"}`. |
+| `PUT /api/model/engine` | Ustawia `engine_id`: `voxcpm2`, `reverb` albo `omnivoice`. Przykład: `{"engine_id":"omnivoice"}`. |
 | `POST /api/model/load` | Rozpoczyna ładowanie wskazanego silnika; zwraca stan `loading` lub `loaded`. |
 | `DELETE /api/model` | Zwalnia model z pamięci GPU, jeśli nie ma aktywnego zadania. |
+| `GET /api/omnivoice/model` | Zwraca stan i ścieżkę wag, rewizję, rozmiar, wolne miejsce, środowisko oraz postęp instalacji. |
+| `POST /api/omnivoice/model/install` | Instaluje zależności w `.tools/venvs/omnivoice/` i pobiera przypięty snapshot do `models/tts/omnivoice/`. Operacja jawnie inicjowana przez użytkownika. |
+| `POST /api/omnivoice/model/cancel` | Anuluje instalację/pobieranie. Zachowuje pobrane pliki do późniejszej walidacji lub ponowienia. |
+| `POST /api/omnivoice/model/validate` | Waliduje pliki umieszczone ręcznie w katalogu wag. |
+| `POST /api/omnivoice/model/open-folder` | Otwiera dokładny, zarządzany katalog wag na lokalnym komputerze. |
+| `DELETE /api/omnivoice/model` | Wymaga JSON `{"confirm_path":"<dokładna ścieżka z GET>"}`. Wyładowuje OmniVoice i usuwa tylko katalog wag, nigdy środowisko Pythona. |
+| `GET /api/omnivoice/adapters` | Lista gotowych adapterów LoRA w `models/tts/omnivoice-adapters/` i jednego aktywnego wyboru. |
+| `POST /api/omnivoice/adapters/import` | Multipart `name` + archiwum ZIP do 128 MB; waliduje i importuje wyłącznie `adapter_config.json` oraz `adapter_model.safetensors` do zarządzanego katalogu. |
+| `PUT /api/omnivoice/adapters/active` | Ustawia `{"adapter_id":"nazwa"}` albo `null` dla modelu bazowego. OmniVoice musi być wyładowany; wybór zaczyna działać po następnym wczytaniu. |
+| `DELETE /api/omnivoice/adapters/{adapter_id}` | Wymaga `{"confirm_id":"nazwa"}`. Nie pozwala usuwać aktywnego adaptera ani adaptera, gdy OmniVoice pracuje. |
 
 ## Postacie i kwestie
 
@@ -42,11 +54,12 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 | Metoda i ścieżka | Parametry / treść | Zastosowanie |
 | --- | --- | --- |
 | `GET /api/voices/{speaker_id}` | — | Zwraca profil i aktywną referencję głosu postaci/Narratora. |
+| `POST /api/voices/{speaker_id}/transcript/suggest` | — | Rozpoznaje próbkę referencyjną lokalnym Whisper i zwraca propozycję `{text, confirmed:false}`. Nie zapisuje tekstu; użytkownik odsłuchuje, poprawia i zapisuje go osobno. |
 | `PUT /api/voices/{speaker_id}/reference` | `line_id` lub `filename`, opcjonalnie `transcript`, `reference_language` i ustawienia profilu | Przypisuje referencję z moda albo zapisany plik jako aktywną. |
 | `GET /api/voices/{speaker_id}/reference-options` | `include_all`, `query`, `offset`, `limit` | Zwraca rekomendowane referencje; katalog pełny jest używany przy `include_all=true` oraz dla Narratora. `limit` 1–100. |
 | `GET /api/voices/{speaker_id}/reference-audio` | `query`, `offset`, `limit` | Przeszukuje i stronicuje nagrania źródłowe moda. |
 | `POST /api/voices/{speaker_id}/upload` | `multipart/form-data`: `file`, `transcript`, `reference_language` i parametry głosu | Zapisuje WAV/OGG/FLAC jako własną aktywną referencję. Limit 50 MB. |
-| `POST /api/voices/{speaker_id}/samples/import` | `multipart/form-data`: `file`, opcjonalnie `transcript`, `reference_language` | Importuje plik do biblioteki postaci bez aktywowania go. Audio jest normalizowane do WAV. |
+| `POST /api/voices/{speaker_id}/samples/import` | `multipart/form-data`: `file`, opcjonalnie `sample_name`, `activate`, `transcript`, `reference_language` | Importuje i nazywa próbkę w bibliotece wskazanej postaci; `activate=true` atomowo ustawia ją jako aktywną referencję. Audio jest normalizowane do WAV. |
 | `POST /api/voices/{speaker_id}/samples` | JSON: `text`, opcjonalnie `preview` i parametry głosu | Generuje nową próbkę i zapisuje ją w bibliotece; `preview=true` tworzy krótszy podgląd. |
 | `POST /api/voices/{speaker_id}/samples/current` | — | Zapisuje aktywną referencję jako pozycję biblioteki, jeśli spełnia warunki endpointu. |
 | `POST /api/voices/{speaker_id}/samples/{sample_id}/activate` | — | Ustawia wskazaną próbkę z biblioteki jako aktywną referencję generatora. |
@@ -76,12 +89,18 @@ Przykład zapisu referencji z kwestii moda:
 | `POST /api/review/bulk` | `{"scope":"selected"}` albo zakres `speaker`/`group` z odpowiednim `speaker_id`/`group_id` | Zatwierdza aktualne, zapisane audio w wybranym zakresie. Nieaktualne, brakujące i generowane pliki są pomijane. |
 | `GET /api/media/original/{line_id}` | Nagłówek `Range` opcjonalny | Odtwarza audio źródłowe z moda. |
 | `GET /api/media/generated/{line_id}` | Nagłówek `Range` opcjonalny | Odtwarza aktywny plik WAV, FLAC lub OGG i zwraca odpowiadający mu `Content-Type`. |
+| `POST /api/audio/{line_id}/quality-check` | — | Synchronicznie transkrybuje zapisane audio lokalnym Whisperem i zwraca WER/CER, różnice tekstu, ostrzeżenia o sygnale i SHA-256. Pierwsze użycie może czekać na wczytanie modelu. Wymaga wygenerowanego audio i lokalnie zainstalowanego ASR; raport nie jest zapisywany i nie zatwierdza ani nie podmienia nagrania. Limit: 16 MB, 60 sekund, 48 kHz; działa tylko jedna kontrola naraz. |
 | `GET /api/media/voice/{speaker_id}` | Nagłówek `Range` opcjonalny | Odtwarza aktualną referencję głosu. |
 
 ## Biblioteka i konwersja plików audio
 
 | Metoda i ścieżka | Parametry / treść | Zastosowanie |
 | --- | --- | --- |
+| `GET /api/voice-library/local-files` | — | Zwraca WAV-y z bezpośredniego katalogu `models/voices`, wraz z nazwą właściciela rozpoznaną z prefiksu, etykietą biblioteczną, postaciami używającymi głosu, czasem trwania i informacją o imporcie. Nie skanuje podkatalogów ani dowiązań symbolicznych. |
+| `GET /api/voice-library/local-files/{filename}/audio` | Nagłówek `Range` opcjonalny | Odtwarza bezpośredni, lokalny plik WAV z `models/voices`; akceptuje wyłącznie bezpieczną nazwę pliku z tego katalogu. |
+| `PUT /api/voice-library/local-files/{filename}/name` | `{"name":"<nazwa>"}`; 1–120 znaków | Zapisuje etykietę widoczną w bibliotece. Nie zmienia nazwy ani zawartości WAV-a. |
+| `DELETE /api/voice-library/local-files/{filename}` | — | Usuwa źródłowy WAV z `models/voices`. Operacja jest blokowana, jeśli plik jest aktywnym głosem. Zaimportowana kopia pozostaje w bibliotece próbek. |
+| `POST /api/voice-library/local-files/import` | `{"filenames":["<plik.wav>"]}`; 1–100 nazw z katalogu | Kopiuje pliki WAV jako próbki biblioteczne przypisane do postaci rozpoznanej z nazwy. Nie usuwa źródeł i nie zmienia aktywnego profilu. Zwraca wynik per plik, pomijając już zaimportowane pliki; przewidywany rozmiar znormalizowanej partii nie może przekroczyć 500 MB. |
 | `GET /api/audio/library` | `page`, `page_size` (1–200), opcjonalnie `speaker_id`, `group_id`, `q`, `format` (`wav`, `flac`, `ogg`), `sort` (`default`, `format_asc`, `format_desc`), `scan_id` | Stronicuje wygenerowane kwestie wraz z aktywnym plikiem, wariantami, rozmiarem i stanem zatwierdzenia. `format` ogranicza wynik do kwestii mających zapisany wariant tego typu (aktywny lub nieaktywny); `sort` porządkuje według formatu aktywnego pliku. `scan_id` umożliwia odczyt bieżącego postępu skanowania. |
 | `GET /api/audio/library/progress/{scan_id}` | Identyfikator z `GET /api/audio/library` | Zwraca liczbę przeskanowanych kwestii względem całości. |
 | `GET /api/audio/library/selection` | Opcjonalnie `speaker_id`, `group_id`, `q`, `format`, `exclude_format` | Zwraca identyfikatory nagrań pasujących do filtrów. `format` i `exclude_format` sprawdzają wszystkie zapisane warianty; konwersja wybranych nagrań nadal używa ich aktywnego pliku. |

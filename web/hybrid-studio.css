@@ -100,7 +100,7 @@
 .hybrid-detail-panel .hybrid-transcript-label, .hybrid-detail-panel .hybrid-segment-text { margin: 0; }
 .hybrid-detail-panel .hybrid-transcript-label textarea { min-height: 112px; }
 .hybrid-segment-review { display: grid; gap: 14px; padding-top: 16px; border-top: 1px solid var(--line); }
-.hybrid-segments { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.hybrid-segments { grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 0; }
 .hybrid-detail-panel .hybrid-segment { display: grid; align-content: start; gap: 12px; padding: 14px; }
 .hybrid-detail-panel .hybrid-segment-header { display: grid; grid-template-columns: minmax(80px, .42fr) repeat(2, minmax(0, 1fr)); align-items: end; gap: 10px; margin: 0; }
 .hybrid-detail-panel .hybrid-segment-header > strong { align-self: center; color: var(--text); font-size: 13px; }

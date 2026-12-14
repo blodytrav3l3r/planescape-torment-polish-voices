@@ -48,9 +48,18 @@ if (-not (Test-Path $python)) {
     throw "Brak środowiska .venv-voices. Najpierw przygotuj je według README.md."
 }
 
-$env:HF_HOME = Join-Path $projectRoot ".tools\huggingface"
+$modelsRoot = & $python -c 'from scripts.build_dialogue_manifest import ROOT, load_config; from app.model_storage import resolve_models_root; config, configDir = load_config(); print(resolve_models_root(ROOT, config, configDir))'
+if ($LASTEXITCODE -ne 0 -or -not $modelsRoot) {
+    throw "Nie udało się ustalić katalogu modeli z config\local.toml."
+}
+$env:PST_MODELS_ROOT = $modelsRoot.Trim()
+$env:HF_HOME = Join-Path $env:PST_MODELS_ROOT "cache\huggingface"
 $env:TRITON_CACHE_DIR = Join-Path $projectRoot ".tools\triton-cache"
 $env:TORCHINDUCTOR_CACHE_DIR = Join-Path $projectRoot ".tools\torchinductor-cache"
+& $python scripts\migrate_huggingface_models.py
+if ($LASTEXITCODE -ne 0) {
+    throw "Migracja cache modeli nie powiodła się. Stary cache pozostał bez zmian."
+}
 & $python scripts\build_dialogue_manifest.py
 if ($LASTEXITCODE -ne 0) {
     throw "Unable to build the dialogue manifest. Check the game and English mod paths in config\local.toml."

@@ -1,0 +1,9 @@
+# Isolated runtime for OmniVoice. Keep separate from the application's TTS environment.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.8.0+cu128
+torchaudio==2.8.0+cu128
+omnivoice==0.2.1
+transformers==5.27.0
+tokenizers==0.23.3
+huggingface_hub==2.6.0
+soundfile==0.13.1
