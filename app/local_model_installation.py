@@ -12,7 +12,7 @@ from typing import Any
 InstallProgress = dict[str, Any]
 ModelInstaller = Callable[[str, Callable[[InstallProgress], None], threading.Event], None]
 ACTIVE_INSTALL_STATES = frozenset({"preparing", "installing_runtime", "metadata", "downloading", "verifying", "cancelling"})
-SUPPORTED_MODELS = frozenset({"voxcpm2", "reverb", "omnivoice", "whisper"})
+SUPPORTED_MODELS = frozenset({"voxcpm2", "reverb", "omnivoice", "whisper", "drama3-q3", "drama3-q4"})
 
 
 class LocalModelInstallManager:

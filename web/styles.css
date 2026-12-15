@@ -269,6 +269,10 @@ select{min-height:36px;padding:8px 36px 8px 11px;border:1px solid #354239;border
 select:focus-visible{outline:2px solid var(--gold);outline-offset:1px;border-color:#bc9254}
 select::-ms-expand{display:none}
 .mod-release-fields select,.mod-history-tools select{padding-right:36px}
+.mod-model-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:16px 0}
+.mod-model-count{display:grid;gap:4px;padding:12px;border:1px solid #354239;border-radius:6px;background:#151c17;min-width:0}
+.mod-model-count strong{font:600 13px var(--sans);color:var(--text)}
+.mod-model-count span{font:12px var(--sans);color:var(--muted)}
 
 .mod-build-job-list{display:grid;gap:10px}
 .package-task-card{display:grid;gap:9px;padding:13px 14px;background:#141a17;border:1px solid #303b34;border-radius:6px;min-width:0}

@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 
-MODEL_ORDER = ("voxcpm2", "reverb", "omnivoice", "whisper")
+MODEL_ORDER = ("voxcpm2", "reverb", "omnivoice", "whisper", "drama3-q3", "drama3-q4")
 VOXCPM2_REVISION = "7936080b41163874f38610f46f438e2c0757f9fd"
 REVERB_REVISION = "v1.0.0"
 REVERB_CODEC_REPOSITORY = "eustlb/higgs-audio-v2-tokenizer"
 REVERB_CODEC_REVISION = "0e3a9177c2991016b8e5e17d23aa474ee665bef2"
 MODEL_NAMES = {
+    "drama3-q3": ("Drama 3 · Q3_K_S", "TTS", "Jmica/Drama-3-GGUF"),
+    "drama3-q4": ("Drama 3 · Q4_K_S", "TTS", "Jmica/Drama-3-GGUF"),
     "voxcpm2": ("VoxCPM2", "TTS", "openbmb/VoxCPM2"),
     "reverb": ("Reverb-TTS", "TTS", "software-mansion/Reverb-TTS"),
     "omnivoice": ("OmniVoice", "TTS", "k2-fsa/OmniVoice"),
@@ -27,6 +29,7 @@ def build_model_catalog(
     omnivoice: dict[str, Any],
     whisper: dict[str, Any],
     cached_models: dict[str, dict[str, Any]],
+    drama3: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Normalize existing engine-specific status into four lightweight cards."""
     runtime_model = runtime.get("model") or {}
@@ -43,7 +46,20 @@ def build_model_catalog(
         _tts_model("reverb", runtime, runtime_model, {**cached_models, MODEL_NAMES["reverb"][2]: reverb_cache}),
         _omnivoice_model(runtime.get("selected_engine"), runtime_model, omnivoice),
         _whisper_model(whisper),
+        *[_drama3_model(key, runtime.get("selected_engine"), runtime_model, (drama3 or {}).get(key, {}))
+          for key in ("drama3-q3", "drama3-q4") if drama3 is not None],
     ]
+
+
+def _drama3_model(key: str, selected: str | None, runtime: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
+    name, kind, repository = MODEL_NAMES[key]
+    loaded = runtime.get("engine_id") == key and runtime.get("status") == "loaded"
+    return {"id": key, "name": name, "kind": kind, "repository": repository,
+            "state": "loaded" if loaded else status.get("state", "missing"),
+            "selected": selected == key, "loaded": loaded, "path": status.get("path", ""),
+            "size_bytes": status.get("size_bytes", 0), "revision": status.get("revision", ""),
+            "runtime_ready": status.get("runtime_ready", False),
+            "capabilities": ["install", "cancel_install", "validate", "load", "unload", "delete"]}
 
 
 def inspect_hub_model(cache_root: Path, repository: str, expected_revision: str | None = None) -> dict[str, Any]:

@@ -55,6 +55,10 @@ const gameVoices = (() => {
         ? localizedText(active ? "Aktywny wzorzec" : "Ustaw jako wzorzec") + " · " + (target.speaker_name || "Narrator")
         : localizedText("Najpierw wybierz postać po lewej");
     });
+    cards.querySelectorAll("[data-game-hifi]").forEach((button) => {
+      button.disabled = saving || !target || ui.engineId !== "voxcpm2";
+      button.textContent = localizedText("Ustaw jako Hi‑Fi") + (target ? " · " + (target.speaker_name || "Narrator") : "");
+    });
   }
 
   function renderScopes(counts = {}) {
@@ -86,7 +90,7 @@ const gameVoices = (() => {
       + '</div><div class="voice-pattern-meta"><span>' + duration + '</span><span>' + escapeHtml(quality) + '</span></div>'
       + '<p class="voice-pattern-transcript">' + escapeHtml(item.text || "—") + '</p>'
       + '<div class="voice-pattern-audio">' + audioControl(url, item.id) + '</div>'
-      + '<div class="voice-pattern-actions"><button type="button" class="button button-primary" data-game-voice="' + id + '"></button></div></article>';
+      + '<div class="voice-pattern-actions"><button type="button" class="button button-primary" data-game-voice="' + id + '"></button><button type="button" class="button button-quiet" data-game-hifi="' + id + '"></button></div></article>';
   }
 
   async function load(start = 0) {
@@ -156,6 +160,45 @@ const gameVoices = (() => {
     }
   }
 
+  async function assignHifi(id) {
+    const target = activeVoiceProfile();
+    if (!target || target.speaker_id !== speakerId || saving) return;
+    const dialog = document.getElementById("gameHifiDialog");
+    dialog.dataset.voiceId = id;
+    document.getElementById("gameHifiTarget").textContent = (target.speaker_name || "Narrator") + " · " + id;
+    document.getElementById("gameHifiTranscript").value = "";
+    document.getElementById("gameHifiAudio").src = "/api/game-voices/" + encodeURIComponent(id) + "/audio";
+    dialog.showModal();
+    const form = document.getElementById("gameHifiForm");
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const transcript = document.getElementById("gameHifiTranscript").value.trim();
+      if (!transcript || saving) return;
+      saving = true;
+      const submit = document.getElementById("saveGameHifi");
+      submit.disabled = true;
+      updateTarget();
+      try {
+        const response = await fetch("/api/game-voices/" + encodeURIComponent(id) + "/audio");
+        if (!response.ok) throw new Error("Nie udało się odczytać nagrania.");
+        const body = new FormData();
+        body.append("file", await response.blob(), id + ".wav");
+        body.append("sample_name", "Hi‑Fi · " + id);
+        body.append("transcript", transcript);
+        body.append("reference_language", "pl");
+        body.append("activate", "false");
+        const imported = await api("/api/voices/" + encodeURIComponent(target.speaker_id) + "/samples/import", { method: "POST", body });
+        const sampleId = imported.sample.id;
+        await api("/api/voices/" + encodeURIComponent(target.speaker_id) + "/samples/" + encodeURIComponent(sampleId) + "/transcript", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ transcript, reference_language: "pl" }) });
+        await api("/api/voices/" + encodeURIComponent(target.speaker_id) + "/hifi-prompt", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sample_id: sampleId }) });
+        await refreshCharacters();
+        dialog.close();
+        showToast("Ustawiono Hi‑Fi · " + (target.speaker_name || "Narrator"));
+      } catch (error) { showToast(error.message, true); }
+      finally { saving = false; submit.disabled = false; updateTarget(); }
+    };
+  }
+
   scopes.forEach((button) => button.addEventListener("click", () => {
     scope = button.dataset.gameScope;
     if (scope !== "all") {
@@ -178,7 +221,44 @@ const gameVoices = (() => {
     clearTimeout(timer);
     timer = setTimeout(load, 250);
   });
-  cards.addEventListener("click", activate);
+  cards.addEventListener("click", (event) => {
+    const hifi = event.target.closest("[data-game-hifi]")?.dataset.gameHifi;
+    if (hifi) { assignHifi(hifi).catch((error) => showToast(error.message, true)); return; }
+    activate(event);
+  });
+  const hifiDialog = document.getElementById("gameHifiDialog");
+  let hifiRequest = 0;
+  const suggestHifi = document.getElementById("suggestGameHifi");
+  const hifiStatus = document.getElementById("gameHifiStatus");
+  const hifiTranscript = document.getElementById("gameHifiTranscript");
+  suggestHifi.addEventListener("click", async () => {
+    const id = hifiDialog.dataset.voiceId;
+    if (!id) return;
+    const requestId = ++hifiRequest;
+    const priorText = hifiTranscript.value;
+    suggestHifi.disabled = true;
+    hifiStatus.textContent = "Rozpoznaję nagranie lokalnie. Pierwsze uruchomienie może potrwać.";
+    try {
+      const result = await api("/api/game-voices/" + encodeURIComponent(id) + "/transcript/suggest", { method: "POST" });
+      if (requestId !== hifiRequest) return;
+      if (hifiTranscript.value !== priorText) { hifiStatus.textContent = "Tekst zmienił się podczas rozpoznawania. Ponów próbę, jeśli chcesz go zastąpić."; return; }
+      hifiTranscript.value = result.text;
+      hifiStatus.textContent = "Sprawdź słowa z nagraniem przed zapisem.";
+    } catch (error) {
+      if (requestId === hifiRequest) hifiStatus.textContent = error.message;
+    } finally { if (requestId === hifiRequest) suggestHifi.disabled = false; }
+  });
+  document.getElementById("closeGameHifi").addEventListener("click", () => hifiDialog.close());
+  document.getElementById("cancelGameHifi").addEventListener("click", () => hifiDialog.close());
+  hifiDialog.addEventListener("close", () => {
+    ++hifiRequest;
+    suggestHifi.disabled = false;
+    hifiStatus.textContent = "";
+    const audio = document.getElementById("gameHifiAudio");
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+  });
   previous.addEventListener("click", () => load(Math.max(0, offset - pageSize)));
   next.addEventListener("click", () => load(offset + pageSize));
   const goToPage = () => {

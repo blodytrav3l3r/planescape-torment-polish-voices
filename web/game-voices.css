@@ -17,3 +17,6 @@
 #gameVoiceCards .voice-pattern-heading > div span, #gameVoiceCards .voice-pattern-meta { font-size: 12px; color: #b7c5ba; }
 #gameVoiceCards .voice-pattern-heading { flex-wrap: wrap; }
 #gameVoiceCards .voice-pattern-transcript, #gameVoiceCards .voice-pattern-actions button { font-size: 13px; }
+#gameVoiceCards .voice-pattern-actions { gap: 8px; }
+#gameHifiDialog audio { width: 100%; }
+#gameHifiTranscript { width: 100%; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font: 13px/1.5 var(--sans); }

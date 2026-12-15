@@ -52,6 +52,12 @@ def test_pronunciation_preview_reports_applied_rules_and_does_not_change_source_
     assert result["applied_rules"] == ["rule-1"]
 
 
+def test_tts_text_preview_removes_editorial_ellipsis_and_quotes_at_segment_edges():
+    result = server.clean_target_tts_text("...'Najdroższy'.")
+
+    assert result == "Najdroższy."
+
+
 def test_pronunciation_rule_changes_signature_only_when_it_applies(monkeypatch):
     line = server.LINE_BY_ID["dakkon-audio"]
     state = _state()
@@ -92,6 +98,7 @@ def test_voxcpm_hifi_polish_sample_is_used_alongside_controlled_voice_reference(
         server.ROOT / "identity.wav", prompt_path=server.ROOT / "polish-hi-fi.wav", prompt_transcript="Ty! Cóż?",
     )
 
+    assert options["text"] == "Ty! Cóż?"
     assert options["reference_wav_path"].endswith("identity.wav")
     assert options["prompt_wav_path"].endswith("polish-hi-fi.wav")
     assert options["prompt_text"] == "Ty! Cóż?"
@@ -200,6 +207,27 @@ def test_audio_candidate_reader_rejects_symlinked_root(monkeypatch, tmp_path):
     monkeypatch.setattr(Path, "is_symlink", lambda path: path == root or original_is_symlink(path))
 
     assert server.audio_candidate_record("dakkon-audio", "a" * 32) is None
+
+
+def test_project_polish_articulation_updates_profiles_without_changing_references(monkeypatch):
+    state = {**_state(), "voice_profiles": {
+        "dakkon": {"filename": "voice.wav", "hifi_prompt_sample_id": "a" * 32,
+                   "controls": {"mode": "faithful", "accent": "source", "cfg_value": 2.4}},
+    }}
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "save_state", lambda value: setattr(server, "STATE", value))
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.put("/api/voice-settings/polish-articulation", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+    profile = server.state_snapshot()["voice_profiles"]["dakkon"]
+    assert profile["controls"]["mode"] == "controlled"
+    assert profile["controls"]["accent"] == "polish"
+    assert profile["controls"]["cfg_value"] == 2.4
+    assert profile["filename"] == "voice.wav"
+    assert profile["hifi_prompt_sample_id"] == "a" * 32
+    assert server.project_default_voice_controls("circlez")["accent"] == "polish"
 
 
 def test_rule_api_validates_and_persists_rules(monkeypatch):

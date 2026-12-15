@@ -1047,6 +1047,7 @@ async function refreshSummary(onProgress) {
 }
 
 function renderSummaryData(data) {
+  renderPackageModelVersions(data.model_audio_counts);
   const percent = data.total ? Math.round((data.completed / data.total) * 100) : 0;
   byId("progressFill").style.width = percent + "%";
   byId("progressText").textContent = formatNumber(data.completed) + " z " + formatNumber(data.total) + " nagrań";
@@ -1069,6 +1070,26 @@ function renderSummaryData(data) {
   renderBulkReviewControls();
 }
 
+function renderPackageModelVersions(models) {
+  if (!models) return;
+  const select = byId("packageAudioSource");
+  const previous = select.value;
+  const options = ['<option value="active">Aktywne nagrania</option>'];
+  for (const [engine, model] of Object.entries(models)) {
+    options.push('<option value="' + escapeHtml(engine) + '">' + escapeHtml(model.label) + ' · ostatnia wersja</option>');
+    for (const version of model.versions) {
+      const date = version.created_at ? new Date(version.created_at * 1000).toLocaleString(currentLocale()) : version.id.slice(0, 8);
+      options.push('<option value="' + escapeHtml(engine + ":" + version.id) + '">' + escapeHtml(model.label + " · " + date + " · " + version.id.slice(0, 8)) + '</option>');
+    }
+  }
+  select.innerHTML = options.join("");
+  select.value = [...select.options].some((option) => option.value === previous) ? previous : "active";
+  byId("packageModelCounts").innerHTML = Object.values(models).map((model) =>
+    '<div class="mod-model-count"><strong>' + escapeHtml(model.label) + '</strong><span>Wygenerowane: ' +
+    formatNumber(model.saved) + ' · zatwierdzone: ' + formatNumber(model.approved) + '</span></div>'
+  ).join("");
+}
+
 function renderRuntime(data) {
   ui.supportsGenerationRecovery = data.capabilities?.generation_recovery === true;
   const model = data.model || {};
@@ -1076,7 +1097,7 @@ function renderRuntime(data) {
   const stats = data.synthesis || {};
   const sessionStats = data.session_synthesis || {};
   const engineId = data.selected_engine || model.engine_id || "voxcpm2";
-  const engineName = engineId === "reverb" ? "Reverb-TTS" : engineId === "omnivoice" ? "OmniVoice" : "VoxCPM2";
+  const engineName = selectedEngineName(engineId);
   ui.engineId = engineId;
   const statusLabels = { loaded: engineName + " załadowany", loading: "Ładowanie " + engineName + "…", unloading: "Zwalnianie pamięci GPU…", error: "Błąd modelu " + engineName, unloaded: engineName + " niezaładowany" };
   const status = statusLabels[model.status] ? model.status : "unloaded";
@@ -1097,6 +1118,7 @@ function renderRuntime(data) {
   byId("voiceDesignEngineNote").textContent = localizedText(engineId === "omnivoice"
     ? "Opis głosu wpisz po angielsku. Voice design dla polskiego jest eksperymentalne; sprawdź odsłuch przed zapisaniem próbki."
     : "Opis prowadzi do stworzenia kandydackiej próbki WAV. Dialogi nadal będą generowane z aktywnego pliku audio.");
+  byId("designVoiceSample").closest(".voice-design-maker").hidden = engineId.startsWith("drama3-") || engineId === "reverb";
   byId("voiceDesignQualityNote").textContent = localizedText("Użyje jakości z ustawień wybranej postaci. Nie zmieni jej profilu ani silnika dialogów.");
   byId("engineSelector").value = engineId;
   byId("engineSelector").disabled = ui.engineChangeInProgress || status === "loading" || status === "unloading";
@@ -1106,6 +1128,8 @@ function renderRuntime(data) {
       ? "Wybór innego silnika najpierw zwolni ten model z GPU."
       : engineId === "reverb"
         ? "Wagi FP16 pobiorą się z Hugging Face przy pierwszym załadowaniu."
+        : engineId.startsWith("drama3-")
+          ? "Drama 3 działa lokalnie przez audio.cpp. Pilotaż uruchom w szczegółach pojedynczej kwestii."
         : engineId === "omnivoice"
           ? "OmniVoice działa w osobnym środowisku lokalnym. Szczegóły są w zakładce Modele lokalne."
         : "Model VoxCPM2 działa z lokalnego cache i wymaga CUDA.";
@@ -1485,7 +1509,14 @@ const LOCAL_MODEL_STATE_LABELS = Object.freeze({
 const LOCAL_MODEL_INSTALL_ACTIVE_STATES = Object.freeze(["preparing", "installing_runtime", "metadata", "downloading", "verifying", "cancelling"]);
 const LOCAL_MODEL_INSTALL_STATE_LABELS = Object.freeze({ preparing: "Przygotowywanie", installing_runtime: "Instalowanie środowiska", metadata: "Pobieranie informacji o plikach", downloading: "Pobieranie z sieci", verifying: "Sprawdzanie plików", cancelling: "Anulowanie", cancelled: "Anulowano", complete: "Gotowe", error: "Błąd instalacji" });
 
+function selectedEngineName(engineId) {
+  const selector = byId("engineSelector");
+  return selector.querySelector(`option[value="${engineId}"]`)?.textContent || engineId;
+}
+
 const LOCAL_MODEL_PURPOSES = Object.freeze({
+  "drama3-q3": "Eksperymentalna synteza i klonowanie głosu przez lokalny audio.cpp. Q3 zużywa mniej miejsca.",
+  "drama3-q4": "Eksperymentalna synteza i klonowanie głosu przez lokalny audio.cpp. Q4 wymaga więcej pamięci.",
   voxcpm2: "Generuje polskie kwestie i próbki głosu; obsługuje projektowanie głosu oraz sterowanie wykonaniem.",
   reverb: "Tworzy mowę na podstawie próbki referencyjnej i jej dokładnej transkrypcji, zachowując barwę głosu.",
   omnivoice: "Alternatywny lokalny silnik do generowania, klonowania i projektowania głosów; działa w osobnym środowisku.",
@@ -1493,6 +1524,16 @@ const LOCAL_MODEL_PURPOSES = Object.freeze({
 });
 
 const LOCAL_MODEL_GUIDANCE = Object.freeze({
+  "drama3-q3": {
+    summary: "Pobierz wagi Q3 i przygotuj natywny runtime audio.cpp. Polska wymowa wymaga odsłuchu.",
+    steps: ["Zbuduj audiocpp_cli zgodnie z docs/plan-drama3-gguf.md i zapisz go w podanej tam lokalizacji.", "Pobierz wagi przyciskiem instalacji lub umieść plik w podanej ścieżce i sprawdź SHA-256.", "Wybierz potwierdzoną próbkę głosu i jej transkrypcję. Pierwsze generowanie uruchamia proces audio.cpp."],
+    links: [["Oficjalne pliki GGUF", "https://huggingface.co/Jmica/Drama-3-GGUF"], ["Instrukcja audio.cpp", "https://github.com/0xShug0/audio.cpp/blob/main/docs/models/fish_drama3.md"]],
+  },
+  "drama3-q4": {
+    summary: "Pobierz wagi Q4 i przygotuj natywny runtime audio.cpp. Wariant wymaga dodatkowego miejsca i pamięci.",
+    steps: ["Zbuduj audiocpp_cli zgodnie z docs/plan-drama3-gguf.md i zapisz go w podanej tam lokalizacji.", "Pobierz wagi przyciskiem instalacji lub umieść plik w podanej ścieżce i sprawdź SHA-256.", "Wybierz potwierdzoną próbkę głosu i transkrypcję. Porównaj wynik z Q3 i VoxCPM2."],
+    links: [["Oficjalne pliki GGUF", "https://huggingface.co/Jmica/Drama-3-GGUF"], ["Instrukcja audio.cpp", "https://github.com/0xShug0/audio.cpp/blob/main/docs/models/fish_drama3.md"]],
+  },
   voxcpm2: {
     summary: "Użyj przycisku „Pobierz i zainstaluj model”. Aplikacja pobiera przypiętą rewizję do wspólnego cache Hugging Face, pokazuje postęp i sprawdza kompletność przed wczytaniem.",
     steps: ["Źródło: oficjalne repozytorium openbmb/VoxCPM2 na Hugging Face.", "Pliki trafiają do wspólnego katalogu cache modeli aplikacji.", "Przerwane pobieranie można wznowić; inne modele w cache pozostają nietknięte."],
@@ -1579,9 +1620,14 @@ function renderLocalModelCards() {
 function renderLocalModelDetail() {
   const model = ui.localModels.find((item) => item.id === ui.localModelId);
   if (!model) return;
+  byId("drama3SettingsPanel").hidden = !model.id.startsWith("drama3-");
+  if (model.id.startsWith("drama3-")) refreshDrama3Settings().catch((error) => showToast(error.message, true));
   byId("localModelDetailKind").textContent = model.kind === "ASR" ? "MODEL ASR · ROZPOZNAWANIE" : "MODEL TTS · SYNTEZA";
   byId("localModelDetailHeading").textContent = model.name;
   byId("localModelDetailSummary").textContent = `${model.repository} · ${localizedText(model.loaded ? "Wczytany do pamięci" : LOCAL_MODEL_STATE_LABELS[model.state] || "Sprawdzam…")}`;
+  if (model.id.startsWith("drama3-") && !model.runtime_ready) {
+    byId("localModelDetailSummary").textContent += " · Brak runtime audio.cpp";
+  }
   byId("localModelDetailPurpose").textContent = localizedText(LOCAL_MODEL_PURPOSES[model.id]);
   byId("localModelDetailState").textContent = localizedText(model.loaded ? "Wczytany do pamięci" : LOCAL_MODEL_STATE_LABELS[model.state] || "Sprawdzam…");
   byId("localModelDetailState").dataset.state = model.state;
@@ -1620,7 +1666,7 @@ function renderLocalModelDetail() {
   const activeInstallation = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(ui.localModelInstallJob?.status) ? ui.localModelInstallJob : null;
   const installation = activeInstallation || model.installation;
   const installing = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(installation?.status);
-  const needsInstall = ["missing", "incomplete", "error", "cancelled"].includes(model.state) || (model.id === "omnivoice" && !model.runtime_ready);
+    const needsInstall = ["missing", "incomplete", "error", "cancelled"].includes(model.state) || (model.id === "omnivoice" && !model.runtime_ready);
   if (needsInstall && !installing && model.state !== "unsafe") {
     const install = document.createElement("button");
     install.type = "button";
@@ -1647,6 +1693,22 @@ function renderLocalModelDetail() {
   }
   addLocalModelDeleteAction(actions, model);
 }
+
+async function refreshDrama3Settings() {
+  const form = byId("drama3SettingsForm");
+  const settings = await api("/api/drama3/settings");
+  if (form.contains(document.activeElement)) return;
+  Object.entries(settings).forEach(([key, value]) => { if (form.elements.namedItem(key)) form.elements.namedItem(key).value = String(value); });
+}
+
+byId("drama3SettingsForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [key, Number(value)]));
+  try {
+    await api("/api/drama3/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) });
+    showToast("Zapisano ustawienia Drama 3.");
+  } catch (error) { showToast(error.message, true); }
+});
 
 function renderLocalModelInstallPanel(model) {
   const panel = byId("localModelInstallPanel");
@@ -1744,6 +1806,7 @@ function scheduleLocalModelInstallRefresh() {
 
 async function validateLocalModel(model) {
   try {
+    if (model.id.startsWith("drama3-")) await api(`/api/local-models/${model.id}/validate`, { method: "POST" });
     if (model.id === "omnivoice") await api("/api/omnivoice/model/validate", { method: "POST" });
     if (model.id === "whisper") await refreshAsrModel();
     await refreshLocalModels();
@@ -1887,6 +1950,20 @@ async function applyProjectVoiceQuality() {
   }
 }
 
+async function applyProjectPolishArticulation() {
+  const button = byId("applyProjectPolishArticulation");
+  button.disabled = true;
+  try {
+    const result = await api("/api/voice-settings/polish-articulation", { method: "PUT" });
+    await refreshCharacters();
+    showToast("Ustawiono polską artykulację w profilach: " + result.updated_profiles + ".");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function changeModelState(enabled) {
   const button = byId(enabled ? "loadModelButton" : "unloadModelButton");
   button.disabled = true;
@@ -1901,7 +1978,7 @@ async function changeModelState(enabled) {
           renderRuntime(runtime);
         }
       }
-      const engineName = ui.engineId === "reverb" ? "Reverb-TTS" : "VoxCPM2";
+      const engineName = selectedEngineName(ui.engineId);
       showToast(enabled
         ? ui.modelStatus === "loaded" ? engineName + " jest gotowy do pracy." : "Ładowanie modelu zakończone ze statusem: " + ui.modelStatus + "."
         : engineName + " wyłączony, pamięć GPU zwolniona.");
@@ -1931,7 +2008,8 @@ async function changeSelectedEngine(engineId) {
   }
   if (switched) {
     renderVoiceProfile();
-    showToast("Wybrano silnik " + (engineId === "reverb" ? "Reverb-TTS" : "VoxCPM2") + ".");
+    await Promise.all([refreshSummary(), refreshCharacters(), refreshDialogues(), refreshPackageReadiness()]);
+    showToast("Wybrano silnik " + selectedEngineName(engineId) + ".");
   }
 }
 
@@ -1997,16 +2075,57 @@ function updateFilterResetButtons() {
   Object.entries(activeFilters).forEach(([id, active]) => { byId(id).disabled = !active; });
 }
 
+async function loadModelAudio(details) {
+  const list = details.querySelector("[data-model-audio-list]");
+  list.textContent = localizedText("Wczytuję nagrania…");
+  try {
+    const data = await api("/api/dialogues/" + encodeURIComponent(details.dataset.modelAudio) + "/model-audio");
+    if (!data.recordings.length) {
+      list.textContent = localizedText("Brak nagrań przypisanych do modelu. Starsze nagrania mogą być dostępne jako aktywny podgląd.");
+      return;
+    }
+    list.innerHTML = data.recordings.flatMap((item) => (item.versions?.length ? item.versions : [item]).map((version) =>
+      '<div class="audio-candidate-card"><strong>' + escapeHtml(item.label) + '</strong><small>' +
+      escapeHtml(version.version?.slice(0, 8) || "Wersja lokalna") + (version.approved ? " · Zatwierdzone" : " · Do odsłuchu") +
+      '</small><audio controls preload="none" src="' + escapeHtml(version.audio_url) + '"></audio>' +
+      (version.version ? '<button type="button" class="button button-quiet" data-model-review="' + escapeHtml(item.engine) +
+        '" data-version="' + escapeHtml(version.version) + '" data-approved="' + String(Boolean(version.approved)) + '">' +
+        (version.approved ? 'Cofnij zatwierdzenie' : 'Zatwierdź wersję') + '</button>' : '') + '</div>'
+    )).join("");
+    list.querySelectorAll("[data-model-review]").forEach((button) => button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await api("/api/dialogues/" + encodeURIComponent(details.dataset.modelAudio) + "/model-audio/" + button.dataset.modelReview + "/review", {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ version: button.dataset.version, approved: button.dataset.approved !== "true" }),
+        });
+        await Promise.all([loadModelAudio(details), refreshSummary(), refreshCharacters(), refreshPackageReadiness()]);
+      } catch (error) {
+        showToast(error.message, true);
+        button.disabled = false;
+      }
+    }));
+  } catch (error) {
+    list.textContent = error.message;
+  }
+}
+
 async function refreshPackageReadiness(onProgress) {
+  const source = byId("packageAudioSource").value;
+  const query = "?audio_source=" + encodeURIComponent(source);
   const data = onProgress
-    ? await apiWithProgressStream("/api/package/readiness/progress", onProgress)
-    : await api("/api/package/readiness");
+    ? await apiWithProgressStream("/api/package/readiness/progress" + query, onProgress)
+    : await api("/api/package/readiness" + query);
+  if (source !== byId("packageAudioSource").value) return;
   ui.packageReady = Boolean(data.ready);
   byId("protectedOriginals").textContent = formatNumber(data.protected_originals);
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
   byId("packageReadiness").textContent = data.ready
     ? formatNumber(data.included) + " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded) + ". Można zbudować instalator."
     : "Do paczki: " + formatNumber(data.included) + " · cisza: " + formatNumber(data.silent) + " · brak tekstu: " + formatNumber(data.missing_text) + " · brak audio: " + formatNumber(data.missing_audio) + " · wykluczone: " + formatNumber(data.excluded) + ". " + blockerText;
+  if (source !== "active" && data.missing_audio_strrefs?.length) {
+    byId("packageReadiness").textContent += " STRREF: " + data.missing_audio_strrefs.join(", ") + (data.missing_audio > 50 ? "…" : "");
+  }
   updatePackageReleaseControls(data.ready);
   onProgress?.(100);
 }
@@ -2385,6 +2504,7 @@ function renderVoiceProfile() {
   }
   byId("voiceTranscript").value = profile.transcript || "";
   renderHifiPromptSelection(character);
+  byId("voicePronunciationEnabled").checked = character.pronunciation_enabled !== false;
   if (ui.pronunciationRulesSpeakerId !== character.speaker_id) refreshPronunciationRules(character.speaker_id).catch((error) => showToast(error.message, true));
   byId("referenceLanguage").value = profile.reference_language || "en";
   byId("referenceLanguage").disabled = fromGame || profile.kind === "mod";
@@ -2464,8 +2584,34 @@ function renderHifiPromptSelection(character) {
   select.value = samples.some((sample) => sample.id === currentId) ? currentId : "";
   const selected = samples.find((sample) => sample.id === select.value);
   const audio = byId("hifiPromptAudio");
+  byId("applyPolishHifiPreset").disabled = !select.value;
   audio.hidden = !selected;
   if (selected) audio.src = selected.audio_url;
+}
+
+async function applyPolishHifiPreset() {
+  const character = activeVoiceProfile();
+  const sampleId = byId("hifiPromptSample").value;
+  if (!character || !sampleId) return;
+  try {
+    const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        hifi_prompt_sample_id: sampleId, mode: "controlled", accent: "polish", pitch: "natural",
+        timbre: "", style: "", inference_steps: 30, inference_steps_changed: true,
+        cfg_value: 2, normalize: false, retry_badcase: true, retry_badcase_max_times: 3,
+        retry_badcase_ratio_threshold: 6, pronunciation_enabled: byId("voicePronunciationEnabled").checked
+      })
+    });
+    if (character.speaker_id === "narrator") ui.narratorProfile = result;
+    else ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id
+      ? { ...item, voice_reference: result.voice_reference, voice_reference_audit: result.reference_audit,
+          hifi_prompt_sample_id: result.hifi_prompt_sample_id, pronunciation_enabled: result.pronunciation_enabled,
+          voice_samples: result.voice_samples } : item);
+    if (activeVoiceProfile()?.speaker_id === character.speaker_id) renderVoiceProfile();
+    showToast("Zapisano polskie Hi‑Fi dla tej postaci.");
+  } catch (error) { showToast(error.message, true); }
 }
 
 async function refreshPronunciationRules(speakerId) {
@@ -2498,6 +2644,16 @@ async function addPronunciationRule() {
     await refreshPronunciationRules(activeVoiceProfile()?.speaker_id || "narrator");
     showToast("Dodano regułę. Dotyczy kolejnych syntez.");
   } catch (error) { showToast(error.message, true); }
+}
+
+async function lookupPolishLexicon() {
+  const term = byId("pronunciationTerm").value.trim();
+  const output = byId("polishLexiconResult");
+  if (!term) { output.textContent = "Wpisz słowo w polu Zapis w tekście."; return; }
+  try {
+    const result = await api("/api/polish-lexicon?term=" + encodeURIComponent(term));
+    output.textContent = result.pronunciations.length ? "/" + result.pronunciations.join("/ · /") + "/" : "Brak hasła w słowniku.";
+  } catch (error) { output.textContent = error.message; }
 }
 
 async function previewPronunciationText() {
@@ -3488,10 +3644,10 @@ async function saveVoiceSettings() {
   const inferenceStepsChanged = ui.voiceStepsChanged;
   ui.voiceStepsChanged = false;
   try {
-    const payload = { ...voiceControlsPayload(inferenceStepsChanged), hifi_prompt_sample_id: byId("hifiPromptSample").value || null };
+    const payload = { ...voiceControlsPayload(inferenceStepsChanged), hifi_prompt_sample_id: byId("hifiPromptSample").value || null, pronunciation_enabled: byId("voicePronunciationEnabled").checked };
     const result = await api("/api/voices/" + encodeURIComponent(character.speaker_id) + "/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     if (character.speaker_id === "narrator") ui.narratorProfile = result;
-    else ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: result.voice_reference, voice_reference_audit: result.reference_audit, hifi_prompt_sample_id: result.hifi_prompt_sample_id, voice_samples: result.voice_samples } : item);
+    else ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: result.voice_reference, voice_reference_audit: result.reference_audit, hifi_prompt_sample_id: result.hifi_prompt_sample_id, pronunciation_enabled: result.pronunciation_enabled, voice_samples: result.voice_samples } : item);
     showToast("Zapisano ustawienia wymowy i głosu.");
   } catch (error) { showToast(error.message, true); }
 }
@@ -3518,8 +3674,36 @@ function renderAudioCandidates(panel, candidates) {
   list.innerHTML = candidates.length ? candidates.map((candidate, index) => {
     const options = candidate.options || {};
     const stepsLabel = options.inference_timesteps === undefined ? "kroki z profilu postaci" : escapeHtml(String(options.inference_timesteps)) + " kroków";
-    return '<article class="audio-candidate-card"><div><strong>Wariant ' + (index + 1) + '</strong><small>CFG ' + escapeHtml(String(options.cfg_value ?? "—")) + ' · ' + stepsLabel + '</small></div><audio controls preload="none" src="' + escapeHtml(candidate.audio_url) + '" aria-label="Odsłuch wariantu ' + (index + 1) + '"></audio><button type="button" class="button button-quiet" data-promote-audio-candidate="' + escapeHtml(candidate.id) + '">Ustaw jako aktywne audio</button><button type="button" class="button button-quiet button-danger" data-delete-audio-candidate="' + escapeHtml(candidate.id) + '">Usuń wariant</button></article>';
+    const settings = options.engine_id ? escapeHtml(options.engine_id + " · seed " + options.seed) : "CFG " + escapeHtml(String(options.cfg_value ?? "—")) + " · " + stepsLabel;
+    return '<article class="audio-candidate-card"><div><strong>Wariant ' + (index + 1) + '</strong><small>' + settings + '</small></div><audio controls preload="none" src="' + escapeHtml(candidate.audio_url) + '" aria-label="Odsłuch wariantu ' + (index + 1) + '"></audio><button type="button" class="button button-quiet" data-promote-audio-candidate="' + escapeHtml(candidate.id) + '">Ustaw jako aktywne audio</button><button type="button" class="button button-quiet button-danger" data-delete-audio-candidate="' + escapeHtml(candidate.id) + '">Usuń wariant</button></article>';
   }).join("") : '<p class="pronunciation-empty">Nie ma jeszcze wariantów. Utwórz je, aby porównać odsłuchem.</p>';
+  list.querySelectorAll(".audio-candidate-card").forEach((card, index) => {
+    const provenance = candidates[index].options?.drama3_provenance;
+    if (provenance) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "Dane pilotażu · " + provenance.elapsed_seconds + " s";
+      const report = document.createElement("pre");
+      report.textContent = JSON.stringify(provenance, null, 2);
+      details.append(summary, report);
+      card.append(details);
+    }
+    const check = document.createElement("button");
+    check.type = "button";
+    check.className = "button button-quiet";
+    check.textContent = "Sprawdź wymowę · Whisper";
+    check.addEventListener("click", async () => {
+      check.disabled = true;
+      try {
+        const result = await api(`/api/dialogues/${encodeURIComponent(panel.dataset.lineId)}/audio-candidates/${encodeURIComponent(candidates[index].id)}/quality`, { method: "POST" });
+        const report = document.createElement("p");
+        report.textContent = `Whisper: ${result.recognized_text} · WER ${Math.round(result.comparison.wer * 100)}%. Oceń akcent i emocje odsłuchem.`;
+        card.append(report);
+      } catch (error) { showToast(error.message, true); }
+      finally { check.disabled = false; }
+    });
+    card.append(check);
+  });
   list.querySelectorAll("[data-promote-audio-candidate]").forEach((button) => button.addEventListener("click", async () => {
     if (!window.confirm("Ustawić ten wariant jako aktywne audio? Poprzednie nagranie zostanie zachowane, a nowe będzie wymagało odsłuchu i zatwierdzenia.")) return;
     button.disabled = true;
@@ -3548,20 +3732,35 @@ async function createAudioComparison(lineId, button) {
   if (line && draftText !== (line.polish_text || "")) { showToast("Zapisz polski tekst przed porównaniem wariantów.", true); return; }
   button.disabled = true;
   button.textContent = "Generuję warianty…";
+  const isDrama = ui.engineId.startsWith("drama3-");
+  const cancel = isDrama ? document.createElement("button") : null;
+  if (cancel) {
+    cancel.type = "button";
+    cancel.className = "button button-quiet";
+    cancel.textContent = "Anuluj pilotaż";
+    button.after(cancel);
+    cancel.addEventListener("click", async () => {
+      cancel.disabled = true;
+      try { await api("/api/drama3/pilot/cancel", { method: "POST" }); }
+      catch (error) { showToast(error.message, true); cancel.disabled = false; }
+    });
+  }
   try {
-    await runWithProgress("Generuję trzy warianty audio do porównania…", async () => {
+    const generate = async () => {
       const result = await api("/api/dialogues/" + encodeURIComponent(lineId) + "/audio-candidates", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ variants: [1.5, 2.0, 2.5].map((cfg_value) => ({ cfg_value })) }),
+        body: JSON.stringify(ui.engineId.startsWith("drama3-") ? { seeds: [123, 456, 789] } : { variants: [1.5, 2.0, 2.5].map((cfg_value) => ({ cfg_value })) }),
       });
       renderAudioCandidates(panel, result.candidates || []);
       const details = panel.querySelector("[data-audio-candidate-details]");
       details.dataset.loaded = "true";
       list.hidden = false;
       details.open = true;
-    });
+    };
+    if (isDrama) await generate();
+    else await runWithProgress("Generuję trzy warianty audio do porównania…", generate);
   } catch (error) { showToast(error.message, true); }
-  finally { button.disabled = false; button.textContent = "Porównaj 3 warianty CFG"; }
+  finally { cancel?.remove(); button.disabled = false; button.textContent = "Porównaj warianty audio"; }
 }
 
 async function generateVoiceSample(preview = false) {
@@ -4391,7 +4590,8 @@ function renderDialogues() {
     const qualityControl = line.reviewable_audio && !line.silent_audio
       ? '<section class="audio-quality-check"><button class="button button-quiet" data-audio-quality="' + escapeHtml(line.id) + '"' + (qualityUnavailable ? " disabled" : "") + (qualityBusy ? ' aria-busy="true"' : "") + '>' + escapeHtml(localizedText(qualityBusy ? "Sprawdzam jakość lokalnie…" : "Sprawdź wymowę i jakość")) + '</button><div class="audio-quality-report" data-audio-quality-report="' + escapeHtml(line.id) + '" aria-live="polite">' + (qualityReport ? renderAudioQualityReport(qualityReport) : '') + '</div></section>'
       : "";
-    const synthesisTools = '<section class="line-synthesis-tools" data-line-id="' + escapeHtml(line.id) + '"><div class="line-synthesis-actions"><button type="button" class="button button-quiet" data-tts-preview="' + escapeHtml(line.id) + '">Podgląd tekstu dla TTS</button>' + (ui.engineId === "voxcpm2" ? '<button type="button" class="button button-quiet" data-audio-compare="' + escapeHtml(line.id) + '"' + (ui.jobId ? " disabled" : "") + '>Porównaj 3 warianty CFG</button>' : '') + '</div><output data-tts-preview-output hidden></output>' + (ui.engineId === "voxcpm2" ? '<details class="audio-candidate-details" data-audio-candidate-details><summary>Zapisane warianty porównawcze</summary><div class="audio-candidate-list" data-audio-candidate-list hidden></div></details>' : '') + '</section>';
+    const modelAudio = '<details class="audio-candidate-details" data-model-audio="' + escapeHtml(line.id) + '"><summary>Nagrania według modelu</summary><div class="audio-candidate-list" data-model-audio-list aria-live="polite"></div></details>';
+    const synthesisTools = '<section class="line-synthesis-tools" data-line-id="' + escapeHtml(line.id) + '"><div class="line-synthesis-actions"><button type="button" class="button button-quiet" data-tts-preview="' + escapeHtml(line.id) + '">Podgląd tekstu dla TTS</button>' + ( (ui.engineId === "voxcpm2" || ui.engineId.startsWith("drama3-")) ? '<button type="button" class="button button-quiet" data-audio-compare="' + escapeHtml(line.id) + '"' + (ui.jobId ? " disabled" : "") + '>Porównaj warianty audio</button>' : '') + '</div><output data-tts-preview-output hidden></output>' + modelAudio + ((ui.engineId === "voxcpm2" || ui.engineId.startsWith("drama3-")) ? '<details class="audio-candidate-details" data-audio-candidate-details><summary>Zapisane warianty porównawcze</summary><div class="audio-candidate-list" data-audio-candidate-list hidden></div></details>' : '') + '</section>';
     return '<article class="dialogue-card card-surface" data-line="' + escapeHtml(line.id) + '">' +
       '<div class="dialogue-card-top"><input class="row-check" type="checkbox" aria-label="Zaznacz kwestię ' + line.strref + '" data-select="' + escapeHtml(line.id) + '" ' + (line.selected ? "checked" : "") + (selectedDisabled ? " disabled" : "") + '><span class="strref">STRREF ' + line.strref + '</span><span class="speaker-tag">' + escapeHtml(line.speaker_name) + '</span>' + group + voiceRoute + conflict + longResref + translationStatus + '<span class="status-tag ' + status + '"' + statusTitle + '>' + (statusLabels[status] || status) + '</span>' + useVoice + '</div>' +
       '<div class="dialogue-columns"><section class="text-panel original"><div class="text-head"><span class="label">ORYGINALNY TEKST Z MODA · EN</span></div><div class="line-text">' + escapeHtml(line.english_text || "—") + '</div></section><section class="text-panel polish"><div class="text-head"><span class="label">TEKST ŹRÓDŁOWY · pl_PL/dialog.tlk</span></div><div class="line-text">' + escapeHtml(line.source_polish_text || "Brak tekstu dla tego StrRef.") + '</div></section></div>' + actingDirection + translationControls +
@@ -4405,6 +4605,9 @@ function renderDialogues() {
   list.querySelectorAll("[data-audio-quality]").forEach((button) => button.addEventListener("click", () => checkAudioQuality(button)));
   list.querySelectorAll("[data-tts-preview]").forEach((button) => button.addEventListener("click", () => previewDialogueSpeechText(button.dataset.ttsPreview, button)));
   list.querySelectorAll("[data-audio-compare]").forEach((button) => button.addEventListener("click", () => createAudioComparison(button.dataset.audioCompare, button)));
+  list.querySelectorAll("[data-model-audio]").forEach((details) => details.addEventListener("toggle", () => {
+    if (details.open) loadModelAudio(details);
+  }));
   list.querySelectorAll("[data-save-translation]").forEach((button) => button.addEventListener("click", () => saveTranslation(button.dataset.saveTranslation)));
   list.querySelectorAll("[data-translation-text]").forEach((field) => field.addEventListener("input", () => clearAudioQualityReport(field.dataset.translationText)));
   list.querySelectorAll("[data-wrap-voice-style]").forEach((button) => button.addEventListener("click", () => wrapSelectedVoiceText(button)));
@@ -4878,6 +5081,10 @@ async function reviewBulk(scope, id, label) {
 }
 
 async function startGeneration(ids = null) {
+  if (ui.engineId.startsWith("drama3-")) {
+    showToast("Drama 3 działa w pilotażu. Otwórz kwestię i wybierz „Porównaj warianty audio”.", true);
+    return;
+  }
   if (ui.jobId) return;
   (ids || ui.items.map((item) => item.id)).forEach(clearAudioQualityReport);
   unlockGenerationCompletionAudio();
@@ -4889,7 +5096,7 @@ async function startGeneration(ids = null) {
     byId("jobPanel").hidden = false;
     byId("jobPanel").classList.remove("done");
     updateCancelGenerationButton("queued");
-    const engineName = ui.engineId === "reverb" ? "Reverb-TTS" : "VoxCPM2";
+    const engineName = selectedEngineName(ui.engineId);
     byId("jobLabel").textContent = ids ? "Ponownie generuję polskie audio…" : "Uruchamiam " + engineName + " na lokalnym GPU…";
     byId("jobFoot").textContent = "W kolejce: " + formatNumber(result.total) + " kwestii" + (ids ? " · ponowne generowanie" : "");
     renderSelectionCount();
@@ -5146,6 +5353,7 @@ async function buildPackage() {
       client_request_id: createPackageRequestId(),
       version: byId("packageVersion").value.trim(),
       release_type: releaseType,
+      audio_source: byId("packageAudioSource").value,
       base_release_id: releaseType === "update" ? byId("packageBaseRelease").value : null,
       notes: byId("packageReleaseNotes").value.trim(),
     };
@@ -5486,6 +5694,12 @@ byId("packageVersion").addEventListener("input", () => {
   updatePackageReleaseControls();
 });
 byId("packageReleaseType").addEventListener("change", updatePackageReleaseControls);
+byId("packageAudioSource").addEventListener("change", () => {
+  ui.packageReady = false;
+  updatePackageReleaseControls(false);
+  byId("packageReadiness").textContent = localizedText("Sprawdzam nagrania wybranego modelu…");
+  refreshPackageReadiness().catch((error) => showToast(error.message, true));
+});
 byId("packageBaseRelease").addEventListener("change", updatePackageReleaseControls);
 byId("packageHistoryFilter").addEventListener("change", renderPackageReleaseHistory);
 byId("packageHistoryClearFilter").addEventListener("click", () => {
@@ -5864,7 +6078,11 @@ byId("hybridCancelQueue").addEventListener("click", () => cancelHybridBatch("all
 byId("hybridRetryQueue").addEventListener("click", () => retryHybridBatch(byId("hybridRetryQueue").dataset.hybridRetry));
 byId("voiceTranscript").addEventListener("change", () => { if (!ui.voiceTranscriptSuggestionPending) saveVoiceTranscript(); });
 byId("hifiPromptSample").addEventListener("change", saveVoiceSettings);
+byId("hifiPromptSample").addEventListener("change", () => { byId("applyPolishHifiPreset").disabled = !byId("hifiPromptSample").value; });
+byId("applyPolishHifiPreset").addEventListener("click", applyPolishHifiPreset);
+byId("voicePronunciationEnabled").addEventListener("change", saveVoiceSettings);
 byId("addPronunciationRule").addEventListener("click", addPronunciationRule);
+byId("lookupPolishLexicon").addEventListener("click", lookupPolishLexicon);
 byId("previewPronunciationText").addEventListener("click", previewPronunciationText);
 byId("referenceLanguage").addEventListener("change", () => { if (!ui.voiceTranscriptSuggestionPending) saveVoiceTranscript(); });
 byId("suggestVoiceTranscript").addEventListener("click", suggestVoiceTranscript);
@@ -5881,6 +6099,7 @@ byId("projectVoiceSteps").addEventListener("input", () => {
   byId("projectVoiceStepsValue").textContent = byId("projectVoiceSteps").value;
 });
 byId("applyProjectVoiceSteps").addEventListener("click", applyProjectVoiceQuality);
+byId("applyProjectPolishArticulation").addEventListener("click", applyProjectPolishArticulation);
 byId("voiceSteps").addEventListener("input", updateVoiceRangeLabels);
 byId("voiceSteps").addEventListener("change", () => {
   ui.voiceStepsChanged = true;

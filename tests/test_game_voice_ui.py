@@ -36,14 +36,15 @@ def test_game_voice_picker_targets_selected_character(width):
             page.locator("#gameVoiceSearch").fill("DAK")
         card = page.locator("#gameVoiceLibrary article").first
         assert card.locator("audio").get_attribute("src") == "/api/game-voices/DAK205/audio"
-        assert "Dak'kon" in card.locator("button").inner_text()
+        assert "Dak'kon" in card.locator("button[data-game-voice]").inner_text()
+        assert "Dak'kon" in card.locator("button[data-game-hifi]").inner_text()
         assert "Polecany wzorzec" in card.inner_text()
         assert "DLG" in card.inner_text()
         assert "Dak'kon" in card.locator(".game-voice-owner").inner_text()
         assert "4,5 s" in card.inner_text()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         with page.expect_request("**/api/voices/dak/game-reference") as sent:
-            card.locator("button").click()
+            card.locator("button[data-game-voice]").click()
         assert sent.value.post_data_json == {"id": "DAK205"}
         with page.expect_request("**/api/game-voices?*scope=probable*"):
             page.locator('[data-game-scope="probable"]').click()
@@ -57,7 +58,7 @@ def test_game_voice_picker_targets_selected_character(width):
         with page.expect_request("**/api/game-voices?*quality=good*"):
             page.select_option("#gameVoiceQuality", "good")
         assert "Morte" in card.locator(".game-voice-owner").inner_text()
-        assert "Dak'kon" in card.locator("button").inner_text()
+        assert "Dak'kon" in card.locator("button[data-game-voice]").inner_text()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.click("#gameVoiceClear")
         assert page.input_value("#gameVoiceOwner") == ""
@@ -69,7 +70,7 @@ def test_game_voice_picker_targets_selected_character(width):
                 renderVoiceLibrary();
             }""")
         assert page.locator("#gameVoiceSearch").input_value() == ""
-        assert "Morte" in card.locator("button").inner_text()
+        assert "Morte" in card.locator("button[data-game-voice]").inner_text()
         assert "MRT001" in card.inner_text()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         with page.expect_request("**/api/game-voices?*speaker_id=narrator*scope=all*"):
@@ -79,7 +80,7 @@ def test_game_voice_picker_targets_selected_character(width):
                 renderVoiceLibrary();
             }""")
         assert page.locator('[data-game-scope="confirmed"]').is_disabled()
-        assert "Narrator" in card.locator("button").inner_text()
+        assert "Narrator" in card.locator("button[data-game-voice]").inner_text()
         browser.close()
 
 

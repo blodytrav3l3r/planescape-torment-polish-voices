@@ -7,9 +7,9 @@
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
   <link rel="stylesheet" href="/static/styles.css?v=46">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=36">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=39">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
-  <link rel="stylesheet" href="/static/game-voices.css?v=1">
+  <link rel="stylesheet" href="/static/game-voices.css?v=2">
   <link rel="stylesheet" href="/static/original-dubbing.css?v=2">
   <link rel="stylesheet" href="/static/hybrid-studio.css?v=3">
   <link rel="stylesheet" href="/static/omnivoice.css?v=3">
@@ -75,7 +75,7 @@
       </section>
 
       <section class="runtime-panel card-surface" aria-label="Stan modelu i statystyki pracy">
-        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option><option value="omnivoice">OmniVoice · lokalnie</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
+        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option><option value="omnivoice">OmniVoice · lokalnie</option><option value="drama3-q3">Drama 3 · Q3_K_S · pilotaż</option><option value="drama3-q4">Drama 3 · Q4_K_S · pilotaż</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
         <div class="runtime-details" id="runtimeDetails">
         <div class="runtime-metrics">
           <div><small>URZĄDZENIE</small><strong id="runtimeGpu">—</strong></div>
@@ -280,9 +280,12 @@
             <div class="mod-release-fields">
               <label><span class="label">WERSJA MODA</span><input id="packageVersion" type="text" inputmode="numeric" maxlength="32" value="0.1.0" placeholder="1.2.3"></label>
               <label><span class="label">RODZAJ WYDANIA</span><select id="packageReleaseType"><option value="full">Pełne wydanie</option><option value="update">Aktualizacja z wcześniejszej wersji</option></select></label>
+              <label><span class="label">ŹRÓDŁO NAGRAŃ</span><select id="packageAudioSource" aria-describedby="packageAudioSourceHint"><option value="active">Aktywne nagrania</option><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option></select></label>
               <label id="packageBaseReleaseField" hidden><span class="label">WERSJA BAZOWA</span><select id="packageBaseRelease"><option value="">Wybierz zapisane wydanie</option></select></label>
               <label class="wide"><span class="label">OPIS ZMIAN · OPCJONALNIE</span><textarea id="packageReleaseNotes" rows="3" maxlength="4000" placeholder="Opisz zmiany w tym wydaniu"></textarea></label>
             </div>
+            <p id="packageAudioSourceHint">Wybierz model i wersję generowania. Wybrane źródło obowiązuje dla całej paczki. Brak nagrania blokuje kompilację.</p>
+            <div id="packageModelCounts" class="mod-model-counts" aria-live="polite"></div>
             <p id="packageReleaseTypeHint">Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech komponentów, dzięki czemu WeiDU może je aktualizować.</p>
             <div class="mod-build-actions"><button id="buildPackageButton" class="button button-primary" disabled>Buduj pełny instalator</button></div>
             <div class="package-progress" id="packageProgress" hidden>
@@ -308,6 +311,10 @@
         </section>
         <section class="voice-settings-view card-surface" id="voiceSettingsView" hidden>
           <header class="voice-settings-header"><div><span class="label" id="voiceSettingsEngineLabel">PROFILE GŁOSOWE · VOXCPM2</span><h2>Ustawienia głosu</h2><p>Każda postać i narrator mają osobny głos, referencję oraz parametry generowania.</p></div><div class="project-quality-control engine-specific-control" data-engine="voxcpm2" id="projectQualityControl"><label title="Domyślna liczba kroków dla nowych profili. Przycisk obok zapisze tę wartość we wszystkich istniejących profilach."><span class="label">KROKI JAKOŚCI · CAŁY PROJEKT <output id="projectVoiceStepsValue" for="projectVoiceSteps">30</output></span><input id="projectVoiceSteps" type="range" min="4" max="50" step="1" value="30"><small>Domyślnie 30 kroków jakości (górna granica zalecana przez OpenBMB). Powyżej 30 ustawienie jest eksperymentalne. Więcej szczegółów wymaga więcej czasu, ale nie gwarantuje poprawnej wymowy. Długie kwestie są dzielone na zdania.</small></label><button id="applyProjectVoiceSteps" class="button button-quiet" type="button" title="Zapisuje wybraną liczbę kroków we wszystkich istniejących profilach głosowych i ustawia ją jako domyślną.">Zastosuj wszystkim</button></div></header>
+          <section class="project-articulation-control engine-specific-control" data-engine="voxcpm2" aria-labelledby="projectArticulationTitle">
+            <div class="project-articulation-copy"><span class="label">WYMOWA · CAŁY PROJEKT</span><h3 id="projectArticulationTitle">Polska artykulacja VoxCPM2</h3><p>Ustawia polską wymowę i tryb sterowania we wszystkich zapisanych profilach. Zachowuje głosy i próbki Hi‑Fi. Nowe nagrania korzystają z ustawień po kolei.</p></div>
+            <button type="button" class="button button-quiet" id="applyProjectPolishArticulation">Zastosuj polską artykulację wszystkim</button>
+          </section>
           <div class="voice-profile" id="voiceProfile" hidden>
             <div class="voice-profile-identity">
               <div class="voice-avatar" id="voiceAvatar">?</div>
@@ -360,6 +367,7 @@
                   <label><span class="label">ZAKRES</span><select id="pronunciationScope"><option value="">Cały projekt</option></select></label>
                   <button type="button" class="button button-quiet" id="addPronunciationRule">Dodaj regułę</button>
                 </div>
+                <div class="pronunciation-lexicon"><div><strong>Polski słownik IPA</strong><small>Wyszukaj wymowę w lokalnym słowniku. IPA służy do sprawdzania słów. Reguły tekstowe poniżej stosują się podczas syntezy.</small></div><div class="pronunciation-lexicon-actions"><button type="button" class="button button-quiet" id="lookupPolishLexicon">Sprawdź wymowę słowa</button><output id="polishLexiconResult" aria-live="polite"></output></div><small>Źródło <a href="https://github.com/lggruspe/word2ipa/releases/tag/v2023.09.05" target="_blank" rel="noreferrer">word2ipa / Wiktionary</a> · <a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noreferrer">CC BY-SA 3.0</a></small></div>
                 <div class="pronunciation-preview-tools"><label><span class="label">SPRAWDŹ TEKST DO SYNTEZY</span><textarea id="pronunciationPreviewInput" rows="2" maxlength="4000" placeholder="Wpisz tekst z trudnym słowem"></textarea></label><button type="button" class="button button-quiet" id="previewPronunciationText">Pokaż podgląd</button><output id="pronunciationPreviewOutput" aria-live="polite"></output></div>
                 <ul class="pronunciation-rule-list" id="pronunciationRuleList" aria-live="polite"></ul>
               </section>
@@ -367,6 +375,14 @@
                 <div><span class="label">HI-FI · WZORZEC POLSKIEJ ARTYKULACJI</span><strong id="voiceHifiPromptTitle">Oddziel próbkę barwy od próbki wymowy</strong><small>Aktywny głos ustala barwę. Wybrana próbka Hi‑Fi podaje modelowi polskie audio i dokładną, potwierdzoną transkrypcję. W tym trybie VoxCPM2 pomija instrukcje stylu.</small></div>
                 <label><span class="label">POLSKA PRÓBKA DLA TEJ POSTACI</span><select id="hifiPromptSample"><option value="">Użyj aktywnej próbki jak dotychczas</option></select></label>
                 <audio id="hifiPromptAudio" controls preload="none" hidden aria-label="Odsłuch próbki polskiej artykulacji"></audio>
+                <button type="button" class="button button-quiet" id="applyPolishHifiPreset">Zastosuj ustawienia polskiego Hi‑Fi</button>
+                <small>Wybierz próbkę z potwierdzoną polską transkrypcją. Przycisk ustawia 30 kroków, CFG 2 i polską wymowę dla przyszłych kwestii tej postaci. Aktywny głos i zapisane audio pozostają bez zmian.</small>
+              </section>
+              <section class="voice-pronunciation-tools">
+                <label class="check-setting">
+                  <span><input id="voicePronunciationEnabled" type="checkbox" checked> Stosuj słownik wymowy dla tej postaci</span>
+                  <small>Włącza reguły projektu i postaci tylko na potrzeby syntezy. Wyłączenie zachowuje reguły w słowniku i tekst gry.</small>
+                </label>
               </section>
               <div class="voice-tuning">
                 <div class="voice-tuning-heading"><span class="label">DOSTRAJANIE POLSKIEGO GŁOSU</span><small>Suwaki sterują generowaniem. Barwa, ton i emocje są instrukcjami tekstowymi dla modelu.</small></div>
@@ -595,6 +611,19 @@
             <div class="local-model-detail-stats" id="localModelDetailStats"></div>
             <div class="local-model-detail-path"><span class="label">LOKALIZACJA WAG</span><code id="localModelDetailPath">—</code></div>
             <div id="localModelDetailActions" class="local-model-detail-actions"></div>
+            <section id="drama3SettingsPanel" class="local-model-download-info" hidden>
+              <header><div><span class="label">PILOTAŻ · DRAMA 3</span><h4>Ustawienia syntezy</h4></div></header>
+              <p>Ustawienia wspólne dla Q3 i Q4. Zmiana oznaczy wcześniejsze wyniki jako nieaktualne.</p>
+              <form id="drama3SettingsForm" class="omnivoice-adapter-import">
+                <label><span class="label">WARSTWY EKSPERTÓW W RAM</span><input name="cpu_expert_layers" type="number" min="0" max="40" required></label>
+                <label><span class="label">KONTEKST</span><input name="context_length" type="number" min="512" max="8192" required></label>
+                <label><span class="label">LIMIT RAMEK</span><input name="max_tokens" type="number" min="64" max="4096" required></label>
+                <label><span class="label">TEMPERATURA</span><input name="temperature" type="number" min="0" max="2" step="0.05" required></label>
+                <label><span class="label">TOP P</span><input name="top_p" type="number" min="0.01" max="1" step="0.01" required></label>
+                <label><span class="label">ROZMIAR FRAGMENTU</span><input name="text_chunk_size" type="number" min="32" max="512" required></label>
+                <button class="button button-quiet" type="submit">Zapisz ustawienia</button>
+              </form>
+            </section>
             <section class="omnivoice-adapters" id="voxcpm2Adapters" aria-labelledby="voxcpm2AdaptersTitle" hidden>
               <header><div><span class="label">ADAPTERY · LORA</span><h4 id="voxcpm2AdaptersTitle">Adapter głosu VoxCPM2</h4><p>Jeden adapter może być aktywny globalnie. Zmiana zaczyna działać po ponownym wczytaniu VoxCPM2.</p></div><strong id="voxcpm2ActiveAdapter" role="status">Model bazowy</strong></header>
               <div class="omnivoice-adapter-row-actions"><button type="button" class="button button-quiet" id="voxcpm2UseBase">Użyj modelu bazowego</button></div>
@@ -637,6 +666,19 @@
         <footer><button type="button" class="button button-quiet" id="validateGameLocation">Sprawdź katalog</button><button type="button" class="button button-primary" id="saveGameLocation" disabled>Zapisz ścieżkę</button></footer>
       </form>
     </dialog>
+    <dialog class="voice-sample-import-dialog" id="gameHifiDialog" aria-labelledby="gameHifiTitle">
+      <form class="voice-sample-import-card" id="gameHifiForm">
+        <header><span class="label">POLSKI DUBBING · HI‑FI</span><button type="button" class="button button-quiet" id="closeGameHifi" aria-label="Zamknij">×</button></header>
+        <h2 id="gameHifiTitle">Ustaw próbkę Hi‑Fi</h2>
+        <p id="gameHifiTarget"></p>
+        <p>Odsłuchaj nagranie i wpisz dokładnie wypowiedziane słowa. Aktywny głos postaci pozostanie bez zmian.</p>
+        <audio id="gameHifiAudio" controls preload="none"></audio>
+        <label class="voice-sample-import-field"><span class="label">POTWIERDZONA TRANSKRYPCJA</span><textarea id="gameHifiTranscript" rows="3" maxlength="4000" required placeholder="Słowa słyszalne w nagraniu"></textarea></label>
+        <button type="button" class="button button-quiet" id="suggestGameHifi">Zaproponuj transkrypcję · Whisper</button>
+        <small id="gameHifiStatus" role="status" aria-live="polite"></small>
+        <footer><button type="button" class="button button-quiet" id="cancelGameHifi">Anuluj</button><button type="submit" class="button button-primary" id="saveGameHifi">Zapisz jako Hi‑Fi</button></footer>
+      </form>
+    </dialog>
     <dialog class="voice-sample-import-dialog" id="voiceSampleImportDialog" aria-labelledby="voiceSampleImportTitle">
       <section class="voice-sample-import-card">
         <header><span class="label">BIBLIOTEKA GŁOSÓW · IMPORT</span><button type="button" class="button button-quiet" id="closeVoiceSampleImport" aria-label="Zamknij">×</button></header>
@@ -665,7 +707,7 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
   <script src="/static/i18n.js?v=40" defer></script>
-  <script src="/static/game-voices.js?v=4" defer></script>
-  <script src="/static/app.js?v=92" defer></script>
+  <script src="/static/game-voices.js?v=6" defer></script>
+  <script src="/static/app.js?v=94" defer></script>
 </body>
 </html>
