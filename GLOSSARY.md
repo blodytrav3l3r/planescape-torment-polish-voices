@@ -1,5 +1,12 @@
-# Glossary
+# Słownik pojęć
 
-- **Voice reference**: an audio recording the synthesizer uses as a voice identity source. It can come from the English mod, an uploaded file, or a saved library sample.
-- **Effective voice reference**: the reference currently resolved for a character after applying their saved voice settings and any default fallback.
-- **Voice library sample**: a saved, reusable candidate recording. It is separate from the effective reference and is not copied into the library unless the user chooses to save it.
+[English](GLOSSARY.en.md)
+
+- **Referencja głosu** — nagranie używane jako wzorzec barwy. Może pochodzić z moda, importu lub biblioteki.
+- **Aktywna referencja** — nagranie wybrane dla postaci po uwzględnieniu ustawień domyślnych.
+- **Próbka biblioteczna** — zapisane nagranie do ponownego użycia. Zapis i aktywacja są oddzielnymi czynnościami.
+- **Próbka Hi-Fi** — nagranie z dokładną transkrypcją przekazywane VoxCPM2 w celu sterowania wymową.
+- **StrRef** — indeks w tabeli dialogów gry. Kilka kwestii może mieć ten sam indeks.
+- **ResRef** — identyfikator zasobu, na przykład audio.
+- **Wersja audio** — zapisany wynik syntezy przypisany do silnika, z osobnym statusem zatwierdzenia.
+- **Dubbing hybrydowy** — kandydat łączący mowę z gry z wygenerowanymi brakującymi fragmentami.

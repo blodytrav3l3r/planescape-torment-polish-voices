@@ -5,6 +5,19 @@ import pytest
 from app.drama3_runtime import drama3_options, drama3_model_path, DRAMA3_VARIANTS, normalize_drama3_settings
 
 
+@pytest.mark.parametrize("engine", ["drama3-q3", "drama3-q4"])
+def test_long_drama3_lines_split_without_losing_text_or_speaker(engine):
+    from app import server
+
+    line = {"id": "example", "speaker_id": "deion"}
+    text = " ".join(["Rozgląda się powoli i dostrzega ciebie."] * 20)
+    chunks = server.line_synthesis_segments(line, text, engine)
+    assert len(chunks) > 1
+    assert " ".join(chunk["text"] for chunk in chunks) == text
+    assert all(len(chunk["text"]) <= 360 for chunk in chunks)
+    assert all(chunk["segment_index"] == 0 for chunk in chunks)
+
+
 def test_reference_and_sampling_are_sent_without_vox_instructions(tmp_path):
     reference = tmp_path / 'voice.wav'
     reference.write_bytes(b'wave')
@@ -118,6 +131,33 @@ def test_cli_rejects_audio_stopped_at_frame_limit(tmp_path, monkeypatch):
     adapter = Drama3Adapter(tmp_path, tmp_path / "model.gguf", "drama3-q3")
     with pytest.raises(RuntimeError, match="limit ramek"):
         adapter.generate(**drama3_options("Ty!", reference, "Próbka."))
+
+
+def test_cli_retries_with_larger_context_on_capacity_error(tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+    from app.drama3_runtime import Drama3Adapter
+
+    reference = tmp_path / "voice.wav"
+    sf.write(reference, np.zeros(4410), 44100, subtype="PCM_16")
+    contexts = []
+
+    class Process:
+        def __init__(self, command, **kwargs):
+            contexts.append(next(arg for arg in command if arg.startswith("fish_drama3.context_length=")))
+            self.returncode = 1 if len(contexts) == 1 else 0
+            if self.returncode:
+                kwargs["stdout"].write(b"prompt plus max_tokens exceeds fish_drama3.context_length")
+            else:
+                sf.write(command[command.index("--out") + 1], np.zeros(4410), 44100)
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr("app.drama3_runtime.subprocess.Popen", Process)
+    adapter = Drama3Adapter(tmp_path, tmp_path / "model.gguf", "drama3-q3")
+    assert len(adapter.generate(**drama3_options("Ty!", reference, "Próbka."))) == 4410
+    assert contexts == ["fish_drama3.context_length=2048", "fish_drama3.context_length=4096"]
 
 
 def test_cli_converts_ogg_reference_with_wav_extension(tmp_path, monkeypatch):

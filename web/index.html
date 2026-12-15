@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=46">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=39">
+  <link rel="stylesheet" href="/static/styles.css?v=49">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=46">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=2">
   <link rel="stylesheet" href="/static/original-dubbing.css?v=2">
@@ -75,7 +75,12 @@
       </section>
 
       <section class="runtime-panel card-surface" aria-label="Stan modelu i statystyki pracy">
-        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option><option value="omnivoice">OmniVoice · lokalnie</option><option value="drama3-q3">Drama 3 · Q3_K_S · pilotaż</option><option value="drama3-q4">Drama 3 · Q4_K_S · pilotaż</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
+        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option><option value="omnivoice">OmniVoice · lokalnie</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
+        <div class="runtime-load-progress" id="runtimeLoadProgress" hidden>
+          <div class="runtime-load-heading"><span id="runtimeLoadStage">Przygotowanie modelu</span><strong id="runtimeLoadPercent">0%</strong></div>
+          <progress id="runtimeLoadBar" max="100" value="0" aria-label="Postęp ładowania modelu"></progress>
+          <small>Postęp według etapów ładowania.</small>
+        </div>
         <div class="runtime-details" id="runtimeDetails">
         <div class="runtime-metrics">
           <div><small>URZĄDZENIE</small><strong id="runtimeGpu">—</strong></div>
@@ -204,6 +209,27 @@
           <div class="dialogue-list" id="dialogueList"><div class="loading-card card-surface">Przygotowuję polskie kwestie…</div></div>
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony"><label for="dialoguePageInput">Idź do</label><input id="dialoguePageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony dialogów"><button type="button" class="button button-quiet" id="dialoguePageGo">Idź</button></div><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
         </section>
+        <section class="card-surface nameless-view" id="namelessView" hidden aria-labelledby="namelessTitle">
+          <header><span class="label">POSTAĆ GRACZA · ODPOWIEDZI</span><h2 id="namelessTitle">Bezimienny</h2><p>Przeglądaj wybory dialogowe i przygotuj głos postaci.</p><p id="namelessSummary" role="status"></p></header>
+          <section class="nameless-voices">
+            <header class="nameless-voice-heading"><span class="label">PRÓBKA REFERENCYJNA</span><h3>Głos Bezimiennego</h3><p>Wybierz głos używany do generowania odpowiedzi.</p></header>
+            <div class="nameless-active-voice">
+              <span class="label">AKTYWNA PRÓBKA</span><p id="namelessVoiceStatus" role="status">Sprawdzam aktywny głos…</p>
+              <audio id="namelessVoiceAudio" controls preload="none" hidden></audio>
+              <label>Transkrypcja aktywnej próbki<textarea id="namelessTranscript" rows="3" placeholder="Dokładne słowa z nagrania"></textarea></label>
+              <div class="nameless-actions"><button type="button" class="button button-primary" id="namelessSaveTranscript">Zapisz transkrypcję</button><button type="button" class="button button-quiet" id="namelessSuggestTranscript">Zaproponuj Whisper</button></div>
+            </div>
+            <details class="nameless-source"><summary>Własna próbka audio</summary><label>Wybierz plik WAV, OGG lub FLAC<input type="file" id="namelessUpload" accept=".wav,.ogg,.flac"></label></details>
+            <details class="nameless-source"><summary>Próbki z gry</summary><p>Odsłuchaj nagranie i ustaw je jako głos Bezimiennego.</p><div id="namelessSamples"></div></details>
+          </section>
+          <div class="nameless-filters"><label>Szukaj<input id="namelessSearch" type="search" placeholder="Tekst lub StrRef"></label><label>Rozmówca<input id="namelessSpeaker" placeholder="Nazwa postaci"></label><label>Status<select id="namelessStatus"><option value="all">Wszystkie</option><option value="missing">Bez audio</option><option value="review">Do odsłuchu</option><option value="approved">Zatwierdzone</option><option value="uncertain">Wymagające kontroli</option></select></label><button type="button" class="button button-quiet" id="namelessReset">Wyczyść filtry</button></div>
+          <label class="nameless-dialogue-filter">Dialog DLG<input id="namelessDialogue" placeholder="Kod dialogu"></label>
+          <p id="namelessCount" role="status"></p>
+          <div class="nameless-actions"><button type="button" class="button button-quiet" id="namelessSelectPage">Zaznacz stronę</button><button type="button" class="button button-quiet" id="namelessClearSelection">Odznacz</button><button type="button" class="button button-primary" id="namelessGenerateSelected" disabled>Generuj zaznaczone</button></div>
+          <div id="namelessList" class="nameless-list"></div>
+          <nav class="pagination"><button class="button button-quiet" id="namelessPrev">← Wstecz</button><span id="namelessPage"></span><button class="button button-quiet" id="namelessNext">Dalej →</button></nav>
+          <section class="nameless-export"><h3>Eksport do moda</h3><label>Silnik<select id="namelessExportEngine"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 Q3</option><option value="drama3-q4">Drama 3 Q4</option></select></label><a class="button button-quiet" id="namelessExport" href="/api/nameless/export">Pobierz komponent WeiDU</a><p>Eksport obejmuje zatwierdzone odpowiedzi wybranego silnika. Instalacja w grze wymaga weryfikacji odsłuchu.</p></section>
+        </section>
         <section class="hybrid-studio card-surface" id="hybridDubbingView" aria-labelledby="hybridStudioHeading" hidden>
           <header class="hybrid-studio-header">
             <div><span class="label">ORYGINALNY DUBBING · LOKALNE ROZPOZNAWANIE · UZUPEŁNIENIE AI</span><h2 id="hybridStudioHeading">Dubbing hybrydowy</h2><p>Zachowaj polskie nagranie z gry i dograj AI wyłącznie brakujące fragmenty. Rozpoznanie wymaga sprawdzenia przed generowaniem.</p></div>
@@ -282,6 +308,7 @@
               <label><span class="label">RODZAJ WYDANIA</span><select id="packageReleaseType"><option value="full">Pełne wydanie</option><option value="update">Aktualizacja z wcześniejszej wersji</option></select></label>
               <label><span class="label">ŹRÓDŁO NAGRAŃ</span><select id="packageAudioSource" aria-describedby="packageAudioSourceHint"><option value="active">Aktywne nagrania</option><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option></select></label>
               <label id="packageBaseReleaseField" hidden><span class="label">WERSJA BAZOWA</span><select id="packageBaseRelease"><option value="">Wybierz zapisane wydanie</option></select></label>
+              <label class="wide package-preview-option"><span><input id="packageNamelessPreview" type="checkbox"> Głośniczki odpowiedzi Bezimiennego w grze</span><small>Eksperymentalna modyfikacja menu PST:EE. Pozwala odsłuchać zatwierdzone odpowiedzi przed wyborem. Wymaga zgodnego UI.MENU.</small></label>
               <label class="wide"><span class="label">OPIS ZMIAN · OPCJONALNIE</span><textarea id="packageReleaseNotes" rows="3" maxlength="4000" placeholder="Opisz zmiany w tym wydaniu"></textarea></label>
             </div>
             <p id="packageAudioSourceHint">Wybierz model i wersję generowania. Wybrane źródło obowiązuje dla całej paczki. Brak nagrania blokuje kompilację.</p>
@@ -326,6 +353,18 @@
               <label class="reference-language-field"><span class="label">JĘZYK PRÓBKI</span><select id="referenceLanguage"><option value="en">Angielski · en</option><option value="pl">Polski · pl</option><option value="de">Niemiecki · de</option><option value="fr">Francuski · fr</option><option value="es">Hiszpański · es</option><option value="it">Włoski · it</option><option value="pt">Portugalski · pt</option></select></label>
               <div class="transcript-field"><label for="voiceTranscript"><span class="label">TRANSKRYPCJA REFERENCJI</span></label><div class="voice-transcript-input-row"><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"><button type="button" class="button button-quiet" id="suggestVoiceTranscript">Zaproponuj Whisper</button><button type="button" class="button button-primary" id="saveVoiceTranscriptButton">Zapisz tekst</button></div><small id="voiceTranscriptSuggestionStatus" role="status" hidden></small></div>
             </div>
+              <section class="drama-reference-panel" id="dramaReferencePanel" aria-labelledby="dramaReferenceTitle" hidden>
+                <div class="voice-tuning-heading"><div><span class="label">DRAMA 3 · REFERENCJA</span><strong id="dramaReferenceTitle">Dostrajanie barwy próbki</strong></div><small>Ustawienia dotyczą tej postaci i obu wariantów Q3 / Q4. Plik źródłowy pozostaje bez zmian.</small></div>
+                <div class="drama-reference-sliders" id="dramaReferenceSliders"></div>
+                <div class="drama-reference-actions">
+                  <button type="button" class="button button-quiet" id="dramaReferenceOriginal">Odsłuchaj oryginał</button>
+                  <button type="button" class="button button-quiet" id="dramaReferencePreview">Odsłuchaj po zmianach</button>
+                  <button type="button" class="button button-quiet" id="dramaReferenceReset">Przywróć domyślne</button>
+                  <button type="button" class="button button-primary" id="dramaReferenceSave">Zapisz dla postaci</button>
+                </div>
+                <audio id="dramaReferenceAudio" controls preload="none" hidden aria-label="Odsłuch referencji Drama 3"></audio>
+                <small id="dramaReferenceStatus" role="status" aria-live="polite"></small>
+              </section>
               <small class="voice-reference-hint" id="voiceReferenceHint"></small>
               <section class="voice-reference-audit" id="voiceReferenceAudit" aria-live="polite">
                 <div><strong id="voiceReferenceAuditTitle">Ocena próbki</strong><p id="voiceReferenceAuditMessage"></p><small id="voiceReferenceAuditSource"></small></div>
@@ -612,8 +651,14 @@
             <div class="local-model-detail-path"><span class="label">LOKALIZACJA WAG</span><code id="localModelDetailPath">—</code></div>
             <div id="localModelDetailActions" class="local-model-detail-actions"></div>
             <section id="drama3SettingsPanel" class="local-model-download-info" hidden>
-              <header><div><span class="label">PILOTAŻ · DRAMA 3</span><h4>Ustawienia syntezy</h4></div></header>
+              <header><div><span class="label">SYNTEZA · DRAMA 3</span><h4>Ustawienia syntezy</h4></div></header>
               <p>Ustawienia wspólne dla Q3 i Q4. Zmiana oznaczy wcześniejsze wyniki jako nieaktualne.</p>
+              <div class="drama3-presets" aria-label="Profile ustawień Drama 3">
+                <button type="button" class="button button-quiet" data-drama3-preset="preview">Szybki podgląd</button>
+                <button type="button" class="button button-quiet" data-drama3-preset="standard">Standard</button>
+                <button type="button" class="button button-quiet" data-drama3-preset="quality">Wysoka jakość</button>
+              </div>
+              <small>Profil uzupełnia pola. Zapisz ustawienia, aby go zastosować. Długie kwestie są dzielone przy granicach zdań i członów.</small>
               <form id="drama3SettingsForm" class="omnivoice-adapter-import">
                 <label><span class="label">WARSTWY EKSPERTÓW W RAM</span><input name="cpu_expert_layers" type="number" min="0" max="40" required></label>
                 <label><span class="label">KONTEKST</span><input name="context_length" type="number" min="512" max="8192" required></label>
@@ -708,6 +753,6 @@
   </div>
   <script src="/static/i18n.js?v=40" defer></script>
   <script src="/static/game-voices.js?v=6" defer></script>
-  <script src="/static/app.js?v=94" defer></script>
+  <script src="/static/app.js?v=104" defer></script>
 </body>
 </html>

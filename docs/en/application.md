@@ -1,0 +1,326 @@
+# Voice Studio application guide
+
+Planescape: Torment Polish Voice Studio is a local application for preparing Polish TTS recordings for Planescape: Torment Enhanced Edition. It connects Polish TLK text with dialogues, characters and source audio from the WeiDU mod, generates and reviews Polish audio, and builds the mod installer.
+
+## Contents
+
+- [Scope and architecture](#scope-and-architecture)
+- [Requirements](#requirements)
+- [Configuration](#configuration)
+- [Installation and startup](#installation-and-startup)
+- [Local models and adapters](#local-models-and-adapters)
+- [Data and persistence](#data-and-persistence)
+- [Using the interface](#using-the-interface)
+- [Generation and audio review](#generation-and-audio-review)
+- [Building the WeiDU package](#building-the-weidu-package)
+- [API](#api)
+- [Security and privacy](#security-and-privacy)
+- [Tests and CI](#tests-and-ci)
+- [Troubleshooting](#troubleshooting)
+- [Further reading](#further-reading)
+
+## Scope and architecture
+
+The application runs on one computer and needs no external web service. The browser loads static files from `web/`. The local FastAPI server handles project data, audio, TTS models, generation jobs and WeiDU export.
+
+```text
+Local game and mod files
+          |
+          v
+scripts/build_dialogue_manifest.py --> manifest + report
+                                          |
+                                          v
+PowerShell launcher --> FastAPI / Uvicorn (127.0.0.1)
+                                          |
+                        +-----------------+-----------------+
+                        v                 v                 v
+                     web/ UI          TTS models        audio / state
+                        |                 |                 |
+                        +-------- generation and review ----+
+                                          |
+                                          v
+                                   WeiDU installer ZIP
+```
+
+The manifest indexes mod EN StrRefs, source `pl_PL/dialog.tlk` text, character, group, ResRef and audio path. The builder reads mod TRA/TP2 files and game KEY/BIFF/DLG indexes. Source files stay local and are not part of the manifest published in the repository.
+
+| Path | Role |
+| --- | --- |
+| `app/server.py` | HTTP API, studio state, generation jobs, voice profiles, review and package building. |
+| `app/tts_engines.py` | TTS engine adapters. |
+| `app/local_models.py` | Local model catalog and managed Hugging Face cache operations. |
+| `app/omnivoice_worker.py` | OmniVoice process in its own Python environment, including the selected LoRA adapter. |
+| `app/voice_segments.py` | Splits dialogue into roles and synthesis segments. |
+| `web/` | Static HTML, CSS and JavaScript interface. |
+| `scripts/build_dialogue_manifest.py` | Reads game and mod sources and builds the manifest and report. |
+| `scripts/run_voice_studio.ps1` | Checks the port, configures local caches, refreshes the manifest and starts Uvicorn. |
+| `translations/pl_PL/dialogue-overrides.json` | Tracked manual Polish corrections, exclusions and silence markers. |
+| `config/project.example.toml` | Example configuration without private paths. |
+
+## Requirements
+
+- Windows with PowerShell and Python 3.11.
+- Git to obtain the code. Git LFS is optional. FFmpeg is useful for manual audio work and is optional for normal startup.
+- A local Planescape: Torment Enhanced Edition installation with Polish `dialog.tlk`.
+- Local English WeiDU mod sources containing TRA/TP2 and audio.
+- An NVIDIA GPU and compatible CUDA driver for the PyTorch configuration in `requirements-lock.txt`. First loading may download weights and compile VoxCPM2 optimizations.
+- Local WeiDU at `.tools/weidu-v250/WeiDU-Windows/weidu.exe` to build the installer.
+
+TTS dependencies are pinned in `requirements-lock.txt`. Test dependencies are in `requirements-test.txt` and do not require model weights.
+
+## Configuration
+
+Local configuration lives in Git-ignored `config/local.toml`. On first startup the launcher opens a game-folder picker and requests the English mod source folder. It checks `lang/pl_PL/dialog.tlk` and `chitin.key`, plus `setup-PST_AI_Voices.tp2` and `PST_AI_Voices/tra/en_US` in the mod folder. Each startup checks the saved game location and prompts for a valid folder if it is unavailable or lacks the TLK. The Game location dialog can also change the path during a session. Finish active jobs and restart the studio after saving to rebuild the manifest. Paths remain local.
+
+To configure manually, copy the template:
+
+```powershell
+Copy-Item config/project.example.toml config/local.toml
+```
+
+Edit `config/local.toml` to point to the game installation and English mod root. `game.root` must contain `lang/pl_PL/dialog.tlk`.
+
+```toml
+[game]
+root = "D:/Games/Planescape Torment Enhanced Edition"
+language = "pl_PL"
+
+[source_mod]
+english_root = "D:/ModSources/EN"
+
+[paths]
+models = "../models"
+generated_audio = "../generated/audio"
+manifest = "../manifests/generated/dialogues.json"
+```
+
+Relative paths are resolved from the configuration file directory. `paths.models` can point to an absolute path on another drive. VoxCPM2 and Reverb keep their Hugging Face cache under `cache/huggingface`. OmniVoice and Whisper have separate subdirectories. The OmniVoice Python environment remains in `.tools/venvs/omnivoice/`. Configuration also supports the game, mod sources, manifest, generated audio and transcription model locations. Studio state, imported references and samples remain in the project directories listed below. Keep `config/local.toml` out of Git.
+
+## Installation and startup
+
+1. Create the project environment:
+
+   ```powershell
+   python -m venv .venv-voices
+   .\.venv-voices\Scripts\python.exe -m pip install --upgrade pip
+   ```
+
+2. Install the matching CUDA PyTorch build and pinned dependencies:
+
+   ```powershell
+   .\.venv-voices\Scripts\python.exe -m pip install torch==2.11.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+   .\.venv-voices\Scripts\python.exe -m pip install -r requirements-lock.txt
+   ```
+
+   See the main [README](../../README.md) for Hugging Face cache and Triton details.
+
+3. On first startup, choose the game and mod folders or create the local configuration manually.
+4. Start the studio:
+
+   ```powershell
+   .\scripts\run_voice_studio.ps1
+   ```
+
+   Optionally pass a starting port such as `-Port 8765`. The launcher checks that port and the next 99, builds the manifest and prints the actual local address.
+
+5. Open the printed address, normally http://127.0.0.1:8765.
+
+Stop the server with Ctrl+C in PowerShell. `Start Voice Studio.bat` delegates to the same launcher.
+
+### First model load
+
+Select and load the engine in the runtime panel. The interface works before loading, and generation can load the selected engine automatically. First loading may download weights and compile VoxCPM2 optimizations. Weights are managed under `paths.models`. On first startup after an update, the launcher copies known TTS repositories to `models/cache/huggingface`, Whisper to `models/asr/whisper-large-v3-turbo`, and existing OmniVoice, adapters and voice files to their respective directories. It verifies copies by SHA-256 and leaves sources unchanged. Complete destinations are preserved. When the destination is incomplete and the old copy is complete, the incomplete copy is kept as `.models--…incomplete-backup-…` under the hub directory. The valid copy becomes active. After verifying the model, this backup can be removed manually. Other destination conflicts are not overwritten automatically. Triton compilation cache remains in `.tools/`.
+
+One TTS engine is active at a time. Choices include VoxCPM2, Reverb-TTS, OmniVoice and Drama 3 variants. Switching engines releases the previously loaded model and may take time.
+
+## Local models and adapters
+
+The Local models view shows status, paths and operations for VoxCPM2, Reverb-TTS, OmniVoice, Drama 3 variants and Whisper. Opening it does not load weights. TTS engines share one active engine, while Whisper serves recognition.
+
+VoxCPM2 and Reverb weights use the shared Hugging Face cache under `models/cache/huggingface/hub/`. Removal uses the library revision registry and preserves blobs used by other models. Whisper weights are managed under `models/asr/whisper-large-v3-turbo`. OmniVoice weights and LoRA adapters live under `models/tts/omnivoice/` and `models/tts/omnivoice-adapters/`. Its Python environment stays in `.tools/venvs/omnivoice/`.
+
+Removal requires path confirmation and an idle model. Removing OmniVoice also removes its adapters and active selection while preserving its Python environment, voice samples and generated audio. Whisper removal is available only for the managed directory.
+
+Import OmniVoice LoRA adapters as ZIP files up to 128 MB containing `adapter_config.json` and `adapter_model.safetensors` for `k2-fsa/OmniVoice`. Choose one global adapter or the base model. VoxCPM2 also supports LoRA import and selection in its adapter controls. Unload the corresponding model before changing or removing an adapter. The selection applies on the next load and does not alter base weights.
+
+## Data and persistence
+
+| Data | Default location | Tracked in Git |
+| --- | --- | --- |
+| Local paths | `config/local.toml` | No |
+| Manifest and report | `manifests/generated/` | No |
+| Selections, review state, profiles and settings | `manifests/generated/studio-state.json` | No |
+| Model timing and job statistics | `manifests/generated/runtime-stats.json` | No |
+| Local voice references | `models/voices/` | No |
+| Imported and generated voice samples | `generated/voice-samples/` | No |
+| TTS dialogue audio | `generated/audio/` | No |
+| WeiDU packages | `generated/packages/` | No |
+| English mod and game sources | `EN/`, local game installation | No |
+| Manual translation corrections and exclusions | `translations/pl_PL/dialogue-overrides.json` | Yes |
+
+Browser state includes the active tab, filters and active job ID. The server saves working state in `studio-state.json`. Active generation jobs are held in process memory, so refreshing the browser restores progress while a server restart interrupts generation. Completed audio remains on disk. Package jobs have persistent status and can be inspected after a refresh.
+
+Back up configuration, generated data, voice references and source files privately outside Git. Ignored files are not backed up by the repository.
+
+## Using the interface
+
+1. **Dialogues** provides search, character and group filters, package selection, generation, playback, text editing and approval.
+2. **Voice settings** provides reference selection, pronunciation and style controls, sample generation and trimming.
+3. **Voice library** contains imported and generated samples assigned to characters. Preview and activate a sample.
+4. **Audio files** provides a paginated audio library and conversion tools.
+5. **Local models** provides installation, status, paths, validation, weight removal and adapter management.
+6. **Hybrid dubbing** provides a separate library of lines with Polish game dubbing, local recognition, status and character filters, readiness checks, a serial queue and manual review of original and AI segments.
+7. **Build mod** provides audio source or version selection, readiness, release metadata, local compilation and artifact history.
+
+In Hybrid dubbing, select lines, check the preflight report and monitor the queue. It handles up to 250 lines sequentially and saves state locally. After a server restart, the current line restarts from the beginning. Transcription and segmentation require manual confirmation. Listen to and explicitly activate the candidate, then approve it through normal audio review.
+
+The EN / PL button switches the interface language and remembers the choice in the browser. Dialogue text, character names, transcripts, logs and user input remain unchanged.
+
+### Selecting dialogues
+
+- Choose a character or group from the roster.
+- Search Polish or English text, character names or StrRef.
+- Filters include missing Polish text, long ResRefs, missing audio, audio awaiting review and approved audio.
+- Select page affects only visible results. Select whole character includes all eligible canonical lines for that character, regardless of page or filter. Clear selection removes all selections.
+- Generation selection is separate from audio approval. Excluded lines and silence entries do not go to TTS.
+
+### Missing Polish text
+
+Source text comes from the Polish TLK. If it is empty or a placeholder, enter a working translation in the dialogue card. Saving applies to the StrRef and all lines sharing it. Editing text invalidates approval of existing audio. Generate and review it again, or exclude the entry from the package. Local corrections and exclusions are saved in state. Project corrections can be tracked in `translations/pl_PL/dialogue-overrides.json`.
+
+Pronunciation rules provide a spoken form globally or for a specific character. The TTS preview shows the result without changing the game translation. Rules can also be listed, added and deleted through the API.
+
+### Audio status and approval
+
+- **No audio** means no file exists for the line.
+- **Awaiting review** means saved audio has no approval.
+- **Approved** means a recording was manually accepted.
+- **Generating / queued** means the line belongs to an active job.
+
+Text, reference, voice settings or engine changes can make audio stale and require regeneration. Individual and bulk approval skip missing, stale or generating audio. Approval can be revoked.
+
+### Voice profiles and library
+
+Each character and the narrator have an active reference. It can come from the mod, a user file or a library sample. WAV, OGG and FLAC up to 50 MB are supported, with a maximum duration of 10 minutes, 8–96 kHz sample rate and 1–2 channels. Library import normalizes audio to local PCM WAV. Direct reference assignment preserves the source format.
+
+The library shows samples for the selected character and a shared list for all characters and the narrator. Preview and assign a shared sample without uploading it again. Shared assignment points to the existing file and preserves the recipient's profile settings.
+
+Listen to a new sample and activate it to change the generator reference. Import alone does not change the active voice. Samples used by any profile cannot be deleted until the assignment changes.
+
+Clean dialogue, mixed and uncertain classifications are text and metadata heuristics. They do not identify speakers acoustically. Listen before assigning a reference.
+
+### Audio conversion and file quality
+
+The Audio files view converts completed recordings without rerunning TTS. Filter by character, group, StrRef or text. Convert selected lines, a character, a group or the project. Missing and silent entries are skipped.
+
+- WAV stores lossless PCM. FLAC is lossless and smaller. OGG Vorbis is lossy and can be substantially smaller.
+- OGG quality trades file size for fidelity. FLAC quality changes compression effort only. Preserve the source rate or choose 48, 32, 24 or 22.05 kHz.
+- Save settings sets format, quality and rate for new and regenerated files. Output settings do not change synthesis or invalidate the generation signature.
+- The source-like preset sets OGG Vorbis, compact quality and 22.05 kHz. Future TTS output remains mono. Vorbis bitrate varies with content. Save the settings after choosing the preset.
+- Conversion can activate a new version or replace the active file. Previous recordings remain as variants in both modes. Preview a variant and activate it again if needed.
+- Recording versions allows individual selection, page-wide selection of inactive variants or a project-wide scan. Selection persists across pages. The interface restores running scan or deletion progress after refresh.
+- The active file is protected. Activate another variant before deleting it. Deletion requires confirmation with file count and estimated size, then reports progress, reclaimed space and errors. It cannot run alongside generation, conversion or building.
+- Input files are limited to 32 MB and five minutes. Oversized files are skipped with an error to limit memory use.
+- Conversion shows progress, skipped and failed counts, and total input and output sizes. Stop between files. Conversion, generation and package building are mutually exclusive.
+
+The package compiler reads WAV, FLAC or OGG and produces game resources. Repeated project-wide conversions that create versions retain additional audio copies.
+
+### Trimming references
+
+Choose a source recording or active sample, set start and end, preview the excerpt and save it as a new reference. The range must be 1–30 seconds. The original remains unchanged and the new file is WAV. Transcription is optional for VoxCPM2. Reverb-TTS requires the exact reference text and language.
+
+## Generation and audio review
+
+1. Choose a character or dialogue group and select lines.
+2. Choose the TTS engine in the runtime panel.
+3. Check active references for all characters in the selected lines. Supply exact transcripts and languages for engines that require them.
+4. Set voice controls. Global quality steps are available in Voice settings. Character profiles may have their own timbre, pitch, accent, CFG and engine parameters.
+5. Generate selected lines. The panel shows queue progress, completed lines, tokens, elapsed time, ETA, current speed and recent logs.
+6. Navigate to other views or refresh the tab. The client restores an active job. Keep the server running for the job to continue.
+7. Listen and approve individual lines or the current selection/group. Errors remain in the job panel and logs.
+
+Use Check pronunciation and quality on a dialogue card to compare saved audio with text using local Whisper and inspect basic signal issues. The first check may wait for Whisper to load. Recognition can be wrong. The report neither approves nor replaces audio. See [Polish audio quality](plan-polish-audio-quality.md).
+
+The generator may skip technical notes, tags and temporary text markers that should not be spoken. The displayed and saved translation remains unchanged. Long lines are split into shorter chunks and joined into one recording.
+
+Stop generation to cancel a job. The unfinished line is discarded and the final file is saved only after the whole line is complete. Earlier completed files remain.
+
+### Monitoring and logs
+
+Runtime statistics show available device, GPU memory, timing, TTS computation, file and error information. Some counters start with the server and others with the current model. The panel describes their scope.
+
+The expandable generation logs show recent entries from a bounded in-memory server buffer. It includes selected generation messages and tqdm progress. It does not contain every CMD system message. Restarting clears the buffer.
+
+The startup indicator animates estimated loading stages. Its percentage does not measure bytes or exact remaining time.
+
+## Building the WeiDU package
+
+Build mod shows included and excluded lines, missing Polish text and missing current audio. Choose active recordings, the latest recordings from a model, or a specific generation version. Per-model counts show saved and approved recordings. Readiness is evaluated for the selected source. Approved model recordings must match the current text.
+
+Building becomes available when included StrRefs have the required text and audio, ResRefs do not conflict and local WeiDU is available. The compiler checks missing text and audio, different text for the same ResRef, collisions after shortening names, unsupported long ResRefs without explicit mappings, and the local WeiDU executable.
+
+The ZIP in `generated/packages/` contains the WeiDU module, Polish TRA and matching audio assets. PCM WAV input is converted to mono Ogg Vorbis at 22.05 kHz under the required `.WAV` extension. Set a semantic version and describe changes before building. Release history, full ZIP archives and SHA-256 checksums are saved locally. Each manifest includes version, line scope and checksums.
+
+An Update release is also a complete standalone installer. It records the base version as release history. TP2 keeps the name and order of the four components so WeiDU can recognize existing installations. Users can move directly to the chosen version. The application creates a download and never runs the installer or modifies the game directory. The build panel shows its stage, current StrRef and up to 80 log events. Text, exclusions and source audio snapshots are compared to prevent inconsistent archives. Test the installer on a game copy and respect rights to source materials.
+
+## API
+
+The interface and local tools use the REST API described in the [API reference](api-reference.md). Swagger UI and ReDoc are disabled.
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8765/api/runtime
+```
+
+Mutating requests require a local Origin with the same host and port. Requests from outside loopback are rejected.
+
+## Security and privacy
+
+- The server binds to 127.0.0.1 and has no login or user system. Use it for a local computer session.
+- Do not bind to 0.0.0.0, create public tunnels or forward the port. Origin checks help protect against cross-origin requests and do not provide authentication.
+- Do not commit local configuration, game/mod sources, generated audio, voice profiles, `manifests/generated/` or `models/`.
+- Logs may contain character names, StrRefs, dialogue text and local environment details. Keep them private.
+- Store backups of state, configuration and references in a private encrypted location.
+
+## Tests and CI
+
+Backend/API tests:
+
+```powershell
+py -3.11 -m venv .venv-tests
+.\.venv-tests\Scripts\python.exe -m pip install -r requirements-test.txt
+.\.venv-tests\Scripts\python.exe -m pytest --quiet --tb=short
+```
+
+Use the same interpreter for installing dependencies and running tests. `python-multipart` is pinned in the test requirements. A separate environment avoids mixing system and project Python.
+
+JavaScript syntax check:
+
+```powershell
+node --check web/app.js
+```
+
+Tests in `tests/` cover API and package logic, VoxCPM2 loading optimization and TTS text cleaning. They do not load models or require a GPU. The GitHub Actions application workflow runs pytest and frontend syntax checks. A separate workflow publishes only the static `promo-site/`.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Launcher reports missing `.venv-voices` | Create the Python environment and install dependencies using the installation instructions. |
+| Manifest cannot be built | Check `config/local.toml`, the game installation, Polish TLK and EN mod sources. Run `python scripts/build_dialogue_manifest.py` for the builder error. |
+| Panel does not open on port 8765 | Use the address printed by the launcher and check that the server is running. |
+| Generation active or server logs endpoint returns 404 | Stop the old server, start from the current repository and refresh the browser. |
+| Model fails to load or CUDA is missing | Check the NVIDIA driver, PyTorch CUDA build, terminal logs and runtime status. Initial downloads and compilation can take longer. |
+| Reverb refuses generation | Enter the exact active reference transcript and select its language. |
+| Reference audio cannot load | Use valid WAV, OGG or FLAC up to 50 MB, 10 minutes, 8–96 kHz and 1–2 channels. |
+| Approval skips selected dialogues | Only eligible saved audio is approved. Generate missing results and listen again. |
+| Package build is blocked | Read readiness, complete text and audio, resolve ResRef conflicts or exclude the line. Check WeiDU installation. |
+| State reports invalid JSON | Preserve a diagnostic copy and restore the latest private `studio-state.json` backup. It may contain settings and working status. |
+
+## Further reading
+
+- [Studio workflow](voice-studio.md)
+- [API reference](api-reference.md)
+- [Voice cloning research](research-voice-cloning.md)
+- [VoxCPM voice controls](research-voxcpm-voice-controls.md)
+- [WeiDU packaging audit](research-weidu-audio-packaging.md)
+- [Publishing the promotional site](promo-site.md)

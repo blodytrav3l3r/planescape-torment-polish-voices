@@ -308,6 +308,58 @@
 .voice-reference-fields .transcript-field input{width:100%;min-height:36px;padding:8px 10px;font-size:11px}
 .voice-settings-view .voice-profile .voice-tuning{grid-column:1;min-width:0}
 @media(max-width:760px){.voice-settings-view .voice-profile{gap:10px;padding:11px}.voice-profile-identity{grid-template-columns:auto minmax(0,1fr);gap:9px}.voice-profile-identity .upload-button{grid-column:1/-1;justify-self:stretch;text-align:center}.voice-reference-fields{grid-template-columns:minmax(0,1fr);gap:9px}}
+
+.nameless-view .nameless-voices {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  background: var(--panel2);
+}
+.nameless-voice-heading { display: grid; gap: 8px; }
+.nameless-view .nameless-voice-heading h3 { font: 600 22px/1.2 var(--serif); }
+.nameless-voice-heading p, .nameless-source > p { color: var(--soft); font: 13px/1.5 var(--sans); }
+.nameless-active-voice {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.nameless-active-voice > p { color: var(--text); font: 500 14px/1.5 var(--sans); }
+.nameless-active-voice audio { width: 100%; height: 36px; }
+.nameless-active-voice audio[hidden] { display: none; }
+.nameless-view .nameless-voices label { gap: 8px; font: 500 12px/1.5 var(--sans); }
+.nameless-view .nameless-voices textarea { min-height: 76px; padding: 10px 12px; }
+.nameless-view .nameless-actions { gap: 8px; }
+.nameless-source {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel2);
+}
+.nameless-source summary { font: 600 13px/1.5 var(--sans); }
+.nameless-source[open] > :not(summary) { margin-top: 12px; }
+.nameless-view .nameless-sample {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 1fr) auto;
+  gap: 8px 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.nameless-sample strong { grid-column: 1; color: var(--text); font: 600 15px/1.3 var(--serif); }
+.nameless-sample small { grid-column: 1; color: var(--soft); font: 12px/1.4 var(--sans); }
+.nameless-sample audio { grid-column: 2; grid-row: 1 / span 2; width: 100%; height: 34px; min-width: 0; }
+.nameless-sample .button { grid-column: 3; grid-row: 1 / span 2; }
+@media (max-width: 760px) {
+  .nameless-view .nameless-voices { padding: 12px; gap: 12px; }
+  .nameless-active-voice, .nameless-source { padding: 12px; }
+  .nameless-view .nameless-sample { grid-template-columns: minmax(0, 1fr); }
+  .nameless-sample audio, .nameless-sample .button { grid-column: 1; grid-row: auto; }
+  .nameless-view .nameless-actions .button { flex: 1 1 auto; }
+}
 .voice-pronunciation-tools,.voice-hifi-prompt{display:grid;gap:16px;min-width:0;margin-top:16px;padding:16px;border:1px solid #303a34;border-radius:6px;background:#171e1a}
 .voice-pronunciation-tools .voice-tuning-heading,.voice-hifi-prompt>div{display:grid;gap:8px;min-width:0}
 .voice-pronunciation-tools .voice-tuning-heading{align-items:flex-start}
@@ -364,6 +416,105 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
 .project-quality-control{align-items:start}
 .project-quality-control>.button{align-self:start;margin-top:1px}
 
+/* Readable controls and copy in the dialogue synthesis tools. */
+.line-synthesis-tools {
+  gap: 16px;
+  padding: 16px;
+  border-color: var(--line);
+  border-radius: 8px;
+  color: var(--soft);
+  font: 14px/1.5 var(--sans);
+}
+.line-synthesis-tools .line-synthesis-actions { gap: 8px; }
+.line-synthesis-tools .button {
+  min-height: 36px;
+  padding: 8px 12px;
+  font: 500 13px/1.4 var(--sans);
+  white-space: normal;
+}
+.line-synthesis-tools .button:focus-visible,
+.line-synthesis-tools summary:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+.line-synthesis-tools .audio-candidate-details {
+  gap: 12px;
+  margin-top: 0;
+  padding: 12px 16px;
+  border-color: var(--line);
+  border-radius: 6px;
+}
+.line-synthesis-tools .audio-candidate-details > summary {
+  color: var(--gold);
+  font: 600 14px/1.5 var(--sans);
+  cursor: pointer;
+}
+.line-synthesis-tools .audio-candidate-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 12px;
+  color: var(--soft);
+  font: 14px/1.55 var(--sans);
+  overflow-wrap: anywhere;
+}
+.line-synthesis-tools [hidden] { display: none; }
+.line-synthesis-tools .audio-candidate-card {
+  gap: 12px;
+  padding: 16px;
+  border-radius: 6px;
+}
+.line-synthesis-tools .audio-candidate-card strong {
+  color: var(--text);
+  font: 600 15px/1.4 var(--sans);
+}
+.line-synthesis-tools .audio-candidate-card small {
+  color: var(--soft);
+  font: 12px/1.5 var(--sans);
+}
+.line-synthesis-tools [data-model-audio-list] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.line-synthesis-tools [data-model-audio-list] .audio-candidate-card {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(160px, 2fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 12px;
+}
+.line-synthesis-tools [data-model-audio-list] .audio-candidate-card small {
+  grid-column: 1;
+  grid-row: 2;
+}
+.line-synthesis-tools [data-model-audio-list] .audio-candidate-card audio {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.line-synthesis-tools [data-model-audio-list] .audio-candidate-card .button {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+}
+.line-synthesis-tools .pronunciation-empty {
+  margin: 0;
+  color: var(--soft);
+  font: 14px/1.55 var(--sans);
+}
+.line-synthesis-tools output {
+  color: var(--text);
+  font: 14px/1.55 var(--sans);
+}
+@media (max-width: 760px) {
+  .line-synthesis-tools { padding: 12px; }
+  .line-synthesis-tools .audio-candidate-details { padding: 12px; }
+  .line-synthesis-tools [data-model-audio-list] .audio-candidate-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .line-synthesis-tools [data-model-audio-list] .audio-candidate-card > * {
+    grid-column: auto;
+    grid-row: auto;
+  }
+}
+
 .character-row.all-audio-generated:not(.active){background:#292730;border-color:#554d61;border-left-color:#b29ac2}
 .character-row.active.all-audio-generated{background:#302d37;border-left-color:#b29ac2;box-shadow:inset 0 0 0 1px #554d61}
 .character-row.has-stale-audio:not(.active){background:#29271f;border-color:#5a5038;border-left-color:#b69a5e}
@@ -415,6 +566,29 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
 /* Sample imports use one explicit dialog so file ownership and naming stay visible. */
 .voice-sample-global-actions{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap;justify-content:flex-end}
 .voice-sample-name{display:block;color:var(--text);font:600 16px/1.35 var(--serif);overflow-wrap:anywhere}
+
+/* Keep imported and generated samples in the same card layout. */
+.voice-library-view #voiceSamples{gap:16px}
+.voice-library-view #voiceSamples .voice-sample-card{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:16px;padding:16px;border-radius:6px}
+.voice-library-view #voiceSamples .voice-sample-card>div:first-child{display:grid;gap:12px;width:100%;min-width:0}
+.voice-library-view #voiceSamples .voice-sample-card .voice-sample-active{margin:0}
+.voice-library-view #voiceSamples .voice-sample-card audio{display:block;width:100%;max-width:none;height:38px}
+.voice-library-view #voiceSamples .voice-sample-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;width:100%;padding:12px 0 0;border-top:1px solid #303a34}
+.voice-library-view #voiceSamples .voice-sample-actions .button{min-height:36px;padding:8px 12px;white-space:normal;line-height:1.35}
+.voice-library-view #voiceSamples .voice-sample-source-details{display:block;padding:12px 16px;background:#141a16}
+.voice-library-view #voiceSamples .voice-sample-source-details summary{padding:4px 0;font:500 12px/1.5 var(--sans);color:var(--gold)}
+.voice-library-view #voiceSamples .voice-sample-source-details[open]>*:not(summary){margin-top:12px}
+.voice-library-view #voiceSamples .voice-sample-source-details label{display:grid;gap:8px}
+.voice-library-view #voiceSamples .voice-sample-source-details p{font-size:12px;line-height:1.5}
+.voice-library-view #voiceSamples .voice-sample-source-details textarea{min-height:80px;font:13px/1.5 var(--sans)}
+.voice-library-view #voiceSamples .voice-sample-source-details select{min-height:36px;appearance:none;padding-right:38px;background-image:var(--select-chevron);background-repeat:no-repeat;background-position:right 13px center;background-size:13px 13px;font:13px/1.5 var(--sans)}
+.voice-library-view #voiceSamples .voice-sample-source-details :is(textarea,select):focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.voice-library-view #voiceSamples .voice-sample-source-details .button{min-height:36px;white-space:normal}
+@media(max-width:760px){
+  .voice-library-view #voiceSamples .voice-sample-card{padding:12px;gap:12px}
+  .voice-library-view #voiceSamples .voice-sample-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))}
+  .voice-library-view #voiceSamples .voice-sample-source-details{padding:12px}
+}
 .voice-sample-import-dialog{width:min(560px,calc(100vw - 28px));max-width:none;max-height:calc(100dvh - 28px);padding:0;border:1px solid #39483e;border-radius:8px;background:#151c18;color:var(--text);box-shadow:0 24px 80px #000b}
 .voice-sample-import-dialog::backdrop{background:#080c0ae6;backdrop-filter:blur(4px)}
 .voice-sample-import-card{display:grid;gap:14px;max-height:calc(100dvh - 28px);overflow-y:auto;padding:22px}
@@ -433,3 +607,112 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
 .voice-sample-import-card>footer .button{min-height:36px}
 @media(max-width:760px){.voice-sample-global-actions{align-items:flex-end;flex-direction:column}.voice-sample-import-card{gap:12px;padding:17px}.voice-sample-import-card h2{font-size:22px}.voice-sample-import-card>footer{display:grid;grid-template-columns:1fr 1fr}.voice-sample-import-card>footer .button{width:100%}}
 .voice-trim-source{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr)}.voice-trim-filter-actions{grid-column:1/-1;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.voice-trim-filter-actions .button{justify-self:start}@media(max-width:760px){.voice-trim-source{grid-template-columns:1fr}}
+
+
+/* Align language and transcript controls within the voice profile. */
+.voice-settings-view .voice-reference-fields {
+  container-type: inline-size;
+  grid-template-columns: minmax(150px, 1fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 16px;
+}
+.voice-reference-fields .reference-language-field,
+.voice-reference-fields .transcript-field {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+.voice-reference-fields .voice-transcript-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.voice-reference-fields .reference-language-field select,
+.voice-reference-fields .transcript-field input,
+.voice-reference-fields .voice-transcript-input-row .button {
+  height: 36px;
+  min-height: 36px;
+  margin: 0;
+}
+.voice-reference-fields .transcript-field input { font: 13px/1.4 var(--sans); }
+.voice-reference-fields .voice-transcript-input-row .button { font: 500 12px/1.4 var(--sans); }
+.voice-reference-fields #voiceTranscriptSuggestionStatus { margin: 0; line-height: 1.5; }
+@container (max-width: 620px) {
+  .voice-reference-fields .voice-transcript-input-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .voice-reference-fields .voice-transcript-input-row input { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  .voice-settings-view .voice-reference-fields { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .voice-reference-fields .voice-transcript-input-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .voice-reference-fields .voice-transcript-input-row input { grid-column: 1 / -1; }
+}
+@media (max-width: 400px) {
+  .voice-reference-fields .voice-transcript-input-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Align field labels and keep actions below the transcript at every width. */
+.voice-settings-view .voice-reference-fields {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 16px;
+}
+.voice-reference-fields .reference-language-field,
+.voice-reference-fields .transcript-field {
+  grid-template-rows: 18px auto;
+  align-content: start;
+  gap: 8px;
+}
+.voice-reference-fields .voice-transcript-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: start;
+  align-items: center;
+  gap: 8px;
+}
+.voice-reference-fields .voice-transcript-input-row input {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.voice-reference-fields .voice-transcript-input-row .button { padding: 8px 12px; }
+@media (max-width: 760px) {
+  .voice-settings-view .voice-reference-fields { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 400px) {
+  .voice-reference-fields .voice-transcript-input-row { grid-template-columns: minmax(0, 1fr); }
+}
+.drama3-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
+#drama3SettingsPanel > small { display: block; margin-bottom: 16px; color: var(--muted); line-height: 1.5; }
+.drama-reference-panel {
+  display: grid;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel2);
+}
+.drama-reference-panel[hidden], .drama-reference-panel audio[hidden] { display: none; }
+.drama-reference-sliders {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+.drama-reference-sliders label { display: grid; gap: 8px; min-width: 0; }
+.drama-reference-sliders label > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font: 500 12px/1.5 var(--sans);
+}
+.drama-reference-sliders output { color: var(--gold); font-variant-numeric: tabular-nums; }
+.drama-reference-sliders input { width: 100%; margin: 0; }
+.drama-reference-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.drama-reference-panel audio { width: 100%; }
+@media (max-width: 900px) {
+  .drama-reference-sliders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .drama-reference-sliders { grid-template-columns: minmax(0, 1fr); }
+}

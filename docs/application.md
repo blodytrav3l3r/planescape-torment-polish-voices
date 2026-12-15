@@ -135,11 +135,11 @@ Zatrzymanie serwera: `Ctrl+C` w oknie PowerShell. Jeśli korzystasz z pliku `Sta
 
 Wybór modelu i ładowanie GPU odbywają się w panelu stanu silnika. Można rozpocząć pracę z interfejsem, zanim model zostanie załadowany; generowanie załaduje wybrany silnik automatycznie. Przy pierwszym ładowaniu pobierane są wagi, a VoxCPM2 może kompilować optymalizacje. Wagi są zarządzane w katalogu `paths.models` z `config/local.toml`. Przy pierwszym uruchomieniu po aktualizacji launcher kopiuje znane repozytoria TTS do `models/cache/huggingface`, Whisper do `models/asr/whisper-large-v3-turbo`, a istniejące OmniVoice, adaptery i pliki głosów do odpowiadających im podkatalogów. Kopię sprawdza przez porównanie SHA-256 plików; źródła pozostają bez zmian. Jeśli katalog docelowy jest kompletny, aplikacja go zachowuje. Jeśli jest niekompletny, a stara kopia kompletna, niekompletny wariant pozostaje w `models/cache/huggingface/hub/` pod nazwą `.models--…incomplete-backup-…`, a poprawna kopia staje się aktywna. Po potwierdzeniu działania modelu można ręcznie usunąć taki katalog awaryjny. Inne konflikty docelowe nie są automatycznie nadpisywane. Cache kompilacji Triton pozostaje w `.tools/`.
 
-W danej chwili aplikacja obsługuje jeden wybrany silnik: `voxcpm2` (VoxCPM2) albo `reverb` (Reverb-TTS). Zmiana silnika zwalnia poprzednio załadowany model i może potrwać.
+W danej chwili aplikacja używa jednego wybranego silnika TTS. Lista obejmuje VoxCPM2, Reverb-TTS, OmniVoice oraz warianty Drama 3. Zmiana silnika zwalnia poprzednio załadowany model i może potrwać.
 
 ## Modele lokalne i adaptery
 
-Zakładka „Modele lokalne” zbiera statusy, ścieżki i operacje czterech lokalnych modeli: VoxCPM2, Reverb-TTS, OmniVoice i Whisper. Samo otwarcie widoku nie ładuje wag. Szczegóły cyklu życia pozostają specyficzne dla silnika; modele TTS korzystają z jednego aktywnego silnika, a Whisper z panelu rozpoznawania.
+Zakładka „Modele lokalne” zbiera statusy, ścieżki i operacje modeli VoxCPM2, Reverb-TTS, OmniVoice, wariantów Drama 3 oraz Whisper. Samo otwarcie widoku nie ładuje wag. Szczegóły cyklu życia pozostają specyficzne dla silnika; modele TTS korzystają z jednego aktywnego silnika, a Whisper z panelu rozpoznawania.
 
 Wagi VoxCPM2 i Reverb znajdują się we współdzielonym cache Hugging Face pod `models/cache/huggingface/hub/`. Usuwanie korzysta z rejestru rewizji biblioteki i zachowuje bloby używane przez inne modele. Wagi Whisper są w zarządzanym katalogu `models/asr/whisper-large-v3-turbo`. Wagi OmniVoice i adaptery LoRA znajdują się odpowiednio w `models/tts/omnivoice/` oraz `models/tts/omnivoice-adapters/`; jego osobne środowisko Pythona pozostaje w `.tools/venvs/omnivoice/`.
 
@@ -168,14 +168,15 @@ Kopie `config/local.toml`, `manifests/generated/`, `models/voices/`, `generated/
 
 ## Praca w interfejsie
 
-Interfejs ma sześć głównych widoków:
+Interfejs ma siedem głównych widoków:
 
 1. **Kwestie** — wyszukiwarka dialogów, filtry, wybór postaci/grupy, zaznaczanie do paczki, generowanie, odsłuch, poprawa tekstu i zatwierdzanie.
 2. **Ustawienia głosu** — referencja dla postaci lub Narratora, regulacja wymowy i stylu, generowanie próbnych wypowiedzi oraz wycinanie fragmentów audio.
 3. **Biblioteka głosów** — importowane i wygenerowane warianty przypisane do postaci; można je odsłuchać i ustawić aktywną referencją.
 4. **Pliki audio** — stronicowana biblioteka wygenerowanych kwestii i narzędzia konwersji.
-5. **Dubbing hybrydowy** — osobna biblioteka kwestii z polskim dubbingiem gry, lokalne rozpoznawanie, filtry statusu i postaci, kontrola gotowości, seryjna kolejka i ręczny przegląd podziału na oryginał oraz fragmenty AI.
-6. **Budowanie moda** — gotowość, metadane wydania, lokalna kompilacja oraz historia artefaktów.
+5. **Modele lokalne** — instalacja, status, ścieżki, walidacja i usuwanie wag oraz zarządzanie adapterami.
+6. **Dubbing hybrydowy** — osobna biblioteka kwestii z polskim dubbingiem gry, lokalne rozpoznawanie, filtry statusu i postaci, kontrola gotowości, seryjna kolejka i ręczny przegląd podziału na oryginał oraz fragmenty AI.
+7. **Budowanie moda** — wybór źródła lub wersji audio, gotowość, metadane wydania, lokalna kompilacja oraz historia artefaktów.
 
 W Dubbingu hybrydowym wybierz kwestie, sprawdź raport przed kolejką i obserwuj jej postęp. Kolejka obsługuje maksymalnie 250 kwestii naraz, działa sekwencyjnie i zapisuje stan lokalnie. Po restarcie serwera bieżąca kwestia jest ponawiana od początku. Transkrypcja i podział wymagają ręcznego potwierdzenia; kandydat audio trzeba odsłuchać i jawnie aktywować, a następnie zatwierdzić zwykłą kontrolą audio.
 
@@ -192,6 +193,8 @@ Przycisk `EN` / `PL` w prawym górnym rogu przełącza język interfejsu. Wybór
 ### Brakujący tekst polski
 
 Tekst źródłowy pochodzi z polskiego TLK. Jeśli źródło jest puste lub zawiera wartość zastępczą, pole robocze można uzupełnić w karcie dialogu. Zapis dotyczy StrRefu i wszystkich kwestii, które go współdzielą. Zmiana tekstu unieważnia zatwierdzenie istniejącego audio; audio trzeba wygenerować i odsłuchać ponownie. Alternatywnie można wykluczyć wpis z paczki. Wykluczenia i poprawki lokalne zapisują się w stanie, a ręczne poprawki projektu mogą być przechowywane w śledzonym pliku `translations/pl_PL/dialogue-overrides.json`.
+
+Reguły wymowy pozwalają podać zapis słowa dla syntezy globalnie lub dla wybranej postaci. Podgląd tekstu TTS pokazuje wynik bez zmiany tłumaczenia w grze. Reguły można również odczytywać, dodawać i usuwać przez API.
 
 ### Statusy audio i zatwierdzanie
 
@@ -235,8 +238,8 @@ Wybierz nagranie źródłowe lub aktywną próbkę, ustaw początek i koniec, od
 ## Generowanie i kontrola audio
 
 1. Wybierz postać lub grupę dialogów i zaznacz kwestie.
-2. Wybierz VoxCPM2 lub Reverb-TTS w panelu silnika.
-3. Sprawdź aktywną referencję głosu dla każdej postaci użytej w zaznaczonych kwestiach. Dla Reverb-TTS uzupełnij transkrypcję i język referencji.
+2. Wybierz silnik TTS w panelu silnika. Dostępne są VoxCPM2, Reverb-TTS, OmniVoice i warianty Drama 3. Wczytanie modelu może nastąpić automatycznie przy generowaniu.
+3. Sprawdź aktywną referencję głosu dla każdej postaci użytej w zaznaczonych kwestiach. Dla silników wymagających transkrypcji uzupełnij dokładny tekst i język referencji.
 4. Wybierz ustawienia głosu. Globalne kroki jakości można ustawić w „Ustawieniach głosu”; profile postaci mogą mieć własną barwę, wysokość, akcent, CFG i parametry silnika.
 5. Naciśnij `Generuj zaznaczone`. Panel pokazuje kolejkę, liczbę ukończonych kwestii, tokeny, upływ czasu, szacowany czas do końca, bieżące tempo oraz ostatnie logi generowania.
 6. Możesz przejść do innych widoków lub odświeżyć kartę; klient ponownie pobiera status aktywnego zadania. Nie restartuj procesu serwera, jeśli zadanie ma być kontynuowane.
@@ -257,6 +260,8 @@ Rozwijane `Logi generowania` pokazują ostatnie wpisy z lokalnego bufora serwera
 Wskaźnik ładowania interfejsu pokazuje animowany postęp etapów pobierania danych. Procent jest wizualnym oszacowaniem postępu etapów, a nie pomiarem liczby bajtów ani dokładnym czasem pozostałym.
 
 ## Kompilowanie paczki WeiDU
+
+W sekcji budowania wybierz źródło audio: aktywne nagrania, ostatnie nagrania wybranego modelu albo konkretną wersję generowania. Liczniki pokazują zapisane i zatwierdzone nagrania według modelu. Gotowość paczki jest sprawdzana dla wybranego źródła. Zatwierdzona wersja musi odpowiadać bieżącemu tekstowi. Eksport korzysta ze wskazanego źródła audio.
 
 Zakładka `Budowanie moda` pokazuje liczbę kwestii uwzględnionych, wykluczonych, bez polskiego tekstu i bez aktualnego audio. Przycisk budowania staje się dostępny, kiedy wszystkie uwzględnione StrRefy mają tekst i audio wymagane przez pakiet, nie ma konfliktów ResRefów, a lokalny WeiDU jest dostępny.
 

@@ -50,7 +50,7 @@ from app.acting_cues import acting_cues_for_segments
 from app.voice_markup import GAME_NOTE_PATTERN, INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
 import soundfile as sf
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from app import game_voices, game_voice_library, game_voice_mapping
+from app import game_voices, game_voice_library, game_voice_mapping, player_responses
 from fastapi.responses import Response, FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -70,7 +70,8 @@ from app.voxcpm2_lora import VOXCPM2_LORA_MAX_BYTES, import_voxcpm2_lora_archive
 from app.local_models import REVERB_CODEC_REPOSITORY, REVERB_CODEC_REVISION, REVERB_REVISION, VOXCPM2_REVISION, build_model_catalog, inspect_hub_model, remove_hub_model_revisions, resolve_hub_revision, validate_hub_cache_root
 from app.local_model_installation import ACTIVE_INSTALL_STATES, LocalModelInstallManager
 from app.model_downloads import download_hub_repository, model_repository_lock_path
-from app import polish_lexicon
+from app import polish_lexicon, nameless_preview
+from app.drama3_reference import normalize_reference_tuning, read_tuned_reference
 
 
 TEST_CONFIG_PATH = os.environ.get("PST_TEST_CONFIG_PATH")
@@ -157,6 +158,7 @@ ACTING_DELIVERY_INSTRUCTIONS = {
 }
 PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
+NAMELESS_PROFILE_ID = "nameless"
 VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v3-chunked"
 LOGGER = logging.getLogger(__name__)
 LOGGER.setLevel(logging.INFO)
@@ -357,6 +359,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "legacy_approved_ids": list,
         "legacy_audio_engine": str,
         "voice_profiles": dict,
+        "drama3_reference_tuning": dict,
         "voice_samples": dict,
         "local_voice_names": dict,
         "acting_directions": dict,
@@ -385,6 +388,8 @@ def valid_persisted_state_shape(state: Any) -> bool:
     try:
         normalize_audio_output_profile(state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
         normalize_drama3_settings(state.get("drama3_settings", {}))
+        for tuning in state.get("drama3_reference_tuning", {}).values():
+            normalize_reference_tuning(tuning)
     except ValueError:
         return False
     for key in ("selected_ids", "approved_ids"):
@@ -566,6 +571,9 @@ def read_state() -> dict[str, Any]:
         **({"legacy_approved_ids": state["legacy_approved_ids"]} if "legacy_approved_ids" in state else {}),
         **({"legacy_audio_engine": state["legacy_audio_engine"]} if "legacy_audio_engine" in state else {}),
         "voice_profiles": state.get("voice_profiles", {}),
+        "drama3_reference_tuning": state.get("drama3_reference_tuning", {}),
+        "nameless_responses": state.get("nameless_responses", {}),
+        "nameless_directions": state.get("nameless_directions", {}),
         "voice_samples": state.get("voice_samples", {}),
         "local_voice_names": state.get("local_voice_names", {}),
         "acting_directions": state.get("acting_directions", {}),
@@ -601,6 +609,8 @@ GPU_STATS_LOCK = threading.Lock()
 GPU_STATS_CACHE: dict[str, Any] = {"available": None, "name": None, "total_bytes": None, "free_bytes": None, "allocated_bytes": None, "reserved_bytes": None, "error": None}
 GPU_STATS_CACHE_AT = 0.0
 GPU_STATS_CACHE_TTL = 5.0
+EXTERNAL_GPU_STATS: dict[str, Any] = {}
+EXTERNAL_GPU_STATS_AT = -GPU_STATS_CACHE_TTL
 JOBS: dict[str, dict[str, Any]] = {}
 CANCEL_EVENTS: dict[str, threading.Event] = {}
 AUDIO_CONVERSION_JOBS: dict[str, dict[str, Any]] = {}
@@ -647,6 +657,17 @@ RUNTIME_STAT_KEYS = (
 )
 RUNTIME_STATS = read_runtime_stats()
 SESSION_STATS = {key: 0.0 if key.endswith(("_seconds", "_audio_seconds")) else 0 for key in RUNTIME_STAT_KEYS}
+ENGINE_STATS_PATH = RUNTIME_STATS_PATH.with_name(RUNTIME_STATS_PATH.stem + "-engines.json")
+ENGINE_STATS = {}
+ENGINE_SESSION_STATS = {}
+try:
+    if ENGINE_STATS_PATH.is_file():
+        ENGINE_STATS = json.loads(ENGINE_STATS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(ENGINE_STATS, dict):
+            raise ValueError("Nieprawidłowy format statystyk silników.")
+except (OSError, ValueError) as error:
+    LOGGER.error("Nie można odczytać statystyk silników: %s", error)
+    ENGINE_STATS = {}
 PILOT_INDEX: dict[str, Path] = {}
 if PILOT_DIR.is_dir():
     for _path in sorted(PILOT_DIR.glob("*_PL*.wav"), key=lambda path: path.stat().st_mtime, reverse=True):
@@ -655,12 +676,17 @@ if PILOT_DIR.is_dir():
 
 
 def save_state(new_state: dict[str, Any]) -> None:
-    global STATE
+    global STATE, MODEL_AUDIO_CATALOG_CACHE, MODEL_AUDIO_CATALOG_REVISION
+    legacy_changed = any(STATE.get(key) != new_state.get(key) for key in ("legacy_audio_engine", "legacy_approved_ids"))
     STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = STATE_PATH.with_suffix(".tmp")
     temporary_path.write_text(json.dumps(new_state, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary_path.replace(STATE_PATH)
     STATE = new_state
+    if legacy_changed:
+        with PROJECT_AUDIO_STATUS_LOCK:
+            MODEL_AUDIO_CATALOG_CACHE = None
+            MODEL_AUDIO_CATALOG_REVISION += 1
 
 
 def state_snapshot() -> dict[str, Any]:
@@ -676,7 +702,7 @@ def update_state(transform) -> dict[str, Any]:
 
 
 def default_reference(speaker_id: str, state: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    if speaker_id == NARRATOR_PROFILE_ID:
+    if speaker_id in {NARRATOR_PROFILE_ID, NAMELESS_PROFILE_ID}:
         return None
     line = recommended_reference_line(speaker_id)
     if not line:
@@ -1008,7 +1034,8 @@ def engine_generation_options(
         # Drama accepts one reference, so prefer an explicitly selected, confirmed Hi-Fi sample.
         reference = prompt_path or reference_path
         transcript = prompt_transcript if prompt_path else str(profile.get("transcript", ""))
-        return drama3_options(text, reference, transcript or "", profile.get("drama3_settings"))
+        options = drama3_options(text, reference, transcript or "", profile.get("drama3_settings"))
+        return {**options, "options": {**options["options"], "reference_tuning": profile.get("drama3_reference_tuning", {})}}
     if engine_id == "omnivoice":
         speech_text = clean_omnivoice_text(text)
         transcript = str(profile.get("transcript", "")).strip()
@@ -1115,8 +1142,25 @@ def hifi_prompt_reference(speaker_id: str, profile: dict[str, Any], state: dict[
     return VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav", confirmed_voice_sample_transcript(sample)
 
 
+def drama3_reference(speaker_id: str, profile: dict[str, Any], state: dict[str, Any]) -> tuple[Path | None, str]:
+    prompt, transcript = hifi_prompt_reference(speaker_id, profile, state)
+    if prompt and transcript:
+        return prompt, transcript
+    if profile.get("transcript"):
+        return None, str(profile["transcript"])
+    for sample in state.get("voice_samples", {}).get(speaker_id, []):
+        sample_id = sample.get("id", "")
+        if not re.fullmatch(r"[a-f0-9]{32}", sample_id):
+            continue
+        path = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
+        transcript = confirmed_voice_sample_transcript(sample)
+        if path.is_file() and not path.is_symlink() and transcript and sample.get("reference_language", sample.get("language")) == "pl":
+            return path, transcript
+    return None, ""
+
+
 def valid_voice_profile_id(speaker_id: str) -> bool:
-    return speaker_id == NARRATOR_PROFILE_ID or speaker_id in CHARACTER_BY_ID
+    return speaker_id in {NARRATOR_PROFILE_ID, NAMELESS_PROFILE_ID} or speaker_id in CHARACTER_BY_ID
 
 
 def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, Path | None, str | None]:
@@ -1130,6 +1174,7 @@ def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> t
                 **profile,
                 "controls": stored_profile.get("controls", profile.get("controls")),
                 "uses_default_reference": True,
+                **({"transcript": stored_profile["transcript"]} if "transcript" in stored_profile else {}),
                 **{key: stored_profile[key] for key in ("source_sample_id", "source_sample_speaker_id", "hifi_prompt_sample_id", "pronunciation_enabled") if key in stored_profile},
             }
         else:
@@ -1140,6 +1185,8 @@ def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> t
         return None, None, None
     profile = {
         **profile,
+        "drama3_reference_tuning": normalize_reference_tuning(current_state.get("drama3_reference_tuning", {}).get(speaker_id, {})),
+        "drama3_settings": current_state.get("drama3_settings", {}),
         "reference_language": profile.get("reference_language", "en"),
         "controls": voice_controls_for_speaker(speaker_id, profile.get("controls")),
     }
@@ -1283,20 +1330,32 @@ def package_source_audio_path(line: dict[str, Any], state: dict[str, Any]) -> Pa
         return selected_audio_path(line, state) or generated_path(line).with_suffix(".missing")
     engine, version = split_model_source(source)
     _, path = read_model_audio(line, engine, version)
-    return path if path else model_audio_record_path(line, engine).with_suffix(".missing")
+    legacy = legacy_model_audio(line, engine, state) if version is None else None
+    return path or legacy or model_audio_record_path(line, engine).with_suffix(".missing")
 
 
 def model_audio_ready(line: dict[str, Any], state: dict[str, Any]) -> bool:
     engine, version = split_model_source(state["package_audio_source"])
     record, path = read_model_audio(line, engine, version)
     if not path:
-        return False
+        return (version is None and line["id"] in state.get("legacy_approved_ids", [])
+                and legacy_model_audio(line, engine, state) is not None)
     if record.get("text_sha256") != text_hash(effective_polish_text(line, state)):
         return False
     if record.get("approved") is True:
         return True
     engine_state = {**state, "tts_engine": engine}
     return record.get("generation_sha256") == generation_signature(line, effective_polish_text(line, state), engine_state)
+
+
+def legacy_model_audio(line: dict[str, Any], engine: str, state: dict[str, Any]) -> Path | None:
+    if state.get("legacy_audio_engine") != engine:
+        return None
+    marker = read_audio_marker(line)
+    if marker.get("model_audio"):
+        return None
+    path = active_generated_path(line, marker)
+    return path if path.is_file() else None
 
 
 def selected_model_record(line: dict[str, Any], state: dict[str, Any]) -> tuple[dict[str, Any], Path | None]:
@@ -1358,8 +1417,6 @@ def scan_model_audio_catalog() -> dict[str, Any]:
               for engine, label in TTS_ENGINES.items()}
     versions: dict[tuple[str, str], dict[str, Any]] = {}
     root = GENERATED_DIR / "_models"
-    if not root.is_dir():
-        return models
     for engine in TTS_ENGINES:
         directory = root / engine
         if not directory.is_dir():
@@ -1390,6 +1447,14 @@ def scan_model_audio_catalog() -> dict[str, Any]:
         models[engine]["versions"].append(entry)
     for model in models.values():
         model["versions"].sort(key=lambda entry: entry["created_at"] or 0, reverse=True)
+    state = state_snapshot()
+    legacy_engine = state.get("legacy_audio_engine")
+    if legacy_engine in models:
+        approved = set(state.get("legacy_approved_ids", []))
+        for line in LINES:
+            if legacy_model_audio(line, legacy_engine, state) and not read_model_audio(line, legacy_engine)[1]:
+                models[legacy_engine]["saved"] += 1
+                models[legacy_engine]["approved"] += line["id"] in approved
     return models
 
 
@@ -1729,7 +1794,11 @@ def line_synthesis_segments(line: dict[str, Any], text: str, engine_id: str) -> 
             inline_style = span["style"]
             if inline_style and engine_id != "voxcpm2" and not (engine_id in DRAMA3_ENGINES and inline_style == "rozbawienie"):
                 raise RuntimeError("Znaczniki ekspresji fragmentu wymagają silnika VoxCPM2.")
-            chunks = split_text_for_synthesis(span["text"]) if engine_id == "voxcpm2" else [span["text"]]
+            if engine_id in DRAMA3_ENGINES:
+                # Preserve sentence boundaries; audio.cpp can split each request further.
+                chunks = split_text_for_synthesis(span["text"], max_chars=360)
+            else:
+                chunks = split_text_for_synthesis(span["text"]) if engine_id == "voxcpm2" else [span["text"]]
             for chunk in chunks:
                 if clean_tts_text(chunk):
                     synthesis_segments.append({
@@ -2052,6 +2121,8 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
         "transcript": profile.get("transcript", ""),
         "controls": normalized_voice_controls({}, profile.get("controls")),
     }
+    if state.get("tts_engine") in DRAMA3_ENGINES:
+        signature["drama3_reference_tuning"] = normalize_reference_tuning(state.get("drama3_reference_tuning", {}).get(speaker_id, {}))
     if profile.get("pronunciation_enabled", True) is False:
         signature["pronunciation_enabled"] = False
     source_sample_speaker_id = profile.get("source_sample_speaker_id")
@@ -2587,6 +2658,8 @@ def save_package_release(release: dict[str, Any]) -> None:
 
 def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
     package_audio_source(payload.get("audio_source", "active"))
+    if not isinstance(payload.get("nameless_preview", False), bool):
+        raise HTTPException(400, "Opcja głośniczka musi być wartością logiczną.")
     version = payload.get("version", "0.1.0")
     notes = payload.get("notes", "")
     release_type = payload.get("release_type", "full")
@@ -2614,7 +2687,7 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail="Wydanie bazowe ma nieprawidłowy numer wersji.")
         if tuple(map(int, version.split("."))) <= tuple(map(int, base_version.split("."))):
             raise HTTPException(status_code=400, detail="Wersja aktualizacji musi być wyższa od wersji bazowej.")
-    return {"version": version, "notes": notes.strip(), "release_type": release_type, "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None, "audio_source": package_audio_source(payload.get("audio_source", "active"))}
+    return {"version": version, "notes": notes.strip(), "release_type": release_type, "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None, "audio_source": package_audio_source(payload.get("audio_source", "active")), "nameless_preview": payload.get("nameless_preview", False)}
 
 
 def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list[dict[str, Any]], state: dict[str, Any], job_id: str | None = None) -> dict[str, Any]:
@@ -2984,6 +3057,7 @@ def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dic
     for group_id, component in (("companions", 1), ("key_npcs", 2), ("side_npcs", 3), ("minor_npcs", 4)):
         write_package_component(group_id, component, rows, state, roots, job_id)
     _, _, _, tp2 = roots
+    write_nameless_component(roots, state)
     (work_dir / "setup-PST_PL_Voices.tp2").write_text("\n".join(tp2), encoding="utf-8")
 
 
@@ -3161,6 +3235,7 @@ def build_package_archive(job_id: str) -> None:
         with GENERATION_LOCK:
             check_package_build_cancelled(job_id)
             state = {**state_snapshot(), "package_audio_source": package_audio_source(job.get("audio_source", "active"))}
+            state["package_nameless_preview"] = bool(job.get("nameless_preview", False))
             rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
             readiness = package_readiness(state)
             if not readiness["ready"]:
@@ -3169,6 +3244,7 @@ def build_package_archive(job_id: str) -> None:
             record_package_job_event(job_id, f"Dane gotowe: {len(rows)} kwestii, {len(audio_snapshot)} plików audio do sprawdzenia.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
             release = {key: job[key] for key in ("version", "release_type", "base_release_id", "base_version", "notes")}
+            release["nameless_preview"] = state["package_nameless_preview"]
             release["audio_source"] = state["package_audio_source"]
             record_package_job_event(job_id, "Przygotowuję pliki instalatora WeiDU.", stage="building", current={}, completed=0)
             write_package_sources(work_dir, rows, state, job_id, release["version"])
@@ -4870,7 +4946,9 @@ def _run_hybrid_composition(job_id: str, line_id: str, cancel_event: threading.E
                 profile, reference_path, _ = profile_reference(speaker_id, state)
                 if not profile or not reference_path:
                     raise RuntimeError("Brakuje aktywnego głosu dla: " + ("narratora" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(speaker_id, {}).get("speaker_name", speaker_id)))
-                prompt_path, prompt_transcript = hifi_prompt_reference(speaker_id, profile, state)
+                prompt_path, prompt_transcript = (drama3_reference(speaker_id, profile, state)
+                                                  if engine_id in DRAMA3_ENGINES
+                                                  else hifi_prompt_reference(speaker_id, profile, state))
                 with synthesis_reference(profile, reference_path) as local_reference:
                     options = engine_generation_options(engine_id, model, speech_text_for_speaker(segment["text"], speaker_id, state), {**profile, "drama3_settings": state.get("drama3_settings", {})}, local_reference, prompt_path=prompt_path, prompt_transcript=prompt_transcript)
                     rendered = tracked_generate(model, "dialogue", options, job_id, cancel_event)
@@ -5526,6 +5604,7 @@ def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dic
             return {
                 **current,
                 "polish_text_overrides": {**current["polish_text_overrides"], strref_key: text},
+                    "legacy_approved_ids": [item_id for item_id in current.get("legacy_approved_ids", []) if item_id not in affected],
                 "acting_directions": {
                     key: value for key, value in current.get("acting_directions", {}).items()
                     if key not in affected
@@ -5788,6 +5867,8 @@ def activate_game_voice(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
     transcript = payload.get("transcript", "")
     if not isinstance(transcript, str) or len(transcript) > 4000 or not isinstance(key, str):
         raise HTTPException(400, "Sprawdź identyfikator i transkrypcję nagrania.")
+    if speaker_id == NAMELESS_PROFILE_ID and key not in {sample["id"] for sample in player_responses.nameless_samples(GAME_ROOT_AT_START)}:
+        raise HTTPException(400, "Wybierz próbkę z slotów Bezimiennego lub wgraj własny plik.")
     with game_audio_errors():
         if not any(item["id"] == key for item in game_voices.catalog(GAME_ROOT_AT_START)):
             raise HTTPException(404, "Brak nagrania w polskim archiwum gry.")
@@ -5798,6 +5879,7 @@ def activate_game_voice(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         profile = {
             "kind": "game_pl", "source": "game_pl", "game_resref": key, "label": key,
             "reference_language": "pl", "transcript": transcript.strip(),
+            **{name: current[name] for name in ("hifi_prompt_sample_id", "pronunciation_enabled") if name in current},
             "controls": voice_controls_for_speaker(speaker_id, current.get("controls")),
         }
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
@@ -6608,21 +6690,326 @@ def voice_profile_view(speaker_id: str, include_audio_counts: bool = False) -> d
     profile_view = {**profile, "controls": voice_controls_for_speaker(speaker_id, profile.get("controls"))} if profile else None
     result = {
         "speaker_id": speaker_id,
-        "speaker_name": "Narrator" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"],
+        "speaker_name": "Narrator" if speaker_id == NARRATOR_PROFILE_ID else "Bezimienny" if speaker_id == NAMELESS_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"],
         "voice_reference": profile_view,
+        "drama3_reference_tuning": normalize_reference_tuning(state.get("drama3_reference_tuning", {}).get(speaker_id, {})),
         "reference_audit": reference_audit(speaker_id, profile, path),
         "transcript": transcript or "",
         "reference_language": profile.get("reference_language", "en") if profile else "en",
         "profile_is_custom": bool(profile and not profile.get("uses_default_reference")),
-        "suggested_sample_text": suggested_voice_sample_text(speaker_id, LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER[speaker_id]),
+        "suggested_sample_text": suggested_voice_sample_text(speaker_id, LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER.get(speaker_id, [])),
         "audio_url": f"/api/media/voice/{speaker_id}" if path else None,
         "voice_samples": samples_for_character(speaker_id),
         "hifi_prompt_sample_id": (state["voice_profiles"].get(speaker_id) or {}).get("hifi_prompt_sample_id"),
         "pronunciation_enabled": (state["voice_profiles"].get(speaker_id) or {}).get("pronunciation_enabled", True),
     }
-    if include_audio_counts and speaker_id != NARRATOR_PROFILE_ID:
+    if include_audio_counts and speaker_id in LINES_BY_CHARACTER:
         result["audio_counts"] = counts_for_lines(LINES_BY_CHARACTER[speaker_id], state)
     return result
+
+
+def nameless_rows() -> dict[int, dict]:
+    try:
+        return player_responses.catalog_for_root(GAME_ROOT_AT_START)
+    except (OSError, ValueError, struct.error) as error:
+        raise HTTPException(503, "Nie można odczytać katalogu odpowiedzi gry.") from error
+
+
+def nameless_record_path(strref: int, version: str) -> Path:
+    if strref < 0 or not re.fullmatch(r"[a-f0-9]{32}", version):
+        raise HTTPException(400, "Nieprawidłowa wersja odpowiedzi.")
+    return STATE_PATH.parent / "nameless-audio" / str(strref) / f"{version}.wav"
+
+
+def nameless_voice_signature(state: dict) -> str:
+    signature = voice_profile_signature(NAMELESS_PROFILE_ID, state)
+    return hashlib.sha256(json.dumps(signature, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+@app.put("/api/nameless/direction/{strref}")
+def set_nameless_direction(strref: int, payload: dict = Body(...)) -> dict:
+    if strref not in nameless_rows():
+        raise HTTPException(404, "Nie znaleziono odpowiedzi.")
+    intent, delivery = payload.get("intent", "neutral"), payload.get("delivery", "neutral")
+    instruction = payload.get("custom_instruction", "")
+    if not isinstance(intent, str) or not isinstance(delivery, str) or intent not in ACTING_INTENTS or delivery not in ACTING_DELIVERIES or not isinstance(instruction, str) or len(instruction) > MAX_ACTING_INSTRUCTION:
+        raise HTTPException(400, "Nieprawidłowe ustawienia wykonania.")
+    direction = {"intent": intent, "delivery": delivery, "custom_instruction": instruction}
+    update_state(lambda current: {**current, "nameless_directions": {**current.get("nameless_directions", {}), str(strref): direction}})
+    return direction
+
+
+def nameless_direction(state: dict, strref: int) -> dict:
+    return state.get("nameless_directions", {}).get(str(strref), {})
+
+
+@app.get("/api/nameless/responses")
+def list_nameless_responses(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", offset: int = 0, limit: int = 50) -> dict:
+    if offset < 0 or not 1 <= limit <= 100 or status not in {"all", "missing", "review", "approved", "uncertain"}:
+        raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
+    rows = nameless_rows()
+    snapshot = state_snapshot()
+    records = snapshot.get("nameless_responses", {})
+    engine = snapshot.get("tts_engine", "voxcpm2")
+    filtered = []
+    for ref, row in rows.items():
+        versions = records.get(str(ref), [])
+        matching = [v for v in versions if v.get("engine") == engine]
+        current = next((v for v in reversed(matching) if v.get("approved")), None)
+        state = "approved" if current else "review" if matching else "missing"
+        if status != "all" and (status == "uncertain" and not (row["shared_with_npc"] or row.get("uncertain_context")) or status != "uncertain" and state != status):
+            continue
+        if speaker and not any(speaker.casefold() in name.casefold() for ctx in row["contexts"] for name in ctx["speakers"]):
+            continue
+        if dialogue and not any(dialogue.casefold() in ctx["dialogue"].casefold() for ctx in row["contexts"]):
+            continue
+        if query and query.casefold() not in f"{ref} {row['polish']} {row['english']}".casefold():
+            continue
+        filtered.append({**row, "status": state, "direction": nameless_direction(snapshot, ref), "versions": [{**v, "audio_url": f"/api/nameless/audio/{ref}/{v['id']}"} for v in versions]})
+    filtered.sort(key=lambda row: row["strref"])
+    return {"total": len(filtered), "items": filtered[offset:offset + limit]}
+
+
+@app.get("/api/nameless/samples")
+def list_nameless_samples() -> dict:
+    try:
+        return {"items": [{**sample, "audio_url": f"/api/game-voices/{sample['id']}/audio"}
+                          for sample in player_responses.nameless_samples(GAME_ROOT_AT_START)]}
+    except (OSError, ValueError, struct.error) as error:
+        raise HTTPException(503, "Nie można odczytać głosu Bezimiennego.") from error
+
+
+@app.get("/api/nameless/summary")
+def nameless_summary() -> dict:
+    rows = nameless_rows()
+    state = state_snapshot()
+    records = state.get("nameless_responses", {})
+    models = {engine: {"generated": 0, "approved": 0} for engine in TTS_ENGINES}
+    for versions in records.values():
+        for engine, counts in models.items():
+            matching = [v for v in versions if v.get("engine") == engine]
+            counts["generated"] += bool(matching)
+            counts["approved"] += any(v.get("approved") for v in matching)
+    return {"total": len(rows), "models": models, "active_engine": state.get("tts_engine", "voxcpm2")}
+
+
+@app.get("/api/nameless/audio/{strref}/{version}")
+def play_nameless_audio(strref: int, version: str, request: Request):
+    record = next((v for v in state_snapshot().get("nameless_responses", {}).get(str(strref), []) if v["id"] == version), None)
+    if not record:
+        raise HTTPException(404, "Nie znaleziono wersji odpowiedzi.")
+    return audio_response(nameless_record_path(strref, version), "audio/wav", request)
+
+
+@app.put("/api/nameless/review/{strref}/{version}")
+def review_nameless_audio(strref: int, version: str, payload: dict = Body(...)) -> dict:
+    approved = payload.get("approved")
+    if not isinstance(approved, bool) or not nameless_record_path(strref, version).is_file():
+        raise HTTPException(400, "Sprawdź wersję i status zatwierdzenia.")
+    def update(current):
+        records = current.get("nameless_responses", {})
+        versions = records.get(str(strref), [])
+        if not any(v["id"] == version for v in versions):
+            raise HTTPException(404, "Nie znaleziono wersji.")
+        engine = next(v["engine"] for v in versions if v["id"] == version)
+        return {**current, "nameless_responses": {**records, str(strref): [
+            {**v, "approved": approved} if v["id"] == version else {**v, "approved": False} if approved and v["engine"] == engine else v for v in versions]}}
+    update_state(update)
+    return {"ok": True}
+
+
+@app.post("/api/nameless/generate/{strref}")
+def generate_nameless_audio(strref: int, payload: dict = Body(default={})) -> dict:
+    return start_nameless_generation({"strrefs": [strref]})
+
+
+def generate_nameless_version(strref: int, cancel_event: threading.Event | None = None, run_id: str | None = None) -> dict:
+    row = nameless_rows().get(strref)
+    if not row or row["shared_with_npc"] or row["has_tokens"] or row.get("uncertain_context"):
+        raise HTTPException(409, "Odpowiedź wymaga ręcznego rozstrzygnięcia kontekstu lub zmiennych.")
+    try:
+        if cancel_event and cancel_event.is_set():
+            raise GenerationCancelled()
+        state = ensure_voice_transcript(NAMELESS_PROFILE_ID, state_snapshot())
+        profile, reference, _ = profile_reference(NAMELESS_PROFILE_ID, state)
+        if not profile or not reference:
+            raise RuntimeError("Najpierw wybierz głos Bezimiennego.")
+        engine = state.get("tts_engine", "voxcpm2")
+        if not GENERATION_LOCK.acquire(blocking=False):
+            raise HTTPException(409, "Silnik audio jest zajęty.")
+        try:
+            model = load_selected_engine()
+            with synthesis_reference(profile, reference) as wav_path:
+                prompt, transcript = (drama3_reference(NAMELESS_PROFILE_ID, profile, state) if engine in DRAMA3_ENGINES
+                                      else hifi_prompt_reference(NAMELESS_PROFILE_ID, profile, state))
+                text = speech_text_for_speaker(row["polish"], NAMELESS_PROFILE_ID, state)
+                direction = nameless_direction(state, strref)
+                options = engine_generation_options(engine, model, text, profile, wav_path, performance_instruction=acting_instruction(direction), prompt_path=prompt, prompt_transcript=transcript)
+                audio = finish_generated_audio(tracked_generate(model, "dialogue", options, cancel_event=cancel_event), model.sample_rate)
+        finally:
+            GENERATION_LOCK.release()
+        if cancel_event and cancel_event.is_set():
+            raise GenerationCancelled()
+        version = uuid.uuid4().hex
+        path = nameless_record_path(strref, version)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(path, audio, model.sample_rate, subtype="PCM_16")
+        record = {"id": version, "run_id": run_id, "engine": engine, "approved": False, "text": row["polish"],
+                  "reference_signature": nameless_voice_signature(state), "direction": nameless_direction(state, strref)}
+        def append(current):
+            records = current.get("nameless_responses", {})
+            return {**current, "nameless_responses": {**records, str(strref): [*records.get(str(strref), []), record]}}
+        update_state(append)
+        record_runtime_stats("dialogue", {"files": 1}, engine)
+        return {**record, "audio_url": f"/api/nameless/audio/{strref}/{version}"}
+    except (RuntimeError, ValueError, OSError) as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.post("/api/nameless/generate")
+def start_nameless_generation(payload: dict = Body(...)) -> dict:
+    refs = payload.get("strrefs")
+    if not isinstance(refs, list) or not refs or len(refs) > 250 or any(type(ref) is not int or ref < 0 for ref in refs):
+        raise HTTPException(400, "Wybierz od 1 do 250 odpowiedzi.")
+    refs = list(dict.fromkeys(refs))
+    rows = nameless_rows()
+    if any(ref not in rows or rows[ref]["shared_with_npc"] or rows[ref]["has_tokens"] or rows[ref].get("uncertain_context") for ref in refs):
+        raise HTTPException(409, "Lista zawiera odpowiedzi wymagające kontroli.")
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(409, "Inne zadanie jest w toku.")
+        job_id = uuid.uuid4().hex
+        event = threading.Event()
+        JOBS[job_id] = {"id": job_id, "kind": "nameless", "state": "queued", "total": len(refs),
+                        "completed": 0, "failed": 0, "current": None, "errors": [], "started_at": time(),
+                        "total_tokens": None, "completed_tokens": 0}
+        CANCEL_EVENTS[job_id] = event
+        threading.Thread(target=run_nameless_generation, args=(job_id, refs, event), daemon=True).start()
+    return {"job_id": job_id, "total": len(refs)}
+
+
+def run_nameless_generation(job_id: str, refs: list[int], event: threading.Event) -> None:
+    with JOB_LOCK:
+        JOBS[job_id] = {**JOBS[job_id], "state": "running"}
+    for ref in refs:
+        if event.is_set():
+            break
+        with JOB_LOCK:
+            JOBS[job_id] = {**JOBS[job_id], "current": {"strref": ref, "speaker": "Bezimienny"}}
+        try:
+            generate_nameless_version(ref, event, job_id)
+        except GenerationCancelled:
+            break
+        except Exception as error:
+            with JOB_LOCK:
+                job = JOBS[job_id]
+                message = str(error.detail) if isinstance(error, HTTPException) else str(error)
+                JOBS[job_id] = {**job, "failed": job["failed"] + 1, "errors": [*job["errors"], {"message": f"STRREF {ref}: {message}"}]}
+        finally:
+            with JOB_LOCK:
+                job = JOBS[job_id]
+                JOBS[job_id] = {**job, "completed": job["completed"] + 1}
+    with JOB_LOCK:
+        job = JOBS[job_id]
+        JOBS[job_id] = {**job, "state": "cancelled" if event.is_set() else "completed_with_errors" if job["failed"] else "completed", "current": None, "finished_at": time()}
+        CANCEL_EVENTS.pop(job_id, None)
+
+
+@app.get("/api/nameless/export")
+def export_nameless(audio_source: str = "voxcpm2"):
+    if audio_source not in TTS_ENGINES:
+        raise HTTPException(400, "Nieznany silnik audio.")
+    rows = nameless_rows()
+    state = state_snapshot()
+    selected = selected_nameless_audio(rows, state, audio_source)
+    if not selected:
+        raise HTTPException(409, "Brak zatwierdzonych, aktualnych odpowiedzi dla wybranego silnika.")
+    output = io.BytesIO()
+    with tempfile.TemporaryDirectory(prefix="nameless-export-") as temp, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        directory = Path(temp)
+        tp2 = ["BACKUP ~PST_Nameless/backup~", "AUTHOR ~Polski dubbing fanowski~",
+               "LANGUAGE ~Polski~ ~pl_PL~ ~PST_Nameless/tra/choices.tra~",
+               "BEGIN ~Odpowiedzi Bezimiennego~", "COPY ~PST_Nameless/audio~ ~override~",
+               "LOAD_TRA ~PST_Nameless/tra/choices.tra~"]
+        write_nameless_assets(directory / "PST_Nameless", rows, selected)
+        for path in (directory / "PST_Nameless").rglob("*"):
+            if path.is_file():
+                archive.write(path, path.relative_to(directory).as_posix())
+        tp2.extend(f"STRING_SET {ref} @{ref}" for ref, _ in sorted(selected))
+        archive.writestr("setup-PST_Nameless.tp2", "\n".join(tp2) + "\n")
+        if WEIDU_EXE.is_file():
+            archive.write(WEIDU_EXE, "setup-PST_Nameless.exe")
+    return Response(output.getvalue(), media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="PST_Nameless.zip"'})
+
+
+def selected_nameless_audio(rows: dict, state: dict, audio_source: str, version_id: str | None = None) -> list:
+    selected = []
+    signature = nameless_voice_signature(state) if state.get("nameless_responses") else None
+    for ref, versions in state.get("nameless_responses", {}).items():
+        row = rows.get(int(ref))
+        version = next((v for v in reversed(versions) if v.get("approved") and v.get("engine") == audio_source and (not version_id or v.get("run_id") == version_id)), None)
+        if not version or not row or row["shared_with_npc"] or row["has_tokens"] or row.get("uncertain_context") or version.get("text") != row["polish"] or version.get("reference_signature") != signature or version.get("direction", {}) != nameless_direction(state, int(ref)):
+            continue
+        path = nameless_record_path(int(ref), version["id"])
+        if path.is_file():
+            selected.append((int(ref), path))
+    return selected
+
+
+def write_nameless_assets(root: Path, rows: dict, selected: list) -> None:
+    audio = root / "audio"
+    tra_dir = root / "tra"
+    audio.mkdir(parents=True, exist_ok=True)
+    tra_dir.mkdir(parents=True, exist_ok=True)
+    tra = []
+    key_path = GAME_ROOT_AT_START / "chitin.key"
+    key = key_path.read_bytes()
+    _, count, _, offset = struct.unpack_from("<IIII", key, 8)
+    existing = {name.rstrip(b"\0").decode("ascii").upper() for name, kind, _ in
+                game_voices._records(key, offset, count, "<8sHI") if kind == 4}
+    override = GAME_ROOT_AT_START / "override"
+    if override.is_dir():
+        existing.update(path.stem.upper() for path in override.iterdir() if path.suffix.casefold() == ".wav")
+    for ref, source in sorted(selected):
+        name = f"PN{ref:06X}"
+        if len(name) != 8:
+            raise HTTPException(409, "StrRef przekracza zakres nazwy zasobu.")
+        if name in existing:
+            raise HTTPException(409, f"Kolizja zasobu audio {name}.")
+        convert_game_audio(source, audio / (name + ".wav"))
+        text = rows[ref]["polish"].replace("~", "~~")
+        tra.append(f"@{ref} = ~{text}~ [{name}]")
+    (tra_dir / "choices.tra").write_text("\n".join(tra) + "\n", encoding="utf-8")
+
+
+def write_nameless_component(roots: tuple, state: dict) -> None:
+    if not state.get("nameless_responses"):
+        if state.get("package_nameless_preview"):
+            raise RuntimeError("Głośniczki wymagają zatwierdzonych odpowiedzi Bezimiennego.")
+        return
+    _, tra_root, _, tp2 = roots
+    rows = nameless_rows()
+    source = state.get("package_audio_source", "active")
+    engine, version = split_model_source(source)
+    if engine == "active":
+        engine = state.get("tts_engine", "voxcpm2")
+    selected = selected_nameless_audio(rows, state, engine, version)
+    if not selected:
+        if state.get("package_nameless_preview"):
+            raise RuntimeError("Brak aktualnych zatwierdzonych odpowiedzi Bezimiennego dla wybranego źródła.")
+        return
+    _, _, work_dir, _ = roots
+    npc_names = {path.stem.upper() for path in (work_dir / "PST_PL_Voices/audio").rglob("*") if path.is_file()}
+    if any(f"PN{ref:06X}" in npc_names for ref, _ in selected):
+        raise RuntimeError("Kolizja nazwy audio Bezimiennego z komponentem NPC.")
+    write_nameless_assets(tra_root.parent.parent / "nameless", rows, selected)
+    tp2.extend(["BEGIN ~Odpowiedzi Bezimiennego~", "COPY ~PST_PL_Voices/nameless/audio~ ~override~",
+                "LOAD_TRA ~PST_PL_Voices/nameless/tra/choices.tra~",
+                *(f"STRING_SET {ref} @{ref}" for ref, _ in sorted(selected)), ""])
+    if state.get("package_nameless_preview"):
+        preview_path = tra_root.parent.parent / "nameless" / "M_PNPRV.lua"
+        preview_path.write_text(nameless_preview.preview_lua([ref for ref, _ in selected]), encoding="utf-8")
+        tp2.extend([*nameless_preview.menu_patch_lines("PST_PL_Voices/nameless", [ref for ref, _ in selected]), ""])
 
 
 def pronunciation_preview(line_id: str) -> dict[str, Any]:
@@ -6640,7 +7027,9 @@ def pronunciation_preview(line_id: str) -> dict[str, Any]:
         transformed.append(speech_text)
         applied_ids.extend(rule_id for rule_id in rule_ids if rule_id not in applied_ids)
     tts_text = " ".join(filter(None, (clean_target_tts_text(segment) for segment in transformed)))
-    return {"line_id": line_id, "source_text": source_text, "speech_text": tts_text, "applied_rules": applied_ids}
+    return {"line_id": line_id, "source_text": source_text, "speech_text": tts_text, "applied_rules": applied_ids,
+            "segments": [{"text": text, "speaker_id": segment.get("speaker_id", NARRATOR_PROFILE_ID)}
+                         for text, segment in zip(transformed, segments)]}
 
 
 @app.get("/api/polish-lexicon")
@@ -6897,7 +7286,9 @@ def render_drama3_pilot(line: dict[str, Any], state: dict[str, Any], model: Dram
         profile, reference, _ = profile_reference(speaker, state)
         if not profile or not reference:
             raise ValueError(f"Brak próbki dla {speaker}.")
-        prompt, transcript = hifi_prompt_reference(speaker, profile, state)
+        prompt, transcript = (drama3_reference(speaker, profile, state)
+                              if model.engine_id in DRAMA3_ENGINES
+                              else hifi_prompt_reference(speaker, profile, state))
         if references is not None:
             source = prompt or reference
             with source.open("rb") as stream:
@@ -7083,8 +7474,11 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
     profile, reference_path, _ = profile_reference(speaker_id)
     if not profile or not reference_path:
         raise HTTPException(status_code=400, detail="Wgraj czystą próbkę głosu WAV, OGG lub FLAC przed wygenerowaniem podglądu.")
-    if state_snapshot().get("tts_engine", "voxcpm2") == "reverb" and not clean_tts_text(str(profile.get("transcript", ""))):
-        raise HTTPException(status_code=400, detail="Reverb wymaga dokładnej transkrypcji próbki referencyjnej.")
+    try:
+        state = ensure_voice_transcript(speaker_id, state_snapshot())
+        profile, reference_path, _ = profile_reference(speaker_id, state)
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     with JOB_LOCK:
         state = state_snapshot()
         latest_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or profile
@@ -7118,7 +7512,9 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
             model = load_selected_engine()
             current_profile = {**profile, "controls": controls, "drama3_settings": state_snapshot().get("drama3_settings", {})}
             with synthesis_reference(current_profile, reference_path) as wav_path:
-                prompt_path, prompt_transcript = hifi_prompt_reference(speaker_id, current_profile, state_snapshot())
+                prompt_path, prompt_transcript = (drama3_reference(speaker_id, current_profile, state_snapshot())
+                                                  if model.engine_id in DRAMA3_ENGINES
+                                                  else hifi_prompt_reference(speaker_id, current_profile, state_snapshot()))
                 speech_text = speech_text_for_speaker(text, speaker_id, state_snapshot())
                 options = engine_generation_options(model.engine_id, model, speech_text, current_profile, wav_path, preview=preview, prompt_path=prompt_path, prompt_transcript=prompt_transcript)
                 audio = finish_generated_audio(tracked_generate(model, "sample", options), model.sample_rate)
@@ -7134,7 +7530,7 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
         temporary = destination.with_name(destination.stem + ".tmp.wav")
         sf.write(temporary, audio, model.sample_rate, subtype="PCM_16", format="WAV")
         temporary.replace(destination)
-        record_runtime_stats("sample", {"files": 1})
+        record_runtime_stats("sample", {"files": 1}, model.engine_id)
         sample = {"id": sample_id, "text": text, "language": "pl", "engine_id": model.engine_id, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls, "preview": preview, "generation_seconds": round(perf_counter() - started_at, 1)}
         def append_sample(state: dict[str, Any]) -> dict[str, Any]:
             return {
@@ -7147,7 +7543,7 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
     finally:
         if generation_lock_acquired:
             GENERATION_LOCK.release()
-        record_runtime_stats("sample", {"task_seconds": perf_counter() - started_at})
+        record_runtime_stats("sample", {"task_seconds": perf_counter() - started_at}, locals().get("model").engine_id if locals().get("model") else None)
 
 
 @app.post("/api/voices/{speaker_id}/samples/design")
@@ -7184,7 +7580,7 @@ def design_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
             **current,
             "voice_samples": {**current["voice_samples"], speaker_id: [*current["voice_samples"].get(speaker_id, []), sample]},
         })
-        record_runtime_stats("sample", {"files": 1})
+        record_runtime_stats("sample", {"files": 1}, model.engine_id)
         set_voice_design_progress(progress_id, "complete", "Próbka utworzona; poprzedni stan silnika przywrócony.", active=False)
         return {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio"}
     except HTTPException:
@@ -7199,7 +7595,7 @@ def design_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
         set_voice_design_progress(progress_id, "error", str(error), active=False)
         raise HTTPException(status_code=500, detail=f"Nie udało się zaprojektować próbki głosu VoxCPM2: {error}") from error
     finally:
-        record_runtime_stats("sample", {"task_seconds": perf_counter() - started_at})
+        record_runtime_stats("sample", {"task_seconds": perf_counter() - started_at}, locals().get("model").engine_id if locals().get("model") else None)
 
 
 def validate_voice_design_request(speaker_id: str, payload: dict[str, Any]) -> tuple[str, str]:
@@ -7443,6 +7839,66 @@ def confirm_voice_sample_transcript(speaker_id: str, sample_id: str, payload: di
     return {"speaker_id": speaker_id, "sample_id": sample_id, "transcript": transcript.strip(), "language": language, "transcript_verified": True}
 
 
+SAMPLE_TRANSCRIPTION_LOCK = threading.Lock()
+
+
+@app.post("/api/voices/{speaker_id}/samples/{sample_id}/transcript/suggest")
+def suggest_voice_sample_transcript(speaker_id: str, sample_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    sample = next((item for item in state_snapshot()["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
+    if not sample:
+        raise HTTPException(status_code=404, detail="Nie znaleziono próbki głosu.")
+    language = reference_language({"reference_language": payload.get("language", sample.get("language", "en"))})
+    root = VOICE_SAMPLE_DIR.resolve()
+    folder = root / speaker_id
+    path = folder / f"{sample_id}.wav"
+    if folder.is_symlink() or path.is_symlink() or folder.resolve().parent != root or path.resolve().parent != folder.resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono pliku próbki.")
+    runtime = _asr_runtime()
+    if not runtime.status().get("ready"):
+        raise HTTPException(status_code=409, detail="Zainstaluj lokalny model Whisper w zakładce Modele lokalne.")
+    if not SAMPLE_TRANSCRIPTION_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Trwa już transkrypcja próbki. Spróbuj po jej zakończeniu.")
+    try:
+        audio = sample_transcription_audio(path)
+        result = runtime.transcribe(audio, language=language)
+    except OverflowError as error:
+        raise HTTPException(status_code=413, detail="Próbka przekracza limit rozmiaru lub długości transkrypcji.") from error
+    except (OSError, ValueError, RuntimeError) as error:
+        LOGGER.exception("Nie udało się rozpoznać próbki %s.", sample_id)
+        raise HTTPException(status_code=422, detail="Nie udało się rozpoznać próbki lokalnym Whisper.") from error
+    finally:
+        SAMPLE_TRANSCRIPTION_LOCK.release()
+    text = str(result.get("text", "")).strip()
+    if not text or len(text) > 4000:
+        raise HTTPException(status_code=422, detail="Whisper nie zwrócił transkrypcji w obsługiwanym rozmiarze.")
+    return {"text": text, "language": language, "confirmed": False, "source": "local-whisper"}
+
+
+def sample_transcription_audio(path: Path) -> bytes:
+    """Prepare bounded mono audio for Whisper, including longer library imports."""
+    if path.stat().st_size > MAX_UPLOAD_BYTES:
+        raise OverflowError("Próbka przekracza 50 MB.")
+    with sf.SoundFile(path) as source:
+        if not 8000 <= source.samplerate <= 96000 or not 1 <= source.channels <= 2 or source.frames <= 0:
+            raise ValueError("Nieprawidłowy format próbki.")
+        if source.frames / source.samplerate > 480:
+            raise OverflowError("Próbka przekracza 8 minut.")
+        import numpy as np
+        audio = source.read(dtype="float32", always_2d=True).mean(axis=1)
+        rate = source.samplerate
+    if not np.isfinite(audio).all():
+        raise ValueError("Próbka zawiera nieprawidłowe wartości audio.")
+    if rate != 16000:
+        from scipy.signal import resample_poly
+        divisor = math.gcd(rate, 16000)
+        audio = resample_poly(audio, 16000 // divisor, rate // divisor)
+    output = io.BytesIO()
+    sf.write(output, audio, 16000, format="WAV", subtype="PCM_16")
+    return output.getvalue()
+
+
 @app.post("/api/voices/{speaker_id}/transcript/suggest")
 def suggest_voice_reference_transcript(speaker_id: str) -> dict[str, Any]:
     if not valid_voice_profile_id(speaker_id):
@@ -7451,21 +7907,67 @@ def suggest_voice_reference_transcript(speaker_id: str) -> dict[str, Any]:
     if not profile or not reference_path or not reference_path.is_file():
         raise HTTPException(status_code=404, detail="Najpierw wybierz plik referencyjny dla tej postaci.")
     if profile.get("reference_language", "pl") != "pl":
-        raise HTTPException(status_code=409, detail="Lokalny Whisper w tej aplikacji rozpoznaje polski dubbing. Dla tej próbki wpisz transkrypcję ręcznie.")
-    if reference_path.stat().st_size > hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES:
-        raise HTTPException(status_code=413, detail="Plik referencyjny przekracza limit lokalnego Whisper.")
-    asr_status = _asr_runtime().status()
-    if not asr_status.get("ready"):
-        raise HTTPException(status_code=409, detail="Lokalny Whisper nie jest zainstalowany. Zainstaluj model w zakładce Dubbing hybrydowy albo wpisz transkrypcję ręcznie.")
+        raise HTTPException(status_code=409, detail="Wybierz polski język próbki lub wpisz transkrypcję ręcznie.")
+    runtime = _asr_runtime()
+    if not runtime.status().get("ready"):
+        raise HTTPException(status_code=409, detail="Zainstaluj lokalny model Whisper w zakładce Modele lokalne.")
+    if not SAMPLE_TRANSCRIPTION_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Trwa już transkrypcja próbki. Spróbuj po jej zakończeniu.")
     try:
-        suggestion = _asr_runtime().transcribe(reference_path.read_bytes())
+        with synthesis_reference(profile, reference_path) as audio_path:
+            reference_audio = sample_transcription_audio(audio_path)
+        suggestion = runtime.transcribe(reference_audio, language="pl")
+    except OverflowError as error:
+        raise HTTPException(status_code=413, detail="Próbka przekracza 50 MB lub 8 minut. Wytnij krótszy fragment.") from error
     except Exception as error:
         LOGGER.exception("Whisper nie rozpoznał próbki referencyjnej postaci %s.", speaker_id)
         raise HTTPException(status_code=500, detail=f"Nie udało się rozpoznać próbki lokalnym Whisper: {error}") from error
+    finally:
+        SAMPLE_TRANSCRIPTION_LOCK.release()
     text = str(suggestion.get("text", "")).strip()
-    if not text:
+    if not text or len(text) > 4000:
         raise HTTPException(status_code=422, detail="Whisper nie rozpoznał słów w próbce. Wpisz transkrypcję ręcznie.")
     return {"speaker_id": speaker_id, "text": text, "language": "pl", "confirmed": False, "source": "local-whisper"}
+
+
+def ensure_voice_transcript(speaker_id: str, state: dict[str, Any]) -> dict[str, Any]:
+    profile, path, transcript = profile_reference(speaker_id, state)
+    if not profile or not path:
+        raise RuntimeError(f"Brak próbki głosu: {speaker_id}.")
+    if str(transcript or "").strip():
+        return state
+    language = profile.get("reference_language", "pl")
+    runtime = _asr_runtime()
+    if not runtime.status().get("ready"):
+        raise RuntimeError("Brak lokalnego Whispera. Zainstaluj model ASR lub wpisz transkrypcję próbki: " + speaker_id)
+    # Whisper uses the same GPU. Release TTS before loading ASR; the ASR runtime
+    # acquires GENERATION_LOCK itself during transcription.
+    if not GENERATION_LOCK.acquire(blocking=False):
+        raise RuntimeError("Silnik audio jest zajęty. Poczekaj na zakończenie operacji.")
+    try:
+        if TTS_MODEL is not None:
+            set_model_status("unloading", engine_id=TTS_MODEL.engine_id)
+            release_tts_model()
+            set_model_status("unloaded", engine_id=state.get("tts_engine", "voxcpm2"), loaded_at=None, device=None)
+    finally:
+        GENERATION_LOCK.release()
+    with synthesis_reference(profile, path) as audio_path:
+        try:
+            audio = audio_path.read_bytes() if audio_path.stat().st_size <= hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES else sample_transcription_audio(audio_path)
+        except OverflowError as error:
+            raise RuntimeError("Próbka przekracza 50 MB lub 8 minut: " + speaker_id) from error
+        result = runtime.transcribe(audio, language=language)
+    text = str(result.get("text", "")).strip()
+    if not text or len(text) > 4000:
+        raise RuntimeError("Whisper nie zwrócił poprawnej transkrypcji próbki: " + speaker_id)
+
+    def persist(current: dict[str, Any]) -> dict[str, Any]:
+        latest, latest_path, latest_text = profile_reference(speaker_id, current)
+        if not latest or latest_path != path or (latest_text or "").strip() or latest.get("kind") != profile.get("kind") or latest.get("game_resref") != profile.get("game_resref"):
+            raise RuntimeError("Próbka zmieniła się podczas transkrypcji: " + speaker_id)
+        return {**current, "voice_profiles": {**current["voice_profiles"], speaker_id: {**latest, "transcript": text}}}
+
+    return update_state(persist)
 
 
 @app.post("/api/voices/{speaker_id}/samples/{sample_id}/activate")
@@ -7610,7 +8112,10 @@ def review_line(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, 
         def transform(current: dict[str, Any]) -> dict[str, Any]:
             approved_ids = set(current["approved_ids"])
             approved_ids.add(line_id) if payload["approved"] else approved_ids.discard(line_id)
-            return {**current, "approved_ids": sorted(approved_ids)}
+            legacy_ids = set(current.get("legacy_approved_ids", []))
+            if legacy_model_audio(line, current.get("tts_engine", "voxcpm2"), current):
+                legacy_ids.add(line_id) if payload["approved"] else legacy_ids.discard(line_id)
+            return {**current, "approved_ids": sorted(approved_ids), "legacy_approved_ids": sorted(legacy_ids)}
 
         updated = update_state(transform)
         approved_now = line_id in updated["approved_ids"]
@@ -7674,7 +8179,13 @@ def review_lines_bulk(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
             and LINE_JOB_STATUS.get(line["id"]) not in {"queued", "generating"}
             and has_saved_generated_audio(line, current)
         }
-        updated = update_state(lambda current: {**current, "approved_ids": sorted(set(current["approved_ids"]) | eligible_ids)})
+        def approve_scope(current: dict[str, Any]) -> dict[str, Any]:
+            legacy = {line_id for line_id in eligible_ids
+                      if legacy_model_audio(LINE_BY_ID[line_id], current.get("tts_engine", "voxcpm2"), current)}
+            return {**current, "approved_ids": sorted(set(current["approved_ids"]) | eligible_ids),
+                    "legacy_approved_ids": sorted(set(current.get("legacy_approved_ids", [])) | legacy)}
+
+        updated = update_state(approve_scope)
         for line in candidate_lines:
             if line["id"] in eligible_ids:
                 review_model_audio(line, True, updated)
@@ -7704,8 +8215,6 @@ def _start_generation(payload: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail="Generowanie, konwersja lub kompilacja już trwa.")
         requested_ids = payload.get("ids")
         state = state_snapshot()
-        if state.get("tts_engine") in DRAMA3_ENGINES:
-            raise HTTPException(status_code=409, detail="Drama 3 jest w pilotażu. Użyj porównania wariantów w szczegółach pojedynczej kwestii.")
         if requested_ids is None or requested_ids == []:
             requested_ids = state["selected_ids"]
         if not isinstance(requested_ids, list) or not requested_ids:
@@ -7734,21 +8243,6 @@ def _start_generation(payload: dict[str, Any]) -> dict[str, Any]:
         if unavailable:
             names = ["narratora" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"] for speaker_id in unavailable]
             raise HTTPException(status_code=400, detail="Brakuje próbek głosu dla: " + ", ".join(names) + ". Ustaw profil w zakładce Ustawienia głosów.")
-        if state.get("tts_engine", "voxcpm2") == "reverb":
-            missing_transcripts = [
-                speaker_id for speaker_id in sorted(required_speakers)
-                if not clean_tts_text(str((profile_reference(speaker_id, state)[0] or {}).get("transcript", "")))
-            ]
-            if missing_transcripts:
-                names = ["narratora" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"] for speaker_id in missing_transcripts]
-                raise HTTPException(status_code=400, detail="Reverb wymaga dokładnej transkrypcji próbek dla: " + ", ".join(names) + ". Uzupełnij transkrypcję w ustawieniach głosu.")
-
-        eligible_ids = {line["id"] for line in eligible}
-        update_state(lambda current: {
-            **current,
-            "approved_ids": [line_id for line_id in current["approved_ids"] if line_id not in eligible_ids],
-        })
-
         job_id = uuid.uuid4().hex
         JOBS[job_id] = {"id": job_id, "state": "queued", "total": len(eligible), "completed": 0, "failed": 0, "current": None, "errors": [], "started_at": time(), "total_tokens": None, "completed_tokens": 0}
         cancel_event = threading.Event()
@@ -7825,11 +8319,22 @@ def server_logs(request: Request, limit: int = Query(default=50, ge=1, le=100)) 
 def set_model_status(status: str, **values: Any) -> None:
     global MODEL_STATUS
     with MODEL_STATE_LOCK:
-        MODEL_STATUS = {**MODEL_STATUS, **values, "status": status}
+        progress = {}
+        if status == "loading" and MODEL_STATUS.get("status") != "loading":
+            progress = {"load_progress": 0, "load_stage": "Przygotowanie modelu"}
+        elif status == "loaded":
+            progress = {"load_progress": 100, "load_stage": "Model gotowy"}
+        elif status in {"error", "unloaded", "unloading"}:
+            progress = {"load_progress": None, "load_stage": None}
+        MODEL_STATUS = {**MODEL_STATUS, **progress, **values, "status": status}
 
 
-def record_runtime_stats(category: str, updates: dict[str, int | float]) -> None:
-    global RUNTIME_STATS, SESSION_STATS
+def model_loading_stage(percent: int, stage: str) -> None:
+    set_model_status("loading", load_progress=percent, load_stage=stage)
+
+
+def record_runtime_stats(category: str, updates: dict[str, int | float], engine_id: str | None = None) -> None:
+    global RUNTIME_STATS, SESSION_STATS, ENGINE_STATS, ENGINE_SESSION_STATS
     prefix = category + "_"
     with RUNTIME_STATS_LOCK:
         deltas = {prefix + key: value for key, value in updates.items()}
@@ -7841,6 +8346,18 @@ def record_runtime_stats(category: str, updates: dict[str, int | float]) -> None
             **SESSION_STATS,
             **{key: SESSION_STATS.get(key, 0) + value for key, value in deltas.items()},
         }
+        if engine_id in TTS_ENGINES:
+            previous = ENGINE_STATS.get(engine_id, {})
+            session = ENGINE_SESSION_STATS.get(engine_id, {})
+            ENGINE_STATS = {**ENGINE_STATS, engine_id: {**previous, **{key: previous.get(key, 0) + value for key, value in deltas.items()}}}
+            ENGINE_SESSION_STATS = {**ENGINE_SESSION_STATS, engine_id: {**session, **{key: session.get(key, 0) + value for key, value in deltas.items()}}}
+            try:
+                ENGINE_STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
+                engine_tmp = ENGINE_STATS_PATH.with_suffix(".tmp")
+                engine_tmp.write_text(json.dumps(ENGINE_STATS, ensure_ascii=False, indent=2), encoding="utf-8")
+                engine_tmp.replace(ENGINE_STATS_PATH)
+            except OSError as error:
+                LOGGER.error("Nie można zapisać statystyk silnika: %s", error)
         temporary_path = RUNTIME_STATS_PATH.with_suffix(".tmp")
         try:
             RUNTIME_STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -7868,7 +8385,7 @@ def tracked_generate(
         else:
             audio = model.generate(cancel_event=cancel_event, **options) if cancel_event is not None and isinstance(model, (OmniVoiceAdapter, Drama3Adapter)) else model.generate(**options)
     except Exception as error:
-        record_runtime_stats(category, {"seconds": perf_counter() - started_at, "calls": 1, "failures": 1})
+        record_runtime_stats(category, {"seconds": perf_counter() - started_at, "calls": 1, "failures": 1}, getattr(model, "engine_id", None))
         if isinstance(model, OmniVoiceAdapter) and not model.loaded:
             release_tts_model()
             cancelled = cancel_event is not None and cancel_event.is_set()
@@ -7881,7 +8398,7 @@ def tracked_generate(
             )
         raise
     audio_seconds = len(audio) / float(model.sample_rate)
-    record_runtime_stats(category, {"seconds": perf_counter() - started_at, "audio_seconds": audio_seconds, "calls": 1})
+    record_runtime_stats(category, {"seconds": perf_counter() - started_at, "audio_seconds": audio_seconds, "calls": 1}, getattr(model, "engine_id", None))
     return audio
 
 
@@ -7898,15 +8415,34 @@ def finish_generated_audio(audio: Any, sample_rate: int) -> Any:
     return numpy.concatenate((samples[:-fade_samples], samples[-fade_samples:] * fade, tail_silence))
 
 
+def summarize_engine_stats(values: dict[str, Any]) -> dict[str, Any]:
+    inference = values.get("dialogue_seconds", 0) + values.get("sample_seconds", 0)
+    audio = values.get("dialogue_audio_seconds", 0) + values.get("sample_audio_seconds", 0)
+    return {
+        "measured": bool(values),
+        "dialogue_files": values.get("dialogue_files", 0), "sample_files": values.get("sample_files", 0),
+        "failures": values.get("dialogue_failures", 0) + values.get("sample_failures", 0),
+        "inference_seconds": inference, "audio_seconds": audio,
+        "task_seconds": values.get("dialogue_task_seconds", 0) + values.get("sample_task_seconds", 0),
+        "real_time_factor": inference / audio if audio else None,
+        "scope": "od rozpoczęcia pomiaru dla silnika",
+    }
+
+
 def runtime_snapshot() -> dict[str, Any]:
     global GPU_STATS_CACHE, GPU_STATS_CACHE_AT
     now = time()
     with MODEL_STATE_LOCK:
         model = {**MODEL_STATUS}
-    gpu = runtime_gpu_snapshot(model.get("status") == "loaded")
+    selected_engine = state_snapshot().get("tts_engine", "voxcpm2")
+    gpu = runtime_gpu_snapshot(model.get("status") == "loaded" and selected_engine in {"voxcpm2", "reverb"})
+    if model.get("status") == "loaded" and selected_engine not in {"voxcpm2", "reverb"}:
+        gpu = external_gpu_snapshot()
     with RUNTIME_STATS_LOCK:
         totals = {**RUNTIME_STATS}
         session = {**SESSION_STATS}
+        engine_totals = dict(ENGINE_STATS.get(selected_engine, {}))
+        engine_session = dict(ENGINE_SESSION_STATS.get(selected_engine, {}))
     inference_seconds = totals["dialogue_seconds"] + totals["sample_seconds"]
     audio_seconds = totals["dialogue_audio_seconds"] + totals["sample_audio_seconds"]
     task_seconds = totals["dialogue_task_seconds"] + totals["sample_task_seconds"]
@@ -7918,7 +8454,6 @@ def runtime_snapshot() -> dict[str, Any]:
     except OSError as error:
         LOGGER.error("Nie można odczytać wersji aplikacji %s: %s", VERSION_PATH, error)
         version = "nieznana"
-    selected_engine = state_snapshot().get("tts_engine", "voxcpm2")
     return {
         "version": version,
         "capabilities": {"generation_recovery": True},
@@ -7926,6 +8461,8 @@ def runtime_snapshot() -> dict[str, Any]:
         "server_uptime_seconds": max(0, now - APP_STARTED_AT),
         "model": {**model, "uptime_seconds": max(0, now - model["loaded_at"]) if model.get("status") == "loaded" and model.get("loaded_at") else 0},
         "gpu": gpu,
+        "engine_synthesis": summarize_engine_stats(engine_totals),
+        "engine_session_synthesis": summarize_engine_stats(engine_session),
         "synthesis": {
             "dialogue_files": totals["dialogue_files"], "sample_files": totals["sample_files"],
             "dialogue_calls": totals["dialogue_calls"], "sample_calls": totals["sample_calls"],
@@ -7942,6 +8479,34 @@ def runtime_snapshot() -> dict[str, Any]:
             "real_time_factor": session_inference_seconds / session_audio_seconds if session_audio_seconds else None,
         },
     }
+
+
+def external_gpu_snapshot() -> dict[str, Any]:
+    unavailable = {"available": False, "name": None, "total_bytes": None, "free_bytes": None,
+                   "allocated_bytes": None, "reserved_bytes": None, "error": "Brak odczytu nvidia-smi."}
+    global EXTERNAL_GPU_STATS, EXTERNAL_GPU_STATS_AT
+    with GPU_STATS_LOCK:
+        now = perf_counter()
+        if now - EXTERNAL_GPU_STATS_AT < GPU_STATS_CACHE_TTL:
+            return dict(EXTERNAL_GPU_STATS)
+        try:
+            result = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
+                                    capture_output=True, text=True, timeout=3, check=True,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            name, total, free = result.stdout.splitlines()[0].rsplit(",", 2)
+            total_bytes, free_bytes = int(total.strip()) * 1048576, int(free.strip()) * 1048576
+            data = {**unavailable, "available": True, "name": name.strip(), "total_bytes": total_bytes,
+                    "free_bytes": free_bytes, "allocated_bytes": total_bytes - free_bytes, "error": None,
+                    "scope": "cała karta GPU"}
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            data = unavailable
+        set_external_gpu_stats(data, now)
+        return data
+
+
+def set_external_gpu_stats(data: dict[str, Any], now: float) -> None:
+    global EXTERNAL_GPU_STATS, EXTERNAL_GPU_STATS_AT
+    EXTERNAL_GPU_STATS, EXTERNAL_GPU_STATS_AT = data, now
 
 
 def runtime_gpu_snapshot(model_loaded: bool) -> dict[str, Any]:
@@ -8196,6 +8761,46 @@ def get_local_model_catalog() -> dict[str, Any]:
         "cache_root": str(cache_root.resolve()),
         "models_root": str(MODEL_ROOT.resolve()),
     }
+
+
+@app.get("/api/voices/{speaker_id}/drama3-reference-tuning")
+def get_drama3_reference_tuning(speaker_id: str) -> dict[str, float]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(404, "Nie znaleziono postaci.")
+    return normalize_reference_tuning(state_snapshot().get("drama3_reference_tuning", {}).get(speaker_id, {}))
+
+
+@app.put("/api/voices/{speaker_id}/drama3-reference-tuning")
+def save_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, float]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(404, "Nie znaleziono postaci.")
+    try:
+        tuning = normalize_reference_tuning(payload)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    update_state(lambda current: {**current, "drama3_reference_tuning": {
+        **current.get("drama3_reference_tuning", {}), speaker_id: tuning}})
+    return tuning
+
+
+@app.post("/api/voices/{speaker_id}/drama3-reference-tuning/preview")
+def preview_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = Body(...)) -> Response:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(404, "Nie znaleziono postaci.")
+    try:
+        tuning = normalize_reference_tuning(payload)
+        state = state_snapshot()
+        profile, reference, _ = profile_reference(speaker_id, state)
+        if not profile or not reference:
+            raise HTTPException(404, "Brak próbki referencyjnej.")
+        prompt, _ = drama3_reference(speaker_id, profile, state)
+        with synthesis_reference({"kind": "upload"} if prompt else profile, prompt or reference) as path:
+            samples, rate = read_tuned_reference(path, tuning)
+        output = io.BytesIO()
+        sf.write(output, samples, rate, format="WAV", subtype="PCM_16")
+        return Response(output.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    except (ValueError, RuntimeError, OSError) as error:
+        raise HTTPException(400, str(error)) from error
 
 
 @app.get("/api/drama3/settings")
@@ -9015,6 +9620,7 @@ def load_voxcpm():
         os.environ.setdefault("HF_HOME", str(HF_HOME_PATH))
         set_model_status("loading", last_error=None)
         try:
+            model_loading_stage(10, "Import bibliotek i kontrola CUDA")
             import torch as torch_module
             from voxcpm import VoxCPM
 
@@ -9023,6 +9629,7 @@ def load_voxcpm():
                 raise RuntimeError("VoxCPM2 wymaga dostępnego CUDA; nie uruchamiam generowania na CPU.")
             cache_root = validate_hub_cache_root(huggingface_cache_directory(MODEL_ROOT))
             repository = "openbmb/VoxCPM2"
+            model_loading_stage(25, "Sprawdzanie lokalnych wag")
             with interprocess_file_lock(model_repository_lock_path(cache_root, repository)):
                 pinned_snapshot = _validated_hub_snapshot(cache_root, repository, VOXCPM2_REVISION)
                 with VOXCPM2_ADAPTER_LOCK:
@@ -9033,6 +9640,7 @@ def load_voxcpm():
                         if adapter_report.get("state") != "ready":
                             raise RuntimeError(f"Wybrany adapter VoxCPM2 nie jest gotowy: {adapter_report.get('error') or adapter_report.get('state')}.")
                         adapter_path = Path(str(adapter_report["path"]))
+                    model_loading_stage(45, "Wczytywanie wag i inicjalizacja GPU")
                     loaded_model = VoxCPM.from_pretrained(
                         str(pinned_snapshot),
                         load_denoiser=False,
@@ -9057,6 +9665,7 @@ def load_reverb():
         os.environ.setdefault("HF_HOME", str(HF_HOME_PATH))
         set_model_status("loading", engine_id="reverb", last_error=None)
         try:
+            model_loading_stage(10, "Import bibliotek i kontrola CUDA")
             import torch as torch_module
             from reverb_tts import TTS
 
@@ -9064,12 +9673,14 @@ def load_reverb():
             if not torch_module.cuda.is_available():
                 raise RuntimeError("Reverb-TTS wymaga dostępnego CUDA; nie uruchamiam generowania na CPU.")
             cache_root = validate_hub_cache_root(huggingface_cache_directory(MODEL_ROOT))
+            model_loading_stage(25, "Sprawdzanie lokalnych wag")
             repositories = ("software-mansion/Reverb-TTS", REVERB_CODEC_REPOSITORY)
             with ExitStack() as locks:
                 for repository in sorted(repositories):
                     locks.enter_context(interprocess_file_lock(model_repository_lock_path(cache_root, repository)))
                 reverb_snapshot = _validated_hub_snapshot(cache_root, repositories[0], REVERB_REVISION)
                 codec_snapshot = _validated_hub_snapshot(cache_root, REVERB_CODEC_REPOSITORY, REVERB_CODEC_REVISION)
+                model_loading_stage(45, "Wczytywanie wag i inicjalizacja GPU")
                 loaded_model = TTS.from_pretrained(
                     str(reverb_snapshot),
                     variant="fp16",
@@ -9102,6 +9713,12 @@ def _validated_hub_snapshot(cache_root: Path, repository: str, revision: str) ->
 
 def load_selected_engine():
     engine_id = state_snapshot().get("tts_engine", "voxcpm2")
+    # Callers hold GENERATION_LOCK. Reference transcription finishes before this point.
+    for runtime in tuple(ASR_MODEL_RUNTIMES.values()):
+        runtime.release_for_generation()
+    if TTS_MODEL is not None and TTS_MODEL.engine_id != engine_id:
+        set_model_status("unloading", engine_id=TTS_MODEL.engine_id)
+        release_tts_model()
     if engine_id in DRAMA3_ENGINES:
         return load_drama3(engine_id)
     if engine_id == "reverb":
@@ -9117,11 +9734,14 @@ def load_drama3(engine_id: str) -> Drama3Adapter:
         if isinstance(TTS_MODEL, Drama3Adapter) and TTS_MODEL.engine_id == engine_id:
             return TTS_MODEL
         variant = engine_id.rsplit("-", 1)[1]
+        model_loading_stage(20, "Sprawdzanie programu audio.cpp")
         path = drama3_model_path(MODEL_ROOT, variant)
         if not drama3_executable(ROOT).is_file():
             raise RuntimeError("Brak audio.cpp Drama 3. Zbuduj runtime według docs/plan-drama3-gguf.md.")
+        model_loading_stage(40, "Sprawdzanie sumy kontrolnej wag")
         if inspect_drama3_status(MODEL_ROOT, ROOT, variant)["state"] != "ready":
             raise RuntimeError("Wagi Drama 3 są niekompletne lub mają nieprawidłową sumę SHA-256.")
+        model_loading_stage(85, "Przygotowanie silnika Drama 3")
         TTS_MODEL = Drama3Adapter(ROOT, path, engine_id)
         set_model_status("loaded", engine_id=engine_id, loaded_at=time(), device="audio.cpp · uruchamiany na żądanie", last_error=None)
         return TTS_MODEL
@@ -9159,6 +9779,7 @@ def _load_omnivoice_locked():
         worker = OmniVoiceWorker(ROOT, OMNIVOICE_MODEL_DIR, omnivoice_python_path(), adapter_path=adapter_path, adapter_root=OMNIVOICE_ADAPTERS_DIR)
         set_model_status("loading", engine_id="omnivoice", last_error=None)
         try:
+            model_loading_stage(40, "Uruchamianie procesu OmniVoice")
             result = worker.load()
         except Exception as error:
             worker.close()
@@ -9185,6 +9806,23 @@ def run_generation(
     try:
         if cancel_event.is_set():
             raise GenerationCancelled()
+        speakers = {
+            segment.get("speaker_id", NARRATOR_PROFILE_ID)
+            for line in lines
+            for segment in line_synthesis_segments(line, line["polish_text"], engine_id)
+        }
+        for speaker in sorted(speakers):
+            if cancel_event.is_set():
+                raise GenerationCancelled()
+            with JOB_LOCK:
+                JOBS[job_id] = {**JOBS[job_id], "preparing_reference": speaker}
+            updated = ensure_voice_transcript(speaker, generation_state)
+            if speaker in updated["voice_profiles"]:
+                generation_state = {**generation_state, "voice_profiles": {
+                    **generation_state["voice_profiles"], speaker: updated["voice_profiles"][speaker],
+                }}
+        with JOB_LOCK:
+            JOBS[job_id] = {**JOBS[job_id], "preparing_reference": None}
         with GENERATION_LOCK, ExitStack() as references:
             @lru_cache(maxsize=None)
             def game_reference(key: str, archive: Path) -> Path:
@@ -9256,7 +9894,10 @@ def run_generation(
                             if engine_id == "voxcpm2" and controls["mode"] == "controlled"
                             else "",
                         )))
-                        prompt_path, prompt_transcript = hifi_prompt_reference(segment_speaker, profile or {}, generation_state)
+                        if engine_id in DRAMA3_ENGINES:
+                            prompt_path, prompt_transcript = drama3_reference(segment_speaker, profile or {}, generation_state)
+                        else:
+                            prompt_path, prompt_transcript = hifi_prompt_reference(segment_speaker, profile or {}, generation_state)
                         speech_text = speech_text_for_speaker(segment["text"], segment_speaker, generation_state)
                         options = engine_generation_options(
                             engine_id, model, speech_text, {**(profile or {}), "drama3_settings": generation_state.get("drama3_settings", {})}, reference_path,
@@ -9300,6 +9941,9 @@ def run_generation(
                             marker_temporary.write_text(json.dumps(marker_data, ensure_ascii=False), encoding="utf-8")
                             marker_temporary.replace(marker)
                             invalidate_project_audio_status_cache()
+                            update_state(lambda current: {
+                                **current, "approved_ids": [item for item in current["approved_ids"] if item != line["id"]],
+                            })
                             was_cancelled = False
                             LINE_JOB_STATUS[line["id"]] = "generated"
                             updated_job = {
@@ -9315,7 +9959,7 @@ def run_generation(
                         temporary.unlink(missing_ok=True)
                         marker_temporary.unlink(missing_ok=True)
                         raise GenerationCancelled()
-                    record_runtime_stats("dialogue", {"files": 1})
+                    record_runtime_stats("dialogue", {"files": 1}, engine_id)
                     job_elapsed = max(perf_counter() - job_started_at, 0.001)
                     average_items_per_second = index / job_elapsed
                     LOGGER.info(
@@ -9379,7 +10023,7 @@ def run_generation(
             completed = JOBS[job_id]["completed"]
             failed = JOBS[job_id]["failed"]
         LOGGER.info("Generowanie %s: %s, zakończono %s/%s kwestii, błędy %s, czas %.1f s.", job_id, state, completed, len(lines), failed, perf_counter() - job_started_at)
-        record_runtime_stats("dialogue", {"task_seconds": task_seconds})
+        record_runtime_stats("dialogue", {"task_seconds": task_seconds}, engine_id)
     except GenerationCancelled:
         with JOB_LOCK:
             for line in lines:
@@ -9389,7 +10033,7 @@ def run_generation(
             JOBS[job_id] = {**JOBS[job_id], "state": "cancelled", "current": None, "finished_at": finished_at}
             task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
         LOGGER.info("Generowanie %s: anulowano przed zapisem nieukończonego audio.", job_id)
-        record_runtime_stats("dialogue", {"task_seconds": task_seconds})
+        record_runtime_stats("dialogue", {"task_seconds": task_seconds}, engine_id)
     except Exception as error:
         with JOB_LOCK:
             finished_at = time()
@@ -9409,7 +10053,7 @@ def run_generation(
             LOGGER.info("Generowanie %s: anulowano podczas przygotowania silnika.", job_id)
         else:
             LOGGER.exception("Generowanie %s: zadanie zakończyło się błędem: %s", job_id, error)
-        record_runtime_stats("dialogue", {"task_seconds": task_seconds})
+        record_runtime_stats("dialogue", {"task_seconds": task_seconds}, engine_id)
     finally:
         with JOB_LOCK:
             CANCEL_EVENTS.pop(job_id, None)
@@ -9475,6 +10119,7 @@ def list_model_audio(line_id: str) -> dict[str, Any]:
     if not line:
         raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
     recordings = []
+    state = state_snapshot()
     for engine, label in TTS_ENGINES.items():
         record, path = read_model_audio(line, engine)
         if path:
@@ -9496,6 +10141,13 @@ def list_model_audio(line_id: str) -> dict[str, Any]:
                 "versions": versions,
                 "audio_url": f"/api/dialogues/{line_id}/model-audio/{engine}",
             })
+        elif legacy_model_audio(line, engine, state):
+            recordings.append({
+                "engine": engine, "label": label,
+                "approved": line_id in state.get("legacy_approved_ids", []),
+                "version": None, "versions": [],
+                "audio_url": f"/api/dialogues/{line_id}/model-audio/{engine}",
+            })
     return {"recordings": recordings}
 
 
@@ -9505,10 +10157,59 @@ def play_model_audio(line_id: str, engine: str, request: Request, version: str |
     if not line or engine not in TTS_ENGINES:
         raise HTTPException(status_code=404, detail="Nie znaleziono nagrania.")
     _, path = read_model_audio(line, engine, version)
+    if not path and version is None:
+        path = legacy_model_audio(line, engine, state_snapshot())
     if not path:
         raise HTTPException(status_code=404, detail="Brak nagrania wybranego modelu.")
     media_types = {".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg"}
     return audio_response(path, media_types[path.suffix.lower()], request)
+
+
+@app.delete("/api/dialogues/{line_id}/model-audio/{engine}/versions/{version}")
+def delete_model_audio_version(line_id: str, engine: str, version: str) -> dict[str, Any]:
+    line = LINE_BY_ID.get(line_id)
+    if not line or engine not in TTS_ENGINES or not re.fullmatch(r"[a-f0-9]{32}", version):
+        raise HTTPException(status_code=400, detail="Nieprawidłowa wersja nagrania.")
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie bieżącej operacji.")
+        record, path = read_model_audio(line, engine, version)
+        if not path:
+            raise HTTPException(status_code=404, detail="Nie znaleziono wersji nagrania.")
+        if record.get("approved"):
+            raise HTTPException(status_code=409, detail="Najpierw cofnij zatwierdzenie wersji.")
+        source = state_snapshot().get("package_audio_source", "active")
+        if source != "active" and split_model_source(source) == (engine, version):
+            raise HTTPException(status_code=409, detail="Ta wersja jest wybrana do paczki moda. Zmień źródło przed usunięciem.")
+        base = model_audio_record_path(line, engine)
+        current, _ = read_model_audio(line, engine)
+        if current.get("version") == version:
+            alternatives = []
+            for entry in base.parent.glob(base.stem + ".run-*.json"):
+                other_version = entry.stem.rsplit(".run-", 1)[-1]
+                other, audio = read_model_audio(line, engine, other_version)
+                if other_version != version and audio:
+                    alternatives.append(other)
+            replacement = max(alternatives, key=lambda item: item.get("created_at") or 0) if alternatives else None
+            if replacement:
+                write_model_audio_record(base, replacement)
+            else:
+                base.unlink(missing_ok=True)
+                with PROJECT_AUDIO_STATUS_LOCK:
+                    global MODEL_AUDIO_CATALOG_CACHE, MODEL_AUDIO_CATALOG_REVISION
+                    MODEL_AUDIO_CATALOG_CACHE = None
+                    MODEL_AUDIO_CATALOG_REVISION += 1
+            if state_snapshot().get("tts_engine") == engine:
+                update_state(lambda state: {**state, "approved_ids": sorted(
+                    (set(state["approved_ids"]) | {line_id}) if replacement and replacement.get("approved") else (set(state["approved_ids"]) - {line_id})
+                )})
+        base.with_name(base.stem + ".run-" + version + ".json").unlink()
+        try:
+            path.unlink()
+        except OSError as error:
+            LOGGER.warning("Nie udało się usunąć osieroconego pliku %s: %s", path, error)
+            return {"deleted": True, "cleanup_warning": "Nie udało się usunąć pliku audio z dysku."}
+    return {"deleted": True}
 
 
 @app.put("/api/dialogues/{line_id}/model-audio/{engine}/review")

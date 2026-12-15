@@ -150,6 +150,27 @@ class AsrModelRuntime:
             self._start_worker("whisper-unload", self._unload_worker)
             return {"accepted": True, "state": self._state}
 
+    def release_for_generation(self) -> None:
+        """Release idle ASR synchronously while the caller owns the GPU operation lock."""
+        with self._lock:
+            if self._busy() or self._active_transcriptions:
+                raise RuntimeError("Whisper jest zajęty. Poczekaj na zakończenie transkrypcji.")
+            transcriber = self._transcriber
+            if transcriber is None:
+                return
+            self._state = "unloading"
+            self._transcriber = None
+        try:
+            transcriber.close()
+        except Exception as error:
+            with self._lock:
+                self._state = "error"
+                self._error = str(error)[:800]
+            raise
+        with self._lock:
+            self._state = "downloaded" if model_directory_status(self.model_path)["ready"] else "missing"
+            self._error = None
+
     def delete_managed_model(self, expected_path: Path) -> int:
         """Remove only the configured managed model while excluding concurrent loads/transcriptions."""
         with self._lock:
@@ -192,7 +213,7 @@ class AsrModelRuntime:
                 raise
         return current
 
-    def transcribe(self, wav_bytes: bytes, progress_callback: Callable[[str], None] | None = None) -> dict[str, Any]:
+    def transcribe(self, wav_bytes: bytes, progress_callback: Callable[[str], None] | None = None, language: str = "pl") -> dict[str, Any]:
         transcriber = self._get_or_load_transcriber()
         with self._lock:
             if self._state in {"unloading", "downloading", "cancelling", "error"}:
@@ -201,7 +222,7 @@ class AsrModelRuntime:
             self._state = "transcribing"
         try:
             with self.operation_lock:
-                return transcriber.transcribe(wav_bytes, progress_callback=progress_callback)
+                return transcriber.transcribe(wav_bytes, progress_callback=progress_callback, language=language)
         finally:
             with self._lock:
                 self._active_transcriptions = max(0, self._active_transcriptions - 1)

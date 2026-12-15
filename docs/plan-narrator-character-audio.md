@@ -1,161 +1,161 @@
-# Plan: narrator and character voices
+# Plan: głosy narratora i postaci
 
-## Primary goal
+## Cel główny
 
-Each Polish line should be spoken by the narrator or the correct character, and mixed lines should sound like one ordered scene while remaining installable as a single game audio resource per STRREF.
+Każdą polską kwestię powinien wypowiedzieć narrator lub właściwa postać. Kwestie mieszane powinny brzmieć jak jedna scena z zachowaną kolejnością wypowiedzi i dać się zainstalować jako jeden zasób audio gry na STRREF.
 
-## Phase 0: Documentation and source-data discovery
+## Faza 0: Dokumentacja i rozpoznanie danych źródłowych
 
-**How this serves the primary goal:** Establish the actual source-speaker mapping and supported VoxCPM2 inputs before choosing how to split dialogue or extract references.
+**Związek z celem głównym:** Ustalić rzeczywiste przypisanie źródeł do mówców oraz obsługiwane wejścia VoxCPM2 przed wyborem sposobu dzielenia dialogów lub wycinania referencji.
 
-### Findings and allowed APIs
+### Ustalenia i dostępne API
 
-- `scripts/build_dialogue_manifest.py:245-298` reads each English `*_voices.tra` file into rows with one `speaker_id`, `strref`, `resref`, English text, Polish TLK text and original-audio path. The file name supplies the speaker ID; it does not mark narrator/dialogue segments.
-- `scripts/build_dialogue_manifest.py:301-341` resolves canonical STRREF rows using the WeiDU `STRING_SET` assignments. Keep that game-facing resolution as the final source for the package's one selected STRREF/ResRef row.
-- `app/server.py:179-183` chooses a whole source line as the default voice reference; `app/server.py:232-248` calls VoxCPM2 with `reference_wav_path`, and in faithful mode also `prompt_wav_path` plus the exact profile transcript. `app/server.py:1158-1185` generates one waveform for each line and saves one WAV.
-- The installed package is `voxcpm==2.0.3`. Its public generation interface is `model.generate(text, reference_wav_path=..., prompt_wav_path=..., prompt_text=..., cfg_value=..., inference_timesteps=...)`. VoxCPM2's `reference_wav_path` extracts timbre without requiring a transcript; `prompt_wav_path` must be paired with the exact `prompt_text`. Official guide recommends clean 5–30 second reference clips. See [Usage Guide](https://voxcpm.readthedocs.io/en/latest/usage_guide.html) and [API Reference](https://voxcpm.readthedocs.io/en/latest/reference/api.html).
-- `STRREF 30708` appears in `EN/PST_AI_Voices/tra/en_US/able_voices.tra` with ResRef `AB30708V`; the English mod maps that whole entry to Able. This mapping does not prove that the WAV contains two speakers. Listen to the actual WAV before calling it a mixed recording.
-- A TLK entry stores one 8-byte sound ResRef. The final game resource therefore remains one WAV per STRREF, even if the application builds that WAV by joining several voice segments. See [IESDP TLK V1 format](https://gibberlings3.github.io/iesdp/file_formats/ie_formats/tlk_v1.htm).
-- For optional local assistance with source recordings: [pyannote.audio](https://github.com/pyannote/pyannote-audio) proposes speaker/time regions (including overlap detection); [WhisperX](https://github.com/m-bain/whisperX) provides word-level timestamps and diarization. Neither tool identifies a voice as “Able” or “narrator” by itself; a human must label and audition proposed crops.
+- `scripts/build_dialogue_manifest.py:245-298` odczytuje angielskie pliki `*_voices.tra` do wierszy z jednym `speaker_id`, `strref`, `resref`, tekstem angielskim, polskim tekstem TLK i ścieżką oryginalnego audio. Identyfikator mówcy pochodzi z nazwy pliku, która nie oznacza segmentów narracji i dialogu.
+- `scripts/build_dialogue_manifest.py:301-341` rozstrzyga kanoniczne wiersze STRREF na podstawie przypisań WeiDU `STRING_SET`. Zachować to rozstrzygnięcie jako końcowe źródło jednego wybranego wiersza STRREF/ResRef dla paczki gry.
+- `app/server.py:179-183` wybiera całą kwestię źródłową jako domyślną referencję głosu. `app/server.py:232-248` wywołuje VoxCPM2 z `reference_wav_path`, a w trybie faithful również z `prompt_wav_path` i dokładną transkrypcją profilu. `app/server.py:1158-1185` generuje jedną falę na kwestię i zapisuje jeden WAV.
+- Zainstalowany pakiet to `voxcpm==2.0.3`. Publiczny interfejs to `model.generate(text, reference_wav_path=..., prompt_wav_path=..., prompt_text=..., cfg_value=..., inference_timesteps=...)`. W VoxCPM2 `reference_wav_path` wyodrębnia barwę bez transkrypcji. `prompt_wav_path` wymaga dokładnego `prompt_text`. Oficjalny przewodnik zaleca czyste klipy 5–30 sekund. Zobacz [przewodnik](https://voxcpm.readthedocs.io/en/latest/usage_guide.html) i [opis API](https://voxcpm.readthedocs.io/en/latest/reference/api.html).
+- `STRREF 30708` występuje w `EN/PST_AI_Voices/tra/en_US/able_voices.tra` z ResRef `AB30708V`. Angielski mod przypisuje cały wpis do Able. To przypisanie nie dowodzi obecności dwóch mówców w WAV. Przed uznaniem nagrania za mieszane należy go odsłuchać.
+- Wpis TLK przechowuje jeden 8-bajtowy ResRef dźwięku. Końcowy zasób gry pozostaje więc jednym WAV na STRREF, nawet jeśli aplikacja łączy kilka segmentów głosu. Zobacz [format TLK V1 w IESDP](https://gibberlings3.github.io/iesdp/file_formats/ie_formats/tlk_v1.htm).
+- Do opcjonalnej lokalnej analizy nagrań [pyannote.audio](https://github.com/pyannote/pyannote-audio) proponuje przedziały mówców i czasu, w tym wykrywa nakładanie głosów. [WhisperX](https://github.com/m-bain/whisperX) dostarcza czasy słów i diarization. Żadne z tych narzędzi samo nie rozpoznaje głosu jako „Able” lub „narrator”. Człowiek musi oznaczyć i odsłuchać proponowane wycinki.
 
-### Implemented routing rule
+### Wdrożona reguła przypisania
 
-- Text inside `"…"`, `„…”,`, `“…”` or `«…»` is assigned to the character mapped to the STRREF. All text outside quoted spans, including a whole line with no quotes, is assigned to the narrator. Single quotes and apostrophes do not mark segment boundaries.
-- The dialogue card displays the voice order before generation. This is a practical heuristic requested for the project; quoted thoughts or quotations and unquoted character speech may still need manual text correction before generation.
-- Do not assume VoxCPM2 separates or diarizes an input WAV. It clones from the audio reference; source separation/cropping must happen before the call.
-- For a clean character reference, prefer a different single-speaker line from that character. If an audio file really alternates voices, use diarization and transcript alignment only to propose timestamps, then manually audition and trim one continuous target-speaker crop. If voices overlap, prefer another source line; separation is a fallback and may damage timbre.
+- Tekst wewnątrz `"…"`, `„…”,`, `“…”` lub `«…»` jest przypisywany postaci wskazanej przez STRREF. Tekst poza cudzysłowami, w tym cała kwestia bez cudzysłowów, trafia do narratora. Pojedyncze cudzysłowy i apostrofy nie wyznaczają granic segmentów.
+- Karta kwestii pokazuje kolejność głosów przed generowaniem. To praktyczna heurystyka przyjęta w projekcie. Myśli i cytaty w cudzysłowach oraz niecytowana wypowiedź postaci mogą wymagać ręcznej korekty tekstu przed generowaniem.
+- VoxCPM2 nie należy traktować jako narzędzia do separacji ani diarization wejściowego WAV. Klonuje głos z referencji audio. Separację lub przycięcie trzeba wykonać przed wywołaniem.
+- Dla czystej referencji postaci preferować inną kwestię zawierającą jednego mówcę. Jeśli głosy rzeczywiście się przeplatają, użyć diarization i wyrównania transkrypcji wyłącznie do zaproponowania czasów, a potem ręcznie odsłuchać i przyciąć ciągły fragment docelowego mówcy. Przy nakładających się głosach wybrać inne źródło. Separacja jest rozwiązaniem awaryjnym i może uszkodzić barwę.
 
-## Phase 1: Add explicit line roles and segment annotations
+## Faza 1: Jawne role kwestii i adnotacje segmentów
 
-**How this serves the primary goal:** Store who speaks each piece of text explicitly so the generator does not infer a final voice from punctuation alone.
+**Związek z celem głównym:** Zapisać jawnie, kto wypowiada każdą część tekstu, aby generator nie wyprowadzał ostatecznego głosu wyłącznie z interpunkcji.
 
-### What to implement
+### Co wdrożyć
 
-- Generate an ordered segment plan from the effective Polish text at runtime. Quoted segments use the mapped character profile; unquoted spans use the shared narrator profile.
-- Keep original English text, Polish TLK text, canonical speaker and canonical ResRef unchanged. Store annotations as project overrides so rebuilding the manifest does not erase review work.
-- Provide a pure parser/validator that verifies segment order, non-empty required segment text, valid speaker references, and that concatenated segment text equals the intended Polish line (except explicitly silent nodes).
+- Tworzyć podczas pracy uporządkowany plan segmentów z obowiązującego polskiego tekstu. Segmenty cytowane używają profilu przypisanej postaci, a pozostałe wspólnego profilu narratora.
+- Zachować oryginalny tekst angielski, tekst polskiego TLK, kanonicznego mówcę i kanoniczny ResRef. Adnotacje przechowywać jako nadpisania projektu, aby przebudowanie manifestu nie usuwało wyników przeglądu.
+- Zapewnić czysty parser i walidator sprawdzający kolejność segmentów, niepusty wymagany tekst, poprawne odwołania do mówców oraz zgodność połączonego tekstu segmentów z zamierzoną polską kwestią, z wyjątkiem jawnie cichych węzłów.
 
-### Documentation and existing patterns
+### Dokumentacja i istniejące wzorce
 
-- Follow immutable state updates in `app/server.py:158-164` and `app/server.py:836-865`.
-- Extend manifest serialization near `scripts/build_dialogue_manifest.py:287-298`; do not move the game-facing canonical STRREF logic.
+- Stosować niemutowalne aktualizacje stanu z `app/server.py:158-164` i `app/server.py:836-865`.
+- Rozszerzyć serializację manifestu w pobliżu `scripts/build_dialogue_manifest.py:287-298`. Zachować kanoniczną logikę STRREF używaną przez grę.
 
-### Verification checklist
+### Lista weryfikacyjna
 
-- Validate old state files with no narration annotations and retain their existing behavior.
-- Round-trip a character-only line, narrator-only line, mixed line and silent dot node through state serialization.
-- Confirm mixed segment concatenation reproduces the intended Polish string in order.
+- Sprawdzić stare pliki stanu bez adnotacji narracji i zachować ich dotychczasowe zachowanie.
+- Sprawdzić zapis i odczyt kwestii samej postaci, samego narratora, kwestii mieszanej i cichego węzła z kropką.
+- Potwierdzić, że połączenie mieszanych segmentów odtwarza zamierzony polski tekst w odpowiedniej kolejności.
 
-### Anti-pattern guards
+### Czego unikać
 
-- Do not make quote parsing a final classification or automatically approve guessed roles.
-- Do not overwrite text in the source game TLK or the English mod TRA during classification.
+- Nie uznawać wyniku parsowania cudzysłowów za ostateczną klasyfikację i nie zatwierdzać automatycznie przypuszczalnych ról.
+- Nie nadpisywać tekstu źródłowego TLK gry ani angielskiego TRA moda podczas klasyfikacji.
 
-## Phase 2: Suggest roles and review them in the interface
+## Faza 2: Propozycje ról i przegląd w interfejsie
 
-**How this serves the primary goal:** Let the project classify many lines efficiently while making uncertain or mixed assignments visible and correctable before generation.
+**Związek z celem głównym:** Umożliwić sprawną klasyfikację wielu kwestii, pokazując niepewne i mieszane przypisania oraz pozwalając je poprawić przed generowaniem.
 
-### What to implement
+### Co wdrożyć
 
-- Show the inferred voice sequence on each dialogue card so the user can inspect the quote-based routing before generating.
-- Add per-line role selection and a segment editor showing English source, Polish source, role per segment and assigned character. Support manual split/merge and speaker reassignment.
-- Add a project-wide Narrator voice profile and allow a reviewed segment to use it. Keep current per-character profiles and their sample audition controls.
-- Start with a human-reviewed pilot across companions and representative NPCs; use its correction rate to decide how much of the remaining 14,404 lines can safely use automated suggestions.
+- Pokazać sugerowaną kolejność głosów na każdej karcie kwestii, aby użytkownik mógł sprawdzić przypisanie z cudzysłowów przed generowaniem.
+- Dodać wybór roli per kwestia i edytor segmentów pokazujący angielski tekst źródłowy, polski tekst, rolę każdego segmentu i przypisaną postać. Obsłużyć ręczny podział, scalanie i zmianę mówcy.
+- Dodać wspólny profil głosu Narratora i pozwolić przypisać go sprawdzanemu segmentowi. Zachować obecne profile postaci i kontrolki odsłuchu próbek.
+- Zacząć od pilotażu z ręcznym przeglądem towarzyszy i reprezentatywnych NPC. Na podstawie częstości korekt ustalić, jaka część pozostałych 14 404 kwestii może bezpiecznie korzystać z automatycznych sugestii.
 
-### Documentation and existing patterns
+### Dokumentacja i istniejące wzorce
 
-- Follow dialogue rendering and filtering patterns in `web/app.js` and `web/index.html`; preserve per-character filtering.
-- Reuse current voice profile and sample API patterns in `app/server.py:836-1008`, but give narrator its own stable profile key rather than pretending it is a game NPC.
+- Stosować wzorce renderowania i filtrowania dialogów z `web/app.js` i `web/index.html`. Zachować filtrowanie per postać.
+- Wykorzystać istniejące wzorce API profili głosowych i próbek w `app/server.py:836-1008`. Narrator powinien mieć własny stabilny klucz profilu, bez udawania NPC z gry.
 
-### Verification checklist
+### Lista weryfikacyjna
 
-- Review examples with direct speech, unquoted speech, thoughts in quotes, quoted emphasis, narration-only, and mixed action-plus-dialogue.
-- Confirm a role edit persists after reload and is visible in filters such as “unreviewed/mixed/narrator”.
-- Confirm uncertain suggestions never enter bulk generation as approved decisions.
+- Sprawdzić mowę bezpośrednią, mowę bez cudzysłowów, myśli w cudzysłowach, cytowane wyróżnienia, samą narrację oraz połączenie działania z dialogiem.
+- Potwierdzić, że zmiana roli utrzymuje się po przeładowaniu i jest widoczna w filtrach takich jak „niesprawdzone/mieszane/narrator”.
+- Potwierdzić, że niepewne sugestie nigdy nie trafiają do generowania zbiorczego jako zatwierdzone decyzje.
 
-### Anti-pattern guards
+### Czego unikać
 
-- Do not assign everything inside quotation marks to a character without checking dialogue context.
-- Do not classify all lines without a quote as narration.
-- Do not use the single English-mod `speaker_id` as proof that every sentence in a STRREF is spoken by that character.
+- Nie przypisywać wszystkiego w cudzysłowach postaci bez sprawdzenia kontekstu dialogu.
+- Nie klasyfikować wszystkich kwestii bez cudzysłowu jako narracji.
+- Nie traktować pojedynczego `speaker_id` z angielskiego moda jako dowodu, że każde zdanie w STRREF wypowiada ta postać.
 
-## Phase 3: Build clean, reusable voice references
+## Faza 3: Czyste, wielokrotnego użytku referencje głosów
 
-**How this serves the primary goal:** Give every character and the narrator a stable, single-speaker reference that does not mix identities.
+**Związek z celem głównym:** Zapewnić każdej postaci i narratorowi stabilną referencję jednego mówcy, która nie miesza tożsamości głosów.
 
-### What to implement
+### Co wdrożyć
 
-- Add a reference editor that can upload a clip or select an original line, trim start/end times, audition the crop and save it as the active profile reference.
-- Optionally run local diarization and word alignment to suggest crop boundaries for genuinely multi-speaker source files; require the user to identify which diarization label is the narrator/character and approve every crop.
-- Use one global narrator reference. Use one selected clean reference per character, preferably a 5–30 second single-speaker crop.
-- VoxCPM2 in the installed local package requires audio input for generation. Upload the narrator's clean reference before generating its preview; the model cannot create the first narrator sample from text alone.
-- Default to VoxCPM2 `reference_wav_path` for timbre cloning while targeting natural Polish. Offer an A/B audition against the higher-fidelity `prompt_wav_path` + exact `prompt_text` mode, because the latter conditions on every nuance of an English source and must be checked for unwanted English pronunciation transfer.
+- Dodać edytor referencji pozwalający wgrać klip lub wybrać oryginalną kwestię, przyciąć początek i koniec, odsłuchać wycinek i zapisać go jako aktywną referencję profilu.
+- Opcjonalnie uruchamiać lokalną diarization i wyrównanie słów dla źródeł z wieloma mówcami, aby sugerować granice. Użytkownik musi wskazać, która etykieta odpowiada narratorowi lub postaci, i zatwierdzić każdy wycinek.
+- Używać jednej globalnej referencji narratora i jednej wybranej czystej referencji na postać, najlepiej 5–30 sekund jednego mówcy.
+- VoxCPM2 w zainstalowanym lokalnym pakiecie wymaga audio wejściowego do generowania. Przed podglądem narratora wgrać jego czystą referencję. Model nie tworzy pierwszej próbki narratora z samego tekstu.
+- Domyślnie używać `reference_wav_path` do klonowania barwy z naciskiem na naturalny polski. Udostępnić odsłuch A/B z trybem wyższej wierności `prompt_wav_path` i dokładnym `prompt_text`. Ten tryb uwzględnia niuanse angielskiego źródła, więc wymaga sprawdzenia pod kątem niepożądanego przenoszenia angielskiej wymowy.
 
-### Documentation and existing patterns
+### Dokumentacja i istniejące wzorce
 
-- Follow the installed `voxcpm==2.0.3` API signatures and official [VoxCPM usage guide](https://voxcpm.readthedocs.io/en/latest/usage_guide.html); inspect the local package before implementation in case it differs from current online docs.
-- Use pyannote/WhisperX only as optional local suggestions; keep trim, audition and approval in the project UI.
+- Stosować sygnatury zainstalowanego `voxcpm==2.0.3` i oficjalny [przewodnik VoxCPM](https://voxcpm.readthedocs.io/en/latest/usage_guide.html). Przed wdrożeniem sprawdzić lokalny pakiet, ponieważ może różnić się od aktualnej dokumentacji online.
+- Używać pyannote/WhisperX wyłącznie jako opcjonalnych lokalnych sugestii. Przycinanie, odsłuch i zatwierdzanie pozostawić w interfejsie projektu.
 
-### Verification checklist
+### Lista weryfikacyjna
 
-- Audition every saved reference crop in isolation and confirm it contains one target voice, no other speaker, music or clipped phonemes.
-- Generate the same Polish test phrase several times with the approved profile and compare timbre consistency and Polish pronunciation.
-- Confirm replacing a reference changes future generation for that role without rewriting earlier accepted audio.
+- Odsłuchać każdą zapisaną referencję osobno i potwierdzić obecność jednego docelowego głosu, bez innego mówcy, muzyki i uciętych fonemów.
+- Wygenerować kilkakrotnie tę samą polską frazę testową ze sprawdzonym profilem i porównać spójność barwy oraz polską wymowę.
+- Potwierdzić, że wymiana referencji zmienia przyszłe generowanie dla roli bez przepisywania wcześniej zaakceptowanego audio.
 
-### Anti-pattern guards
+### Czego unikać
 
-- Do not feed a whole multi-speaker file as a character reference.
-- Do not treat diarization labels as character identities or trust estimated timestamps without audition.
-- Do not promise source separation can recover clean speech when voices overlap.
+- Nie podawać całego wielomówcowego pliku jako referencji postaci.
+- Nie utożsamiać etykiet diarization z tożsamością postaci i nie ufać szacowanym czasom bez odsłuchu.
+- Nie obiecywać odzyskania czystej mowy z nakładających się głosów.
 
-## Phase 4: Generate each segment and assemble one game WAV
+## Faza 4: Generowanie segmentów i składanie jednego WAV gry
 
-**How this serves the primary goal:** Render narration and character speech with their own stable references, then preserve the game's existing one-resource-per-STRREF packaging model.
+**Związek z celem głównym:** Syntezować narrację i wypowiedzi postaci z ich stabilnymi referencjami, zachowując istniejący model paczki gry z jednym zasobem na STRREF.
 
-### What to implement
+### Co wdrożyć
 
-- For each eligible STRREF, generate its ordered segments one by one: narrator segments use the global narrator profile; character segments use the mapped character profile. Apply that profile's VoxCPM settings, defaulting to 30 inference steps and CFG 2.0.
-- Save intermediate segment audio and metadata for audition/retry; assemble the final WAV with short configurable pauses at segment boundaries, consistent sample rate, and non-clipping loudness. Preserve the selected final WAV at the existing per-line path so package compilation still sees one audio file per canonical STRREF.
-- Show segment playback and assembled playback. Rebuilding one segment must invalidate/reassemble only that STRREF's final audio.
-- Continue using the canonical package ResRef alias logic, including the 8-character limit and collision checks.
+- Dla każdego kwalifikującego się STRREF generować uporządkowane segmenty kolejno. Segmenty narratora używają globalnego profilu narratora, a segmenty postaci profilu przypisanej postaci. Stosować ustawienia VoxCPM profilu, domyślnie 30 kroków inferencji i CFG 2.0.
+- Zapisywać pośrednie audio segmentów i metadane do odsłuchu i ponowień. Składać końcowy WAV z krótkimi konfigurowalnymi pauzami na granicach, spójną częstotliwością i głośnością bez przesterowania. Zachować wybrany końcowy WAV pod istniejącą ścieżką kwestii, aby kompilacja nadal widziała jeden plik audio na kanoniczny STRREF.
+- Udostępnić odsłuch segmentów i całości. Ponowne zbudowanie segmentu ma unieważnić i przeliczyć wyłącznie końcowe audio danego STRREF.
+- Zachować kanoniczną logikę aliasów ResRef w paczce, w tym limit 8 znaków i kontrolę kolizji.
 
-### Documentation and existing patterns
+### Dokumentacja i istniejące wzorce
 
-- Follow generation serialization and file writing patterns in `app/server.py:232-248` and `app/server.py:1158-1185`.
-- Follow the documented `VoxCPM.generate()` interface; use the model-reported `sample_rate` when writing output, as current code does.
-- Preserve the TLK constraint documented by [IESDP](https://gibberlings3.github.io/iesdp/file_formats/ie_formats/tlk_v1.htm): one sound ResRef per final STRREF entry.
+- Stosować wzorce serializacji generowania i zapisu plików z `app/server.py:232-248` i `app/server.py:1158-1185`.
+- Używać udokumentowanego interfejsu `VoxCPM.generate()`. Przy zapisie wyjścia używać częstotliwości `sample_rate` raportowanej przez model, tak jak w obecnym kodzie.
+- Zachować ograniczenie TLK opisane w [IESDP](https://gibberlings3.github.io/iesdp/file_formats/ie_formats/tlk_v1.htm): jeden ResRef dźwięku na końcowy wpis STRREF.
 
-### Verification checklist
+### Lista weryfikacyjna
 
-- Generate a mixed test line with narrator-before-character and character-before-narrator; confirm segment order and pauses in final WAV.
-- Confirm character-only and narrator-only lines still create one WAV at the expected canonical path.
-- Compile a package and verify each final ResRef resolves to one valid WAV, no alias collisions occur, and silent/empty nodes remain silent.
-- Listen to the assembled sample and check Polish pronunciation, speaker attribution, transitions, levels and clipping.
+- Wygenerować mieszaną kwestię z narratorem przed postacią oraz postacią przed narratorem. Sprawdzić kolejność i pauzy w końcowym WAV.
+- Potwierdzić, że kwestie samej postaci i samego narratora nadal tworzą jeden WAV pod oczekiwaną kanoniczną ścieżką.
+- Skompilować paczkę i sprawdzić, czy każdy końcowy ResRef wskazuje jeden poprawny WAV, nie ma kolizji aliasów, a ciche i puste węzły pozostają ciche.
+- Odsłuchać złożoną próbkę pod kątem polskiej wymowy, przypisania głosów, przejść, poziomów i przesterowania.
 
-### Anti-pattern guards
+### Czego unikać
 
-- Do not write separate ResRefs to a single TLK entry or change canonical game references for voice roles.
-- Do not assume multiple generation calls can be concatenated without pauses, level matching and a final audition.
-- Do not use ASR alone to certify that generated words match the approved Polish text.
+- Nie zapisywać osobnych ResRef do pojedynczego wpisu TLK ani nie zmieniać kanonicznych referencji gry dla ról głosowych.
+- Nie zakładać, że wyniki wielu wywołań można połączyć bez pauz, wyrównania poziomów i końcowego odsłuchu.
+- Nie używać samego ASR do poświadczania zgodności wygenerowanych słów z zatwierdzonym polskim tekstem.
 
-## Phase 5: Verification and rollout
+## Faza 5: Weryfikacja i wdrożenie
 
-**How this serves the primary goal:** Catch role, reference, assembly and packaging mistakes before the new pipeline is used for bulk generation.
+**Związek z celem głównym:** Wykryć błędy ról, referencji, składania i pakowania przed użyciem nowego przepływu do generowania zbiorczego.
 
-### Verification checklist
+### Lista weryfikacyjna
 
-- Validate migrations, role/segment edits, narrator profile CRUD, manual crop ranges, generation jobs, retry behavior, and final package assembly.
-- Exercise a representative pilot set: pure narrator, pure character, mixed narration/dialogue, quoted thought, unquoted speech, duplicate STRREF mapping, long ResRef alias and silent node.
-- Compare output audio to the approved segment texts and listen to each pilot result; retain an audit report of role, reference, generation settings and ResRef per output.
-- Only after pilot approval, enable batch generation for the remaining reviewed lines.
+- Sprawdzić migracje, edycje ról i segmentów, tworzenie/odczyt/edycję/usuwanie profilu narratora, ręczne zakresy przycięcia, zadania generowania, ponawianie i końcowe składanie paczki.
+- Przetestować reprezentatywny pilotaż: sam narrator, sama postać, mieszana narracja/dialog, cytowana myśl, niecytowana wypowiedź, podwójne mapowanie STRREF, długi alias ResRef i cichy węzeł.
+- Porównać wyjściowe audio z zatwierdzonymi tekstami segmentów i odsłuchać każdy wynik pilotażu. Zachować raport roli, referencji, ustawień generowania i ResRef dla każdego wyniku.
+- Generowanie zbiorcze pozostałych sprawdzonych kwestii włączyć dopiero po zatwierdzeniu pilotażu.
 
-### Anti-pattern guards
+### Czego unikać
 
-- Do not run full-game generation before reference crops and role classifications are approved.
-- Do not mark the feature complete solely because WAVs were produced; require listening and package-resolution checks.
+- Nie uruchamiać generowania całej gry przed zatwierdzeniem wycinków referencyjnych i klasyfikacji ról.
+- Nie uznawać funkcji za ukończoną wyłącznie dlatego, że powstały WAV. Wymagać odsłuchu i sprawdzenia rozwiązywania zasobów paczki.
 
-## Deferred
+## Odłożone
 
-- Fully automatic semantic speaker classification without manual review.
-- Recovering clean voices from simultaneous overlapping speakers when no alternate reference exists.
-- Fine-tuning a separate VoxCPM2 model/LoRA for narrator or characters; first prove reference-based cloning with the pilot.
+- W pełni automatyczna klasyfikacja semantyczna mówców bez ręcznego przeglądu.
+- Odzyskiwanie czystych głosów z jednoczesnej, nakładającej się mowy przy braku alternatywnej referencji.
+- Dostrajanie osobnego modelu VoxCPM2/LoRA dla narratora lub postaci. Najpierw potwierdzić skuteczność klonowania referencyjnego w pilotażu.

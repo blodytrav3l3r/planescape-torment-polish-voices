@@ -1,5 +1,24 @@
 import pytest
+from fastapi.testclient import TestClient
 from app import server
+
+
+def test_game_reference_transcript_persists_without_resetting_voice_settings(tmp_path, monkeypatch):
+    speaker = "dakkon"
+    profile = {"kind": "game_pl", "game_resref": "DEN001", "transcript": "",
+               "hifi_prompt_sample_id": "sample-1", "pronunciation_enabled": False}
+    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(server, "STATE", {**server.STATE, "voice_profiles": {speaker: profile}})
+    monkeypatch.setattr(server.game_voices, "catalog", lambda root: [{"id": "DEN001"}])
+    monkeypatch.setattr(server.game_voices, "wav", lambda root, key: b"RIFFtest")
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.post(f"/api/voices/{speaker}/game-reference", headers={"Origin": "http://127.0.0.1:8765"}, json={"id": "DEN001", "transcript": "Ty, cóż cię tutaj sprowadza?"})
+    assert response.status_code == 200, response.text
+    saved = client.get(f"/api/voices/{speaker}").json()
+    assert saved["voice_reference"]["transcript"] == "Ty, cóż cię tutaj sprowadza?"
+    assert saved["hifi_prompt_sample_id"] == "sample-1"
+    assert saved["pronunciation_enabled"] is False
 
 
 def test_game_voice_only_materializes_during_synthesis(tmp_path, monkeypatch):

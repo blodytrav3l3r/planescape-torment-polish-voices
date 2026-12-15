@@ -1031,6 +1031,170 @@ function activeVoiceProfile() {
   return character ? { ...character, audio_url: character.voice_reference_url } : null;
 }
 
+let namelessOffset = 0;
+const namelessSelection = new Set();
+let namelessPageItems = [];
+let namelessPlayer = null;
+function updateNamelessSelection() {
+  byId("namelessGenerateSelected").disabled = !namelessSelection.size;
+  byId("namelessGenerateSelected").textContent = "Generuj zaznaczone (" + namelessSelection.size + ")";
+  byId("namelessList").querySelectorAll("[data-nameless-check]").forEach((input) => {
+    input.checked = namelessSelection.has(Number(input.dataset.namelessCheck));
+  });
+}
+async function startNamelessGeneration(refs) {
+  if (ui.jobId || !refs.length) return;
+  const result = await api("/api/nameless/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strrefs: refs }) });
+  restoreGenerationId(result.job_id);
+  namelessSelection.clear();
+  updateNamelessSelection();
+  pollJob();
+}
+function namelessRowHtml(r) {
+  const blocked = r.shared_with_npc || r.has_tokens || r.uncertain_context;
+  const versions = r.versions.map((v, index) => '<div class="nameless-version"><span>Wersja ' + (index + 1) + ' · ' + escapeHtml(v.engine) + (v.approved ? ' · zatwierdzona' : ' · do odsłuchu') + '</span><button class="button button-quiet" data-nameless-play="' + escapeHtml(v.audio_url) + '" aria-label="Odsłuchaj wersję ' + (index + 1) + '">🔊 Odsłuchaj</button><button class="button button-quiet" data-nameless-review="' + r.strref + ':' + v.id + '" data-approved="' + !v.approved + '">' + (v.approved ? 'Cofnij zatwierdzenie' : 'Zatwierdź wersję') + '</button></div>').join("");
+  const statuses = { missing: "Bez audio", review: "Do odsłuchu", approved: "Zatwierdzone" };
+  const contexts = r.contexts.map((c) => '<li>' + escapeHtml((c.speakers.join(", ") || "Nieustalony rozmówca") + " · " + c.dialogue + " · stan " + c.state + " · przejście " + c.transition) + (c.condition ? '<pre>' + escapeHtml(c.condition) + '</pre>' : '') + '</li>').join("");
+  const direction = r.direction || {};
+  const options = (values, selected) => Object.entries(values).map(([value, label]) => '<option value="' + value + '" ' + (value === (selected || "neutral") ? "selected" : "") + '>' + label + '</option>').join("");
+  const acting = '<details><summary>Kierunek wykonania</summary><form class="nameless-direction" data-nameless-direction="' + r.strref + '"><label>Emocja<select name="intent">' + options({neutral:"Neutralna",happy:"Radość",sad:"Smutek",angry:"Gniew",afraid:"Strach",ironic:"Ironia",tender:"Czułość",curious:"Ciekawość",reluctant:"Niechęć",disgusted:"Wstręt",determined:"Determinacja"}, direction.intent) + '</select></label><label>Sposób mówienia<select name="delivery">' + options({neutral:"Naturalnie",whisper:"Szept",hiss:"Syk",raised:"Podniesiony głos",calm:"Spokojnie",firm:"Stanowczo",trembling:"Drżąco",breathy:"Oddechowo",crying:"Płacz",laughing:"Śmiech",slow:"Powoli",quick:"Szybko"}, direction.delivery) + '</select></label><label>Własna instrukcja<input name="custom_instruction" maxlength="300" value="' + escapeHtml(direction.custom_instruction || "") + '"></label><button class="button button-quiet" type="submit">Zapisz kierunek</button></form></details>';
+  return '<article class="nameless-row dialogue-card card-surface">' +
+    '<div class="nameless-row-head"><label><input type="checkbox" class="row-check" data-nameless-check="' + r.strref + '" ' + (blocked ? 'disabled' : '') + '> <span class="strref">STRREF ' + r.strref + '</span></label>' +
+    '<span class="speaker-tag">Bezimienny</span><span class="status-tag">' + escapeHtml(statuses[r.status] || r.status) + '</span>' +
+    '<button class="button button-quiet nameless-generate" data-nameless-generate="' + r.strref + '" ' + (blocked ? 'disabled' : '') + '>Generuj</button></div>' +
+    '<p class="nameless-line-text">' + escapeHtml(r.polish) + '</p>' +
+    (blocked ? '<small>Wymaga kontroli: ' + (r.shared_with_npc ? 'tekst współdzielony z NPC' : 'zmienne tekstowe lub niepewny kontekst') + '.</small>' : '') +
+    (versions ? '<div class="nameless-versions">' + versions + '</div>' : '') +
+    '<div class="nameless-row-details"><details><summary>Kontekst i EN</summary><p>' + escapeHtml(r.english) + '</p><ul>' + contexts + '</ul></details>' + acting + '</div></article>';
+}
+async function refreshNameless() {
+  const params = new URLSearchParams({ query: byId("namelessSearch").value, speaker: byId("namelessSpeaker").value, dialogue: byId("namelessDialogue").value, status: byId("namelessStatus").value, offset: String(namelessOffset) });
+  const [data, samples, summary] = await Promise.all([api("/api/nameless/responses?" + params), api("/api/nameless/samples"), api("/api/nameless/summary")]);
+  const counts = summary.models[summary.active_engine];
+  byId("namelessSummary").textContent = selectedEngineName(summary.active_engine) + " · wygenerowane " + formatNumber(counts.generated) + " · zatwierdzone " + formatNumber(counts.approved);
+  byId("namelessExportEngine").value = summary.active_engine;
+  byId("namelessExport").href = "/api/nameless/export?audio_source=" + encodeURIComponent(summary.active_engine);
+  byId("namelessCount").textContent = formatNumber(data.total) + " odpowiedzi";
+  byId("namelessPage").textContent = "Strona " + (Math.floor(namelessOffset / 50) + 1);
+  byId("namelessPrev").disabled = namelessOffset === 0;
+  byId("namelessNext").disabled = namelessOffset + 50 >= data.total;
+  byId("namelessSamples").innerHTML = samples.items.map((s) => '<div class="nameless-sample"><strong>' + escapeHtml(s.id) + ' · slot ' + s.slot + '</strong><small>' + escapeHtml(s.label || "Reakcja głosowa") + '</small><audio controls preload="none" src="' + escapeHtml(s.audio_url) + '"></audio><button class="button button-quiet" data-nameless-sample="' + escapeHtml(s.id) + '">Ustaw głos</button></div>').join("");
+  const voice = await api("/api/voices/nameless");
+  byId("namelessVoiceStatus").textContent = voice.voice_reference?.game_resref ? "Aktywna próbka: " + voice.voice_reference.game_resref : voice.voice_reference ? "Aktywna próbka własna" : "Wybierz próbkę głosu przed generowaniem.";
+  const player = byId("namelessVoiceAudio");
+  player.hidden = !voice.audio_url;
+  const voiceUrl = voice.audio_url ? voice.audio_url + "?v=" + encodeURIComponent(voice.voice_reference?.game_resref || voice.voice_reference?.filename || "") : "";
+  if (voiceUrl && player.getAttribute("src") !== voiceUrl) player.src = voiceUrl;
+  if (byId("namelessTranscript").value === byId("namelessTranscript").defaultValue) {
+    byId("namelessTranscript").value = voice.transcript || "";
+    byId("namelessTranscript").defaultValue = voice.transcript || "";
+  }
+  namelessPageItems = data.items.filter((r) => !r.shared_with_npc && !r.has_tokens && !r.uncertain_context).map((r) => r.strref);
+  byId("namelessList").innerHTML = data.items.map(namelessRowHtml).join("");
+  updateNamelessSelection();
+}
+byId("namelessList").addEventListener("change", (event) => {
+  const ref = event.target.dataset.namelessCheck;
+  if (!ref) return;
+  if (event.target.checked && namelessSelection.size >= 250) { event.target.checked = false; showToast("Maksymalnie 250 odpowiedzi.", true); return; }
+  event.target.checked ? namelessSelection.add(Number(ref)) : namelessSelection.delete(Number(ref));
+  updateNamelessSelection();
+});
+byId("namelessSelectPage").addEventListener("click", () => { namelessPageItems.forEach((ref) => { if (namelessSelection.size < 250) namelessSelection.add(ref); }); updateNamelessSelection(); });
+byId("namelessClearSelection").addEventListener("click", () => { namelessSelection.clear(); updateNamelessSelection(); });
+byId("namelessGenerateSelected").addEventListener("click", () => startNamelessGeneration([...namelessSelection]).catch((error) => showToast(error.message, true)));
+byId("namelessSaveTranscript").addEventListener("click", async () => {
+  try {
+    const voice = await api("/api/voices/nameless");
+    const id = voice.voice_reference?.game_resref;
+    const transcript = byId("namelessTranscript").value;
+    if (!voice.voice_reference) throw new Error("Najpierw wybierz próbkę głosu.");
+    if (id) {
+      await api("/api/voices/nameless/game-reference", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, transcript }) });
+    } else {
+      await api("/api/voices/nameless/reference", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: voice.voice_reference.filename, reference_language: voice.reference_language, transcript }) });
+    }
+    showToast("Zapisano transkrypcję.");
+    byId("namelessTranscript").defaultValue = transcript;
+  } catch (error) { showToast(error.message, true); }
+});
+byId("namelessSuggestTranscript").addEventListener("click", async () => {
+  try {
+    const result = await api("/api/voices/nameless/transcript/suggest", { method: "POST" });
+    byId("namelessTranscript").value = result.text;
+    showToast("Sprawdź propozycję i zapisz transkrypcję.");
+  } catch (error) { showToast(error.message, true); }
+});
+byId("namelessUpload").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const form = new FormData();
+  form.append("file", file);
+  form.append("reference_language", "pl");
+  try {
+    await api("/api/voices/nameless/upload", { method: "POST", body: form });
+    await refreshNameless();
+    showToast("Zapisano własną próbkę Bezimiennego.");
+  } catch (error) { showToast(error.message, true); }
+  finally { event.target.value = ""; }
+});
+byId("namelessList").addEventListener("submit", async (event) => {
+  const form = event.target.closest("[data-nameless-direction]");
+  if (!form) return;
+  event.preventDefault();
+  try {
+    const payload = Object.fromEntries(new FormData(form));
+    await api("/api/nameless/direction/" + form.dataset.namelessDirection, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    showToast("Zapisano kierunek wykonania.");
+  } catch (error) { showToast(error.message, true); }
+});
+
+["namelessSearch", "namelessSpeaker", "namelessDialogue", "namelessStatus"].forEach((id) => {
+  byId(id).addEventListener("change", () => { namelessOffset = 0; refreshNameless().catch((error) => showToast(error.message, true)); });
+});
+byId("namelessReset").addEventListener("click", () => {
+  byId("namelessSearch").value = ""; byId("namelessSpeaker").value = ""; byId("namelessStatus").value = "all";
+  byId("namelessDialogue").value = "";
+  namelessOffset = 0; refreshNameless().catch((error) => showToast(error.message, true));
+});
+byId("namelessPrev").addEventListener("click", () => { namelessOffset = Math.max(0, namelessOffset - 50); refreshNameless().catch((error) => showToast(error.message, true)); });
+byId("namelessNext").addEventListener("click", () => { namelessOffset += 50; refreshNameless().catch((error) => showToast(error.message, true)); });
+byId("namelessExportEngine").addEventListener("change", () => { byId("namelessExport").href = "/api/nameless/export?audio_source=" + encodeURIComponent(byId("namelessExportEngine").value); });
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-nameless-sample],[data-nameless-generate],[data-nameless-play],[data-nameless-review]");
+  if (!button) return;
+  try {
+    button.disabled = true;
+    if (button.dataset.namelessSample) {
+      const id = button.dataset.namelessSample;
+      await api("/api/voices/nameless/game-reference", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, transcript: "" }) });
+      byId("namelessTranscript").value = "";
+      byId("namelessTranscript").defaultValue = "";
+      showToast("Ustawiono głos Bezimiennego. Transkrypcja powstanie przed generowaniem.");
+      await refreshNameless();
+    } else if (button.dataset.namelessGenerate) {
+      await startNamelessGeneration([Number(button.dataset.namelessGenerate)]);
+    } else if (button.dataset.namelessPlay) {
+      document.querySelectorAll("audio").forEach((a) => a.pause());
+      if (namelessPlayer) {
+        namelessPlayer.pause();
+        namelessPlayer.remove();
+      }
+      const audio = new Audio(button.dataset.namelessPlay);
+      namelessPlayer = audio;
+      audio.controls = true;
+      button.after(audio);
+      await audio.play();
+    } else if (button.dataset.namelessReview) {
+      const [ref, version] = button.dataset.namelessReview.split(":");
+      await api(`/api/nameless/review/${ref}/${version}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved: button.dataset.approved === "true" }) });
+      await refreshNameless();
+    }
+  } catch (error) { showToast(error.message, true); }
+  finally { button.disabled = false; }
+});
+
 function groupLabel(groupId) {
   const labels = { companions: "TOWARZYSZE", key_npcs: "WAŻNI NPC", side_npcs: "NPC POBOCZNI", minor_npcs: "NPC POMNIEJSI" };
   if (groupId === "silent") return "CISZA";
@@ -1094,13 +1258,21 @@ function renderRuntime(data) {
   ui.supportsGenerationRecovery = data.capabilities?.generation_recovery === true;
   const model = data.model || {};
   const gpu = data.gpu || {};
-  const stats = data.synthesis || {};
-  const sessionStats = data.session_synthesis || {};
+  const stats = data.engine_synthesis || data.synthesis || {};
+  const sessionStats = data.engine_session_synthesis || data.session_synthesis || {};
   const engineId = data.selected_engine || model.engine_id || "voxcpm2";
   const engineName = selectedEngineName(engineId);
   ui.engineId = engineId;
   const statusLabels = { loaded: engineName + " załadowany", loading: "Ładowanie " + engineName + "…", unloading: "Zwalnianie pamięci GPU…", error: "Błąd modelu " + engineName, unloaded: engineName + " niezaładowany" };
   const status = statusLabels[model.status] ? model.status : "unloaded";
+  const loadProgress = byId("runtimeLoadProgress");
+  loadProgress.hidden = status !== "loading";
+  if (status === "loading") {
+    const percent = Math.max(0, Math.min(99, Number(model.load_progress) || 0));
+    byId("runtimeLoadStage").textContent = model.load_stage || "Przygotowanie modelu";
+    byId("runtimeLoadPercent").textContent = percent + "%";
+    byId("runtimeLoadBar").value = percent;
+  }
   ui.modelStatus = status;
   const pill = byId("modelStatePill");
   pill.dataset.status = status;
@@ -1129,7 +1301,7 @@ function renderRuntime(data) {
       : engineId === "reverb"
         ? "Wagi FP16 pobiorą się z Hugging Face przy pierwszym załadowaniu."
         : engineId.startsWith("drama3-")
-          ? "Drama 3 działa lokalnie przez audio.cpp. Pilotaż uruchom w szczegółach pojedynczej kwestii."
+          ? "Drama 3 generuje lokalnie przez audio.cpp. Możesz generować zaznaczone kwestie."
         : engineId === "omnivoice"
           ? "OmniVoice działa w osobnym środowisku lokalnym. Szczegóły są w zakładce Modele lokalne."
         : "Model VoxCPM2 działa z lokalnego cache i wymaga CUDA.";
@@ -1145,13 +1317,16 @@ function renderRuntime(data) {
   byId("unloadModelButton").hidden = status !== "loaded";
   byId("unloadModelButton").disabled = status !== "loaded";
 
-  byId("runtimeGpu").textContent = status !== "loaded" ? "Model wyłączony" : (gpu.available ? gpu.name || "CUDA" : "Niedostępne");
+  byId("runtimeGpu").textContent = status !== "loaded" ? "Model wyłączony" : (model.device || (gpu.available ? gpu.name || "CUDA" : "Niedostępne"));
   byId("runtimeGpu").title = status !== "loaded" ? "Informacje o CUDA pojawią się po załadowaniu silnika TTS." : (gpu.error || "Urządzenie CUDA widoczne dla aplikacji.");
   const used = Number.isFinite(gpu.allocated_bytes) ? gpu.allocated_bytes : 0;
   byId("runtimeVram").textContent = gpu.available
     ? formatGigabytes(used) + " / " + formatGigabytes(gpu.total_bytes)
     : (status !== "loaded" ? "—" : "Niedostępne");
   byId("runtimeVram").title = gpu.available ? "Wolne: " + formatGigabytes(gpu.free_bytes) + " · zarezerwowane przez proces: " + formatGigabytes(gpu.reserved_bytes) : (gpu.error || "Brak odczytu pamięci GPU.");
+  if (gpu.scope === "cała karta GPU") {
+    byId("runtimeVram").title = "Pamięć całej karty GPU, łącznie z innymi procesami.";
+  }
   byId("runtimeSession").textContent = formatDuration(data.server_uptime_seconds);
   byId("runtimeModelUptime").textContent = status === "loaded" ? formatDuration(model.uptime_seconds) : "—";
   byId("runtimeInferenceTotal").textContent = formatDuration(stats.inference_seconds || 0);
@@ -1163,6 +1338,10 @@ function renderRuntime(data) {
   byId("runtimeRtf").textContent = Number.isFinite(stats.real_time_factor) ? stats.real_time_factor.toLocaleString(currentLocale(), { maximumFractionDigits: 2 }) + "×" : "—";
   byId("runtimeRtf").title = "Niższy RTF oznacza szybsze obliczenia względem długości wygenerowanego audio.";
   byId("runtimeFailures").textContent = formatNumber(stats.failures || 0);
+  if (stats.measured === false) {
+    ["runtimeInferenceTotal", "runtimeTaskTotal", "runtimeFiles", "runtimeRtf", "runtimeFailures", "runtimeSummaryFiles", "runtimeSummaryCompute", "runtimeSummaryRtf", "runtimeSummaryFailures"]
+      .forEach((id) => { byId(id).textContent = "—"; });
+  }
   byId("runtimeSummaryVram").textContent = gpu.available
     ? formatGigabytes(used) + " / " + formatGigabytes(gpu.total_bytes)
     : (status !== "loaded" ? "—" : "Niedostępne");
@@ -1176,7 +1355,7 @@ function renderRuntime(data) {
   byId("runtimeSummaryRtf").textContent = Number.isFinite(stats.real_time_factor) ? stats.real_time_factor.toLocaleString(currentLocale(), { maximumFractionDigits: 2 }) + "×" : "—";
   byId("runtimeSummaryRtf").title = "Średni czas obliczeń w relacji do długości audio od " + (stats.scope || "uruchomienia statystyk") + ".";
   byId("runtimeSummaryFailures").textContent = formatNumber(stats.failures || 0);
-  byId("runtimeNote").textContent = "Czas obliczeń obejmuje wywołania syntezy wybranego silnika." + (engineId === "reverb" ? " Wagi Reverb FP16 są objęte licencją CC BY-NC 4.0." : "") + " Suma trwała jest liczona " + (stats.scope || "od uruchomienia statystyk") + "; wartości w tej sesji liczą się od startu serwera.";
+  byId("runtimeNote").textContent = "Statystyki · " + engineName + ". Suma obejmuje pomiary przypisane do tego silnika; starsze pomiary bez oznaczenia silnika pozostają w statystykach projektu." + (engineId === "reverb" ? " Wagi Reverb FP16 są objęte licencją CC BY-NC 4.0." : "") + " Sesja od uruchomienia serwera.";
   document.querySelector(".runtime-panel").dataset.status = status;
 }
 
@@ -1488,7 +1667,7 @@ async function refreshRuntime(onProgress) {
   } finally {
     if (requestId === ui.runtimeRequestId) {
       window.clearTimeout(ui.runtimeTimer);
-      ui.runtimeTimer = window.setTimeout(refreshRuntime, 4000);
+      ui.runtimeTimer = window.setTimeout(refreshRuntime, ui.modelStatus === "loading" ? 1000 : 4000);
     }
   }
 }
@@ -1693,6 +1872,21 @@ function renderLocalModelDetail() {
   }
   addLocalModelDeleteAction(actions, model);
 }
+
+const DRAMA3_PRESETS = {
+  preview: { context_length: 2048, max_tokens: 512, temperature: 0.9, top_p: 0.9, text_chunk_size: 96 },
+  standard: { context_length: 4096, max_tokens: 1024, temperature: 0.9, top_p: 0.9, text_chunk_size: 160 },
+  quality: { context_length: 4096, max_tokens: 1024, temperature: 1.0, top_p: 0.9, text_chunk_size: 192 },
+};
+document.querySelectorAll("[data-drama3-preset]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const form = byId("drama3SettingsForm");
+    Object.entries(DRAMA3_PRESETS[button.dataset.drama3Preset]).forEach(([key, value]) => {
+      form.elements.namedItem(key).value = String(value);
+    });
+    showToast("Uzupełniono profil. Sprawdź wartości i zapisz ustawienia.");
+  });
+});
 
 async function refreshDrama3Settings() {
   const form = byId("drama3SettingsForm");
@@ -2090,8 +2284,21 @@ async function loadModelAudio(details) {
       '</small><audio controls preload="none" src="' + escapeHtml(version.audio_url) + '"></audio>' +
       (version.version ? '<button type="button" class="button button-quiet" data-model-review="' + escapeHtml(item.engine) +
         '" data-version="' + escapeHtml(version.version) + '" data-approved="' + String(Boolean(version.approved)) + '">' +
-        (version.approved ? 'Cofnij zatwierdzenie' : 'Zatwierdź wersję') + '</button>' : '') + '</div>'
+        (version.approved ? 'Cofnij zatwierdzenie' : 'Zatwierdź wersję') + '</button>' : '') +
+      (version.version && !version.approved ? '<button type="button" class="button button-danger" data-model-delete="' + escapeHtml(item.engine) + '" data-version="' + escapeHtml(version.version) + '">Usuń nagranie</button>' : '') + '</div>'
     )).join("");
+    list.querySelectorAll("[data-model-delete]").forEach((button) => button.addEventListener("click", async () => {
+      if (!window.confirm(localizedText("Usunąć tę wersję nagrania z dysku? Tej operacji nie można cofnąć."))) return;
+      button.disabled = true;
+      try {
+        const result = await api("/api/dialogues/" + encodeURIComponent(details.dataset.modelAudio) + "/model-audio/" + encodeURIComponent(button.dataset.modelDelete) + "/versions/" + encodeURIComponent(button.dataset.version), { method: "DELETE" });
+        await Promise.all([loadModelAudio(details), refreshSummary(), refreshCharacters(), refreshPackageReadiness()]);
+        showToast(result.cleanup_warning || localizedText("Usunięto wersję nagrania."), Boolean(result.cleanup_warning));
+      } catch (error) {
+        showToast(error.message, true);
+        button.disabled = false;
+      }
+    }));
     list.querySelectorAll("[data-model-review]").forEach((button) => button.addEventListener("click", async () => {
       button.disabled = true;
       try {
@@ -2388,6 +2595,10 @@ function renderCharacters() {
     return '<div class="character-row' + active + audioStateClass + '"><button class="character-row-main" data-speaker="' + escapeHtml(character.speaker_id) + '"' + (audioStateTitleWithApprovedOlder ? ' title="' + escapeHtml(audioStateTitleWithApprovedOlder) + '"' : "") + '><span><span class="character-name">' + escapeHtml(character.speaker_name) + '</span><small class="character-sub">' + escapeHtml(character.group_name) + '</small>' + audioCounts + indicator + '</span><span class="character-count">' + formatNumber(character.total) + '</span></button><button class="character-select-toggle' + (selectedAll || deselectOnly ? " selected" : "") + '" data-select-speaker="' + escapeHtml(character.speaker_id) + '" aria-label="' + escapeHtml(selectionLabel) + '" title="' + escapeHtml(selectionLabel) + '" aria-pressed="' + String(selectedAll || deselectOnly) + '"' + (selectionDisabled ? " disabled" : "") + '>' + selectionIcon + '</button></div>';
   }).join("") : '<div class="loading-state">Nie znaleziono postaci.</div>';
   byId("characterList").innerHTML = narratorEntry + characterEntries;
+  if ((!ui.groupId || ui.groupId === "companions") && !ui.referenceReviewOnly && (!query || "bezimienny".includes(query))) {
+    byId("characterList").insertAdjacentHTML("afterbegin", '<div class="roster-special-category"><span class="label">POSTAĆ GRACZA</span><button type="button" class="character-row-main roster-narrator-entry" data-open-nameless><span class="character-name">Bezimienny</span><small class="character-sub">Odpowiedzi dialogowe</small></button></div>');
+    byId("characterList").querySelector("[data-open-nameless]").addEventListener("click", () => activateStudioView("nameless"));
+  }
   updateClearFiltersButton();
   byId("characterList").querySelectorAll("[data-speaker]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -2398,6 +2609,7 @@ function renderCharacters() {
         ui.speakerId = button.dataset.speaker;
         ui.page = 1;
       }
+      if (ui.activeTab === "nameless") document.querySelector('[data-studio-tab="dialogues"]').click();
       renderCharacters();
       renderVoiceProfile();
       renderVoiceLibrary();
@@ -2483,6 +2695,107 @@ function renderCharacterSelectionButton() {
   button.title = "Zaznacza kwalifikujące się kwestie tej postaci do polskiej paczki, niezależnie od strony i filtrów.";
 }
 
+const dramaReferenceFields = [
+  ["pitch", "Wysokość głosu", -4, 4, 0.1, "st"],
+  ["warmth", "Ciepło", -6, 6, 0.5, "dB"],
+  ["brightness", "Jasność", -6, 6, 0.5, "dB"],
+  ["presence", "Obecność głosu", -6, 6, 0.5, "dB"],
+  ["volume", "Głośność", -12, 6, 0.5, "dB"],
+  ["denoise", "Redukcja szumu", 0, 100, 1, "%"],
+];
+let dramaReferenceSpeaker = "";
+let dramaReferenceUrl = "";
+let dramaReferenceRequest = 0;
+
+function dramaReferenceValues() {
+  return Object.fromEntries(dramaReferenceFields.map(([key]) => [key, Number(byId("dramaRef-" + key).value)]));
+}
+
+function renderDramaReferenceTuning(character) {
+  const panel = byId("dramaReferencePanel");
+  panel.hidden = !ui.engineId.startsWith("drama3-");
+  if (dramaReferenceSpeaker === character.speaker_id) return;
+  dramaReferenceSpeaker = character.speaker_id;
+  dramaReferenceRequest++;
+  clearDramaReferenceAudio();
+  byId("dramaReferenceStatus").textContent = "";
+  const settings = character.drama3_reference_tuning || {};
+  byId("dramaReferenceSliders").replaceChildren(...dramaReferenceFields.map(([key, title, min, max, step, unit]) => {
+    const label = document.createElement("label");
+    const heading = document.createElement("span");
+    const output = document.createElement("output");
+    const input = document.createElement("input");
+    input.type = "range";
+    input.id = "dramaRef-" + key;
+    Object.assign(input, {min, max, step, value: settings[key] || 0});
+    heading.textContent = title;
+    const update = () => { output.textContent = input.value + " " + unit; };
+    input.addEventListener("input", update);
+    update();
+    heading.append(output);
+    label.append(heading, input);
+    return label;
+  }));
+}
+
+function clearDramaReferenceAudio() {
+  const audio = byId("dramaReferenceAudio");
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.hidden = true;
+  if (dramaReferenceUrl) URL.revokeObjectURL(dramaReferenceUrl);
+  dramaReferenceUrl = "";
+}
+
+async function previewDramaReference(original) {
+  const speaker = dramaReferenceSpeaker;
+  const request = ++dramaReferenceRequest;
+  const values = original ? {} : dramaReferenceValues();
+  const status = byId("dramaReferenceStatus");
+  status.textContent = "Przygotowuję odsłuch…";
+  try {
+    const response = await fetch("/api/voices/" + encodeURIComponent(speaker) + "/drama3-reference-tuning/preview", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(values),
+    });
+    if (!response.ok) throw new Error((await response.json()).detail || "Nie udało się przygotować próbki.");
+    const blob = await response.blob();
+    if (request !== dramaReferenceRequest) return;
+    clearDramaReferenceAudio();
+    dramaReferenceUrl = URL.createObjectURL(blob);
+    const audio = byId("dramaReferenceAudio");
+    audio.src = dramaReferenceUrl;
+    audio.hidden = false;
+    status.textContent = original ? "Oryginał" : "Próbka po zmianach";
+  } catch (error) {
+    if (request === dramaReferenceRequest) status.textContent = error.message;
+  }
+}
+
+byId("dramaReferenceOriginal").addEventListener("click", () => previewDramaReference(true));
+byId("dramaReferencePreview").addEventListener("click", () => previewDramaReference(false));
+byId("dramaReferenceReset").addEventListener("click", () => {
+  dramaReferenceFields.forEach(([key]) => {
+    const input = byId("dramaRef-" + key);
+    if (input) { input.value = 0; input.dispatchEvent(new Event("input")); }
+  });
+  byId("dramaReferenceStatus").textContent = "Przywrócono wartości. Zapisz, aby je zastosować.";
+});
+byId("dramaReferenceSave").addEventListener("click", async () => {
+  const speaker = dramaReferenceSpeaker;
+  try {
+    const response = await fetch("/api/voices/" + encodeURIComponent(speaker) + "/drama3-reference-tuning", {
+      method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(dramaReferenceValues()),
+    });
+    const settings = await response.json();
+    if (!response.ok) throw new Error(settings.detail || "Nie udało się zapisać ustawień.");
+    const character = activeVoiceProfile();
+    if (character?.speaker_id === speaker) {
+      character.drama3_reference_tuning = settings;
+      byId("dramaReferenceStatus").textContent = "Zapisano ustawienia postaci.";
+    }
+  } catch (error) { byId("dramaReferenceStatus").textContent = error.message; }
+});
+
 function renderVoiceProfile() {
   const character = activeVoiceProfile();
   const panel = byId("voiceProfile");
@@ -2491,6 +2804,7 @@ function renderVoiceProfile() {
   if (!character) return;
   const isNarrator = character.speaker_id === "narrator";
   const profile = character.voice_reference || {};
+  renderDramaReferenceTuning(character);
   const audit = character.reference_audit || character.voice_reference_audit || { status: "missing", message: "Brak oceny próbki." };
   byId("voiceAvatar").textContent = isNarrator ? "N" : character.speaker_name.slice(0, 1).toLocaleUpperCase("pl-PL");
   byId("voiceName").textContent = isNarrator ? "Narrator" : character.speaker_name;
@@ -3581,6 +3895,38 @@ function renderVoiceSamples(samples, speakerId, options = {}) {
   panel.querySelectorAll("[data-assign-sample]").forEach((button) => button.addEventListener("click", () => assignVoiceSample(button.dataset.sampleOwner, button.dataset.assignSample, button.dataset.sampleTarget)));
   panel.querySelectorAll("[data-confirm-design-transcript]").forEach((button) => button.addEventListener("click", () => confirmDesignTranscript(button.dataset.sampleSpeaker, button.dataset.confirmDesignTranscript, panel.querySelector('[data-design-transcript="' + CSS.escape(button.dataset.confirmDesignTranscript) + '"]')?.value || "")));
   panel.querySelectorAll("[data-save-local-sample]").forEach((button) => button.addEventListener("click", () => confirmDesignTranscript(button.dataset.sampleSpeaker, button.dataset.saveLocalSample, panel.querySelector('[data-local-sample-transcript="' + CSS.escape(button.dataset.saveLocalSample) + '"]')?.value || "", panel.querySelector('[data-local-sample-language="' + CSS.escape(button.dataset.saveLocalSample) + '"]')?.value || "en")));
+  panel.querySelectorAll(".voice-sample-source-details").forEach(addSampleTranscriptSuggestion);
+}
+
+function addSampleTranscriptSuggestion(details) {
+  const transcript = details.querySelector("[data-local-sample-transcript]");
+  const language = details.querySelector("[data-local-sample-language]");
+  if (!transcript || !language) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "button button-quiet";
+  button.textContent = localizedText("Zaproponuj transkrypcję · Whisper");
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  button.addEventListener("click", async () => {
+    if (transcript.value.trim() && !window.confirm(localizedText("Zastąpić wpisaną transkrypcję propozycją Whispera?"))) return;
+    button.disabled = true;
+    transcript.disabled = true;
+    language.disabled = true;
+    status.textContent = localizedText("Whisper rozpoznaje nagranie lokalnie…");
+    try {
+      const result = await api("/api/voices/" + encodeURIComponent(transcript.dataset.sampleSpeaker) + "/samples/" + encodeURIComponent(transcript.dataset.localSampleTranscript) + "/transcript/suggest", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ language: language.value }) });
+      transcript.value = result.text;
+      status.textContent = localizedText("Sprawdź propozycję po odsłuchu i zapisz transkrypcję.");
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+      transcript.disabled = false;
+      language.disabled = false;
+    }
+  });
+  language.closest("label").after(button, status);
 }
 
 async function confirmDesignTranscript(speakerId, sampleId, transcript, language = "") {
@@ -3661,8 +4007,13 @@ async function previewDialogueSpeechText(lineId, button) {
   const line = ui.items.find((item) => item.id === lineId);
   button.disabled = true;
   try {
-    const result = await api("/api/pronunciation-preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, speaker_id: line?.speaker_id || "narrator" }) });
-    output.textContent = result.speech_text || "Brak tekstu do syntezy.";
+    if (ui.engineId.startsWith("drama3-")) {
+      const result = await api("/api/dialogues/" + encodeURIComponent(lineId) + "/tts-preview");
+      output.textContent = (result.segments || []).map((segment, index) => `${index + 1}. ${segment.speaker_id} · ${segment.text}`).join("\n") || result.speech_text;
+    } else {
+      const result = await api("/api/pronunciation-preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, speaker_id: line?.speaker_id || "narrator" }) });
+      output.textContent = result.speech_text || "Brak tekstu do syntezy.";
+    }
     output.hidden = false;
   } catch (error) { showToast(error.message, true); }
   finally { button.disabled = false; }
@@ -4914,6 +5265,9 @@ async function saveVoiceTranscript() {
     : { line_id: profile.line_id, transcript: byId("voiceTranscript").value, reference_language: byId("referenceLanguage").value };
   try {
     await api("/api/voices/" + encodeURIComponent(character.speaker_id) + (game ? "/game-reference" : "/reference"), { method: game ? "POST" : "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const updatedReference = { ...profile, transcript: payload.transcript.trim(), reference_language: game ? "pl" : payload.reference_language };
+    if (character.speaker_id === "narrator") ui.narratorProfile = { ...ui.narratorProfile, voice_reference: updatedReference };
+    else ui.characters = ui.characters.map((item) => item.speaker_id === character.speaker_id ? { ...item, voice_reference: updatedReference } : item);
     ui.voiceTranscriptSuggestionPending = false;
     const status = byId("voiceTranscriptSuggestionStatus");
     if (!status.hidden) status.textContent = localizedText("Tekst zapisany jako transkrypcja referencji.");
@@ -5081,10 +5435,6 @@ async function reviewBulk(scope, id, label) {
 }
 
 async function startGeneration(ids = null) {
-  if (ui.engineId.startsWith("drama3-")) {
-    showToast("Drama 3 działa w pilotażu. Otwórz kwestię i wybierz „Porównaj warianty audio”.", true);
-    return;
-  }
   if (ui.jobId) return;
   (ids || ui.items.map((item) => item.id)).forEach(clearAudioQualityReport);
   unlockGenerationCompletionAudio();
@@ -5235,6 +5585,7 @@ async function pollJob() {
       ? "Przerywanie… bieżąca nieukończona kwestia zostanie odrzucona."
       : job.state === "cancelled"
         ? "Generowanie przerwane."
+        : job.preparing_reference ? "Przygotowuję transkrypcję próbki · " + job.preparing_reference + "…"
         : job.current ? "Generuję polski głos…" : (job.state === "queued" ? "Zadanie oczekuje w kolejce…" : "Przetwarzanie zakończone");
     updateCancelGenerationButton(job.state);
     byId("jobItemsMetric").textContent = formatNumber(job.completed) + " / " + formatNumber(job.total);
@@ -5253,6 +5604,7 @@ async function pollJob() {
       if (job.state !== "cancelled") playGenerationCompletionSound(jobId, job.state);
       if (job.completed > 0) markAudioLibraryStale();
       await Promise.all([refreshSummary(), refreshCharacters(), refreshDialogues(), refreshPackageReadiness()]);
+      if (ui.activeTab === "nameless") await refreshNameless();
       if (ui.jobId) return;
       renderSelectionCount();
       showToast(
@@ -5354,6 +5706,7 @@ async function buildPackage() {
       version: byId("packageVersion").value.trim(),
       release_type: releaseType,
       audio_source: byId("packageAudioSource").value,
+      nameless_preview: byId("packageNamelessPreview").checked,
       base_release_id: releaseType === "update" ? byId("packageBaseRelease").value : null,
       notes: byId("packageReleaseNotes").value.trim(),
     };
@@ -5967,17 +6320,18 @@ byId("cancelAudioConversion").addEventListener("click", async () => {
     showToast(error.message, true);
   }
 });
-document.querySelectorAll("[data-studio-tab]").forEach((button) => {
-  button.addEventListener("click", () => {
-    ui.activeTab = button.dataset.studioTab;
+function activateStudioView(view) {
+    ui.activeTab = view;
     const voicesActive = ui.activeTab === "voices";
     const libraryActive = ui.activeTab === "voice-library";
     const audioToolsActive = ui.activeTab === "audio-tools";
     const hybridActive = ui.activeTab === "hybrid-dubbing";
     const modBuildActive = ui.activeTab === "mod-build";
     const localModelsActive = ui.activeTab === "local-models";
+    const namelessActive = ui.activeTab === "nameless";
+    byId("namelessView").hidden = !namelessActive;
     byId("rosterPanel").hidden = localModelsActive;
-    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || hybridActive || modBuildActive || localModelsActive;
+    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || hybridActive || modBuildActive || localModelsActive || namelessActive;
     byId("voiceSettingsView").hidden = !voicesActive;
     byId("voiceLibraryView").hidden = !libraryActive;
     byId("audioToolsView").hidden = !audioToolsActive;
@@ -5985,7 +6339,7 @@ document.querySelectorAll("[data-studio-tab]").forEach((button) => {
     byId("hybridDubbingView").hidden = !hybridActive;
     byId("modBuildView").hidden = !modBuildActive;
     document.querySelectorAll("[data-studio-tab]").forEach((tab) => {
-      const active = tab === button;
+      const active = tab.dataset.studioTab === (namelessActive ? "dialogues" : view);
       tab.classList.toggle("active", active);
       if (active) tab.setAttribute("aria-current", "page");
       else tab.removeAttribute("aria-current");
@@ -5996,12 +6350,15 @@ document.querySelectorAll("[data-studio-tab]").forEach((button) => {
     if (audioToolsActive) initializeAudioTools().catch((error) => showToast(error.message, true));
     if (hybridActive) initializeHybridStudio().catch((error) => showToast(error.message, true));
     if (modBuildActive) initializePackageStudio().catch((error) => showToast(error.message, true));
+    if (namelessActive) refreshNameless().catch((error) => showToast(error.message, true));
     if (localModelsActive) {
       renderLocalModelDetail();
       refreshLocalModels().catch((error) => showToast(error.message, true));
       if (ui.localModelId === "whisper") refreshAsrModel().catch((error) => showToast(error.message, true));
     }
-  });
+}
+document.querySelectorAll("[data-studio-tab]").forEach((button) => {
+  button.addEventListener("click", () => activateStudioView(button.dataset.studioTab));
 });
 byId("localModelsRefresh").addEventListener("click", () => refreshLocalModels().catch((error) => showToast(error.message, true)));
 byId("localModelRootCopy").addEventListener("click", async () => {
@@ -6076,7 +6433,6 @@ byId("hybridComposeSelected").addEventListener("click", () => showHybridPrefligh
 byId("hybridCancelCurrent").addEventListener("click", () => cancelHybridBatch("current"));
 byId("hybridCancelQueue").addEventListener("click", () => cancelHybridBatch("all"));
 byId("hybridRetryQueue").addEventListener("click", () => retryHybridBatch(byId("hybridRetryQueue").dataset.hybridRetry));
-byId("voiceTranscript").addEventListener("change", () => { if (!ui.voiceTranscriptSuggestionPending) saveVoiceTranscript(); });
 byId("hifiPromptSample").addEventListener("change", saveVoiceSettings);
 byId("hifiPromptSample").addEventListener("change", () => { byId("applyPolishHifiPreset").disabled = !byId("hifiPromptSample").value; });
 byId("applyPolishHifiPreset").addEventListener("click", applyPolishHifiPreset);
@@ -6084,6 +6440,7 @@ byId("voicePronunciationEnabled").addEventListener("change", saveVoiceSettings);
 byId("addPronunciationRule").addEventListener("click", addPronunciationRule);
 byId("lookupPolishLexicon").addEventListener("click", lookupPolishLexicon);
 byId("previewPronunciationText").addEventListener("click", previewPronunciationText);
+byId("voiceTranscript").addEventListener("change", () => { if (!ui.voiceTranscriptSuggestionPending) saveVoiceTranscript(); });
 byId("referenceLanguage").addEventListener("change", () => { if (!ui.voiceTranscriptSuggestionPending) saveVoiceTranscript(); });
 byId("suggestVoiceTranscript").addEventListener("click", suggestVoiceTranscript);
 byId("saveVoiceTranscriptButton").addEventListener("click", saveVoiceTranscript);

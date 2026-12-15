@@ -194,6 +194,12 @@ class Drama3Adapter:
             output = Path(directory) / "speech.wav"
             log = Path(directory) / "runtime.log"
             reference = Path(voice_ref)
+            from app.drama3_reference import normalize_reference_tuning, read_tuned_reference
+            tuning = normalize_reference_tuning(options.get("reference_tuning", {}))
+            if any(tuning.values()):
+                samples, rate = read_tuned_reference(reference, tuning)
+                reference = Path(directory) / "tuned-reference.wav"
+                soundfile.write(reference, samples, rate, subtype="PCM_16")
             with soundfile.SoundFile(reference) as source:
                 if source.format not in {"WAV", "WAVEX"} or source.channels != 1 or source.samplerate != 44100 or source.subtype != "PCM_16":
                     from math import gcd
@@ -235,6 +241,13 @@ class Drama3Adapter:
                 with log.open("rb") as stream:
                     stream.seek(max(0, log.stat().st_size - 4000))
                     detail = stream.read().decode("utf-8", errors="replace")
+                if "prompt plus max_tokens exceeds fish_drama3.context_length" in detail:
+                    context = options["context_length"]
+                    if context < 8192:
+                        retry_options = {**options, "context_length": min(8192, context * 2)}
+                        return self.generate(text=text, voice_ref=voice_ref, reference_text=reference_text,
+                                             options=retry_options, cancel_event=cancel_event)
+                    raise RuntimeError("Drama 3 przekroczył maksymalny kontekst 8192. Skróć tekst lub próbkę referencyjną albo zmniejsz limit ramek.")
                 raise RuntimeError(f"Drama 3 zakończył pracę błędem ({process.returncode}): {detail}")
             with log.open("rb") as stream:
                 stream.seek(max(0, log.stat().st_size - 65536))

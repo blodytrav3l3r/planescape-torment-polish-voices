@@ -4,6 +4,34 @@ import pytest
 from app import server
 
 
+def test_legacy_library_is_counted_and_packaged_for_its_assigned_engine(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "LINES", [line])
+    monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
+    monkeypatch.setattr(server, "STATE", {
+        **server.state_snapshot(), "tts_engine": "drama3-q3",
+        "legacy_audio_engine": "voxcpm2", "approved_ids": [],
+        "legacy_approved_ids": [line["id"]],
+    })
+    path = server.generated_path(line)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"legacy audio")
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    models = client.get("/api/audio/model-versions").json()["models"]
+    assert models["voxcpm2"]["saved"] == 1
+    assert models["voxcpm2"]["approved"] == 1
+    assert models["drama3-q3"]["saved"] == 0
+    playback = client.get(f"/api/dialogues/{line['id']}/model-audio/voxcpm2")
+    assert playback.content == b"legacy audio"
+    assert client.get(f"/api/dialogues/{line['id']}/model-audio/drama3-q3").status_code == 404
+    readiness = client.get("/api/package/readiness", params={"audio_source": "voxcpm2"}).json()
+    assert readiness["missing_audio"] == 0
+    other = client.get("/api/package/readiness", params={"audio_source": "drama3-q3"}).json()
+    assert other["missing_audio"] == 1
+
+
 def test_package_rejects_unknown_audio_source():
     client = TestClient(server.app, base_url="http://127.0.0.1:8765")
     response = client.get("/api/package/readiness", params={"audio_source": "../other"})
@@ -116,7 +144,7 @@ def test_generation_keeps_each_engine_recording(monkeypatch, tmp_path):
     profile = {"transcript": "Hello.", "controls": {"mode": "controlled"}}
     reference = tmp_path / "reference.wav"
     reference.write_bytes(b"reference")
-    monkeypatch.setattr(server, "profile_reference", lambda *args: (profile, reference, {}))
+    monkeypatch.setattr(server, "profile_reference", lambda *args: (profile, reference, "Hello."))
     monkeypatch.setattr(server, "hifi_prompt_reference", lambda *args: (None, None))
     monkeypatch.setattr(server, "engine_generation_options", lambda *args, **kwargs: {})
     monkeypatch.setattr(server, "segment_token_text", lambda *args: "test")
@@ -131,7 +159,7 @@ def test_generation_keeps_each_engine_recording(monkeypatch, tmp_path):
             return 1
 
     client = TestClient(server.app, base_url="http://127.0.0.1:8765")
-    for engine, value in (("voxcpm2", 0.1), ("omnivoice", 0.2)):
+    for engine, value in (("voxcpm2", 0.1), ("omnivoice", 0.2), ("drama3-q4", 0.3)):
         monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "tts_engine": engine})
         monkeypatch.setattr(server, "load_selected_engine", lambda: Model(engine))
         monkeypatch.setattr(server, "tracked_generate", lambda *args, **kwargs: np.full(2400, value, dtype=np.float32))
@@ -144,7 +172,7 @@ def test_generation_keeps_each_engine_recording(monkeypatch, tmp_path):
             time.sleep(0.02)
         assert job["state"] == "completed", job
     recordings = client.get(f"/api/dialogues/{line['id']}/model-audio").json()["recordings"]
-    assert {item["engine"] for item in recordings} == {"voxcpm2", "omnivoice"}
+    assert {item["engine"] for item in recordings} == {"voxcpm2", "omnivoice", "drama3-q4"}
     assert client.get(recordings[0]["audio_url"]).content != client.get(recordings[1]["audio_url"]).content
 
 def test_summary_counts_follow_selected_engine_and_keep_approvals(monkeypatch, tmp_path):

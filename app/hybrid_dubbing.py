@@ -412,6 +412,7 @@ class LocalWhisperTranscriber:
         self,
         wav_bytes: bytes,
         progress_callback: Callable[[str], None] | None = None,
+        language: str = "pl",
     ) -> dict[str, Any]:
         import numpy as np
         import soundfile as sf
@@ -440,7 +441,7 @@ class LocalWhisperTranscriber:
             result = asr_pipeline(
                 {"raw": mono, "sampling_rate": ASR_SAMPLE_RATE},
                 return_timestamps="word",
-                generate_kwargs={"language": "polish", "task": "transcribe"},
+                generate_kwargs={"language": "polish" if language == "pl" else language, "task": "transcribe"},
             )
         finally:
             asr_pipeline = None
@@ -453,7 +454,7 @@ class LocalWhisperTranscriber:
             word_text = str(chunk.get("text", "")).strip()
             if word_text:
                 words.append({"text": word_text, "start": float(timestamp[0]), "end": float(timestamp[1]), "confidence": None})
-        return {"text": str(result.get("text", "")).strip(), "words": words, "language": "pl", "timestamp_method": "whisper-dtw"}
+        return {"text": str(result.get("text", "")).strip(), "words": words, "language": language, "timestamp_method": "whisper-dtw"}
 
     def close(self) -> None:
         """Release the cached local model after a transcription batch."""

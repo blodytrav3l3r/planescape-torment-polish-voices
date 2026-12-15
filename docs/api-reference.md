@@ -24,7 +24,7 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 | `PUT /api/voice-settings/quality` | Ustawia globalne `inference_steps` (liczba całkowita 4–50); odrzuca zmianę w trakcie generowania. |
 | `GET /api/audio/settings` | Domyślny profil zapisu `format`, `quality`, `sample_rate`. |
 | `PUT /api/audio/settings` | Zapisuje domyślny format/jakość/próbkowanie nowych i ponownie generowanych nagrań. Format: `wav`, `flac`, `ogg`; jakość: `compact`, `balanced`, `high`; próbkowanie: `source`, `22050`, `24000`, `32000`, `48000`. |
-| `PUT /api/model/engine` | Ustawia `engine_id`: `voxcpm2`, `reverb` albo `omnivoice`. Przykład: `{"engine_id":"omnivoice"}`. |
+| `PUT /api/model/engine` | Ustawia `engine_id` z katalogu dostępnych silników TTS (VoxCPM2, Reverb-TTS, OmniVoice i warianty Drama 3). Przykład: `{"engine_id":"omnivoice"}`. |
 | `POST /api/model/load` | Rozpoczyna ładowanie wskazanego silnika; zwraca stan `loading` lub `loaded`. |
 | `DELETE /api/model` | Zwalnia model z pamięci GPU, jeśli nie ma aktywnego zadania. |
 | `GET /api/omnivoice/model` | Zwraca stan i ścieżkę wag, rewizję, rozmiar, wolne miejsce, środowisko oraz postęp instalacji. |
@@ -37,6 +37,22 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 | `POST /api/omnivoice/adapters/import` | Multipart `name` + archiwum ZIP do 128 MB; waliduje i importuje wyłącznie `adapter_config.json` oraz `adapter_model.safetensors` do zarządzanego katalogu. |
 | `PUT /api/omnivoice/adapters/active` | Ustawia `{"adapter_id":"nazwa"}` albo `null` dla modelu bazowego. OmniVoice musi być wyładowany; wybór zaczyna działać po następnym wczytaniu. |
 | `DELETE /api/omnivoice/adapters/{adapter_id}` | Wymaga `{"confirm_id":"nazwa"}`. Nie pozwala usuwać aktywnego adaptera ani adaptera, gdy OmniVoice pracuje. |
+
+### Modele i adaptery
+
+Katalog lokalny obejmuje także warianty Drama 3. Wybór silnika przyjmuje identyfikatory zwracane przez katalog i ustawienia wykonawcze. W danej chwili działa jeden silnik TTS.
+
+| Metoda i ścieżka | Zastosowanie |
+| --- | --- |
+| `POST /api/local-models/{model_id}/install` | Rozpoczyna instalację lokalnego modelu. |
+| `POST /api/local-models/{model_id}/install/cancel` | Anuluje instalację. |
+| `POST /api/local-models/{model_id}/validate` | Sprawdza lokalne pliki modelu. |
+| `GET /api/local-models/install` | Zwraca stan instalacji. |
+| `GET /api/voxcpm2/adapters` | Lista adapterów VoxCPM2 i aktywny wybór. |
+| `POST /api/voxcpm2/adapters/import` | Importuje adapter LoRA z pól multipart `name` i `file` (ZIP do 512 MB). |
+| `PUT /api/voxcpm2/adapters/active` | Ustawia `adapter_id` albo `null` dla modelu bazowego. Wymaga wyładowania VoxCPM2. |
+| `DELETE /api/voxcpm2/adapters/{adapter_id}` | Usuwa nieaktywny adapter po potwierdzeniu identyfikatora. |
+| `GET /api/drama3/settings`, `PUT /api/drama3/settings` | Odczytuje lub zapisuje ustawienia Drama 3. |
 
 ## Postacie i kwestie
 
@@ -80,6 +96,18 @@ Przykład zapisu referencji z kwestii moda:
 ```
 
 `reference_language` powinien wskazywać język rzeczywistej próbki; dla polskiego ustaw `pl`. Reverb-TTS wymaga dokładnej transkrypcji referencji. Szczegóły walidacji parametrów są w implementacji serwera; interfejs ogranicza użytkownika do wartości dopuszczonych dla aktualnego silnika.
+
+### Wymowa i wykonanie
+
+| Metoda i ścieżka | Zastosowanie |
+| --- | --- |
+| `GET /api/polish-lexicon` | Zwraca polski leksykon wymowy. |
+| `GET /api/pronunciation-rules` | Zwraca reguły wymowy, opcjonalnie filtrowane przez `speaker_id`. |
+| `POST /api/pronunciation-rules` | Dodaje `term`, `spoken_as` i opcjonalnie `speaker_id`. |
+| `DELETE /api/pronunciation-rules/{rule_id}` | Usuwa regułę. |
+| `POST /api/pronunciation-preview` | Dla `text` i opcjonalnego `speaker_id` zwraca tekst źródłowy i tekst dla syntezy. |
+| `GET /api/dialogues/{line_id}/tts-preview` | Pokazuje tekst przygotowany do syntezy. |
+| `PUT /api/dialogues/{line_id}/acting-direction` | Zapisuje `segment_index`, `intent`, `delivery` i opcjonalne `custom_instruction` dla segmentu kwestii. |
 
 ## Odsłuch i zatwierdzanie
 
@@ -128,17 +156,26 @@ Zadania konwersji, skanowania i usuwania wariantów przechowują status w pamię
 
 Dozwolone stany zadania obejmują `queued`, `running`, `cancelling` oraz stany końcowe `completed`, `completed_with_errors`, `failed`, `cancelled`. Postęp zadania jest przechowywany w pamięci procesu, a nie w pliku stanu.
 
+### Nagrania według modelu
+
+| Metoda i ścieżka | Zastosowanie |
+| --- | --- |
+| `GET /api/audio/model-versions` | Zwraca katalog modeli, liczniki zapisanych i zatwierdzonych nagrań oraz wersje generowania. |
+| `GET /api/dialogues/{line_id}/model-audio` | Zwraca ostatnie nagrania według modelu. |
+| `GET /api/dialogues/{line_id}/model-audio/{engine}` | Odtwarza nagranie modelu. Opcjonalny parametr `version` wybiera konkretną wersję. |
+| `PUT /api/dialogues/{line_id}/model-audio/{engine}/review` | Zapisuje `{"version":"<id>","approved":true}` lub `false` dla konkretnej wersji. |
+
 ## Eksport paczki
 
 | Metoda i ścieżka | Zastosowanie |
 | --- | --- |
-| `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. |
+| `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. Parametr `audio_source` wybiera źródło audio. |
 | `GET /api/package/releases` | Zwraca lokalną historię pełnych wydań i aktualizacji. |
 | `POST /api/package/build` | Rozpoczyna budowanie wersjonowanego wydania, jeżeli `ready=true`; zwraca `job_id` i `total`. |
 | `GET /api/package/build/{job_id}` | Zwraca etap, licznik, bieżący STRREF i ostatnie do 80 zdarzeń kompilacji; po ukończeniu także adres pobrania i SHA-256. |
 | `GET /api/package/download/{filename}` | Pobiera ukończony ZIP z katalogu paczek. Nazwa musi pasować do wzorca generowanego przez aplikację. |
 
-`POST /api/package/build` przyjmuje JSON `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Opis zmian"}`. `version` musi być semver `X.Y.Z`; dla `release_type="update"` wymagane jest istniejące `base_release_id`, a numer nowej wersji musi być wyższy od bazowego. Aktualizacja jest pełnym, samodzielnym instalatorem, nie deltą. Historia i archiwa pozostają lokalnie w `generated/packages/`; każdy ZIP zawiera `PST_PL_Voices/release-manifest.json` z metadanymi i sumami SHA-256. Kompilacja nigdy nie instaluje plików do katalogu gry.
+`POST /api/package/build` przyjmuje JSON `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Opis zmian","audio_source":"active"}`. Źródło może być `active`, identyfikatorem silnika albo `silnik:identyfikator_wersji` z katalogu wersji. Gotowość jest sprawdzana dla wybranego źródła. `version` musi być semver `X.Y.Z`; dla `release_type="update"` wymagane jest istniejące `base_release_id`, a numer nowej wersji musi być wyższy od bazowego. Aktualizacja jest pełnym, samodzielnym instalatorem, nie deltą. Historia i archiwa pozostają lokalnie w `generated/packages/`; każdy ZIP zawiera `PST_PL_Voices/release-manifest.json` z metadanymi i sumami SHA-256. Kompilacja nigdy nie instaluje plików do katalogu gry.
 
 ## Przykłady PowerShell
 

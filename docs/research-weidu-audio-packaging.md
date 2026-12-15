@@ -1,20 +1,20 @@
-# WeiDU voice and audio packaging
+# Głosy i pakowanie audio WeiDU
 
-Checked 2026-12-08 against the locally downloaded PST:EE voice mod and WeiDU 250. This note covers how the source package attaches audio and how the local build creates a Polish installer. It does not install that installer into the game.
+Sprawdzono 8 grudnia 2026 r. na podstawie lokalnie pobranego moda głosowego PST:EE i WeiDU 250. Dokument opisuje przypisywanie audio w pakiecie źródłowym oraz tworzenie polskiego instalatora przez lokalny builder. Nie instaluje on instalatora w grze.
 
-## Audio references flow through TLK
+## Odwołania do audio przez TLK
 
-The WeiDU manual's D/TRA example uses `SAY @1` in D source and defines the translation as `@1 = ~Who is it?~ [SARLES02]` in TRA. The bracketed value is the WAV/WAVC sound resource name (ResRef), up to eight characters and without a filename extension. The `TRA` grammar permits `[WAVEFILE]` after text; it also permits separate text/sound pairs for male and female variants. See [WeiDU §3-4, §7.8](https://weidu.org/WeiDU/README-WeiDU.html).
+Przykład D/TRA w podręczniku WeiDU używa `SAY @1` w źródle D i definiuje tłumaczenie jako `@1 = ~Who is it?~ [SARLES02]` w TRA. Wartość w nawiasach kwadratowych to nazwa zasobu dźwiękowego WAV/WAVC (ResRef), do ośmiu znaków, bez rozszerzenia. Gramatyka `TRA` dopuszcza `[WAVEFILE]` po tekście oraz osobne pary tekst/dźwięk dla wariantów męskiego i żeńskiego. Zobacz [WeiDU `3-4, `7.8](https://weidu.org/WeiDU/README-WeiDU.html).
 
-The resource name is stored in the TLK string entry, not in the DLG actor-response record. The [IESDP TLK v1 reference](https://argent77.github.io/iesdp/file_formats/ie_formats/tlk_v1.htm) specifies an 8-byte sound ResRef in each entry; the [DLG v1 reference](https://argent77.github.io/iesdp/file_formats/ie_formats/dlg_v1.htm) specifies that actor-response states store a StrRef. Thus the runtime lookup chain is DLG response → StrRef → active language TLK entry → sound ResRef → same-named audio resource.
+Nazwa zasobu znajduje się we wpisie TLK, a nie w rekordzie odpowiedzi aktora DLG. [Format IESDP TLK v1](https://argent77.github.io/iesdp/file_formats/ie_formats/tlk_v1.htm) określa 8-bajtowy ResRef dźwięku w każdym wpisie, a [format DLG v1](https://argent77.github.io/iesdp/file_formats/ie_formats/dlg_v1.htm) przechowuje StrRef w stanach odpowiedzi aktora. Łańcuch odczytu w grze wygląda więc tak: odpowiedź DLG → StrRef → wpis TLK aktywnego języka → ResRef dźwięku → zasób audio o tej samej nazwie.
 
-The locally installed PST AI Voices TP2 explicitly uses `LOAD_TRA` followed by `STRING_SET <StrRef> @<StrRef>` for existing game strings, and its TRA lines carry `[RESREF]` markers. The source audio files have `.WAV` names but contain mono Ogg Vorbis at 22,050 Hz. The Polish builder converts generated PCM WAVs to that same format with the project's `soundfile` and `scipy` dependencies during ZIP compilation, then copies the `.WAV`-named resources into `override`. WeiDU's manual documents `STRING_SET` and its string/sound behavior; the package should be validated with the exact WeiDU release before distribution. See the [string identity and `STRING_SET` sections](https://weidu.org/WeiDU/README-WeiDU.html).
+Lokalnie zainstalowany TP2 PST AI Voices używa `LOAD_TRA`, a następnie `STRING_SET <StrRef> @<StrRef>` dla istniejących tekstów gry. Wiersze TRA zawierają znaczniki `[RESREF]`. Źródłowe pliki audio mają nazwy z rozszerzeniem `.WAV`, ale zawierają mono Ogg Vorbis 22 050 Hz. Polski builder konwertuje wygenerowane PCM WAV do tego samego formatu za pomocą zależności `soundfile` i `scipy` podczas kompilacji ZIP, a następnie kopiuje zasoby o nazwach `.WAV` do `override`. Podręcznik WeiDU opisuje `STRING_SET` i jego działanie na tekst oraz dźwięk. Przed dystrybucją należy sprawdzić pakiet z dokładną wersją WeiDU. Zobacz sekcje [string identity i STRING_SET](https://weidu.org/WeiDU/README-WeiDU.html).
 
-The local source package has a `setup-PST_AI_Voices.tp2` with four selectable components. In its `BEGIN @4` “Other NPC Voices” component, all 21 cross-ResRef collisions are written by multiple `STRING_SET` statements; the final assignment in TP2 order is the one left in the TLK when that component is installed. The generated Polish installer groups voices by the same four audio folders and collapses each StrRef to one chosen sound resource.
+Lokalny pakiet źródłowy zawiera `setup-PST_AI_Voices.tp2` z czterema wybieralnymi komponentami. W `BEGIN @4` „Other NPC Voices” wszystkie 21 kolizji między ResRefami jest zapisywanych przez wiele instrukcji `STRING_SET`. W TLK pozostaje ostatnie przypisanie w kolejności TP2 po zainstalowaniu komponentu. Generowany polski instalator grupuje głosy w tych samych czterech katalogach audio i wybiera jeden zasób dźwięku dla każdego StrRef.
 
-## Package/build shape
+## Struktura pakietu i budowania
 
-For voice replacement using existing game StrRefs, keep the localized TRA entries and audio resources together in a mod folder. In the TP2, declare `BACKUP`, `AUTHOR`, the target language, and one or more `BEGIN` components; in each component, load TRA and set existing StrRefs to sound-bearing entries while copying matching resources into `override`. A minimal schematic TP2 action sequence is:
+Przy podmianie głosów dla istniejących StrRefów przechowuj lokalne wpisy TRA i zasoby audio razem w katalogu moda. W TP2 zadeklaruj `BACKUP`, `AUTHOR`, język docelowy i jeden lub więcej komponentów `BEGIN`. W każdym komponencie wczytaj TRA, ustaw istniejące StrRefy na wpisy z dźwiękiem i skopiuj pasujące zasoby do `override`. Minimalny przykład TP2:
 
 ```weidu
 BACKUP ~MyVoiceMod/backup~
@@ -28,40 +28,40 @@ BEGIN ~Companion voices~
   COPY ~MyVoiceMod/audio/companions~ ~override~
 ```
 
-The Polish build writes localized TRA files in UTF-8 for the Enhanced Edition target and a separate `pl_PL` language declaration. A production package should use ResRefs of no more than eight characters, include every referenced WAV, and rely on WeiDU's normal backup/uninstall bookkeeping. The in-app builder shortens longer source names to eight characters only when this remains collision-free, and refuses to archive a package while included StrRefs lack a real Polish text or generated WAV.
+Polski build zapisuje lokalne pliki TRA w UTF-8 dla Enhanced Edition oraz osobną deklarację języka `pl_PL`. Pakiet produkcyjny powinien używać ResRefów o długości do ośmiu znaków, zawierać każdy wskazany WAV i korzystać z normalnego mechanizmu kopii zapasowych i odinstalowania WeiDU. Builder w aplikacji skraca dłuższe nazwy źródłowe do ośmiu znaków tylko wtedy, gdy nie powoduje to kolizji. Odmawia archiwizacji pakietu, jeśli uwzględnione StrRefy nie mają rzeczywistego polskiego tekstu lub wygenerowanego WAV.
 
-WeiDU accepts WAV/WAVC directly in `override`; `HANDLE_AUDIO` is for Ogg Vorbis inputs and handles platform-specific conversion/installation. For PST:EE (not BG:EE), the official WeiDU helper docs say OGG is decompressed to WAV in override. See the [official HANDLE_AUDIO docs](https://weidu.org/~thebigg/README-WeiDU.html).
+WeiDU przyjmuje WAV/WAVC bezpośrednio w `override`. `HANDLE_AUDIO` służy do wejściowych plików Ogg Vorbis i obsługuje konwersję oraz instalację zależną od platformy. Dla PST:EE, a nie BG:EE, oficjalna dokumentacja pomocnicza WeiDU podaje, że OGG jest rozpakowywany do WAV w `override`. Zobacz [oficjalną dokumentację HANDLE_AUDIO](https://weidu.org/~thebigg/README-WeiDU.html).
 
-For a reproducible installer package, follow WeiDU's [TP2 and module distribution sections](https://weidu.org/WeiDU/README-WeiDU.html): ship the mod folder containing the TP2 and source assets alongside a renamed WeiDU executable such as `setup-MyVoiceMod.exe`; users run it in the game directory to install/uninstall selected components. Do not have a build rewrite the game's `CHITIN.KEY`; a voice resource package can use the normal `override` mechanism.
+Aby uzyskać powtarzalny pakiet instalacyjny, stosuj sekcje WeiDU dotyczące [TP2 i dystrybucji modułów](https://weidu.org/WeiDU/README-WeiDU.html). Dołącz katalog moda z TP2 i zasobami źródłowymi oraz przemianowany plik wykonywalny WeiDU, np. `setup-MyVoiceMod.exe`. Użytkownik uruchamia go w katalogu gry, aby zainstalować lub usunąć wybrane komponenty. Nie każ builderowi przepisywać `CHITIN.KEY` gry. Pakiet głosowy może korzystać ze zwykłego mechanizmu `override`.
 
-## Local mapping audit
+## Lokalny audyt mapowania
 
-The local build reads the installed Polish dialogue table, the source mod's TRA/TP2 files, and actor-response StrRefs from the installed KEY/BIFF/DLG resources. The current audit has 14,404 mod lines, 480 speakers, 14,303 unique StrRefs, all 14,404 original audio files present, and 15,582 distinct StrRefs indexed in game dialogue resources. There are 101 repeated line rows that alias existing StrRefs; the package emits one canonical record per StrRef.
+Lokalny build czyta zainstalowaną polską tabelę dialogów, pliki TRA/TP2 moda źródłowego oraz StrRefy odpowiedzi aktora z zasobów KEY/BIFF/DLG gry. Obecny audyt obejmuje 14 404 kwestie moda, 480 mówców, 14 303 unikalne StrRefy, wszystkie 14 404 oryginalne pliki audio i 15 582 różne StrRefy zindeksowane w zasobach dialogowych gry. 101 powtórzonych wierszy wskazuje istniejące StrRefy. Pakiet emituje jeden kanoniczny wpis na StrRef.
 
-All 21 different-ResRef assignments are in source component `BEGIN @4`, so the last assignment can be read deterministically. The resulting choices are:
+Wszystkie 21 przypisań z różnymi ResRefami znajduje się w źródłowym komponencie `BEGIN @4`, więc ostatni zapis rozstrzyga wybór deterministycznie.
 
-| StrRefs | Source TP2 speaker / ResRef prefix | Game DLG resources |
+| StrRefy | Mówca w źródłowym TP2 / prefiks ResRef | Zasoby DLG gry |
 | --- | --- | --- |
 | 7288, 7291, 7294, 7296, 7305, 7309, 7350, 7352, 7356, 7359, 7369, 7374, 7378, 7384, 7391, 7404, 7406 | `names` / `NA` | `DDEATHON`, `DNAMES` |
 | 55077 | `supwep` / `SU` | `DEBLADE`, `DSUPWEP`, `EAXE`, `EDAG`, `EFIST`, `EHAM`, `EMACE` |
 | 9338, 9340 | `stench` / `ST` | `DREEK`, `DSTENCH` |
 | 3022 | `useme` / `US` | `DTIPSY`, `DUSEME` |
 
-These are not 21 unknown choices anymore: the shipped TP2 itself resolves each one by its final write. A StrRef shared among several DLG resources still has one TLK audio ResRef and therefore one sound choice across all those contexts. The manifest report records every source ResRef, candidate speaker, chosen speaker/ResRef, and DLG resource list.
+To nie są już 21 nieznane wybory. Dostarczony TP2 rozstrzyga każdy z nich ostatnim zapisem. StrRef współdzielony przez kilka zasobów DLG nadal ma jeden ResRef audio w TLK, a zatem jeden wybór dźwięku we wszystkich tych kontekstach. Raport manifestu zapisuje każdy źródłowy ResRef, kandydatów na mówców, wybranego mówcę i ResRef oraz listę zasobów DLG.
 
-There are 78 Polish TLK values that are placeholders rather than usable dialogue: 69 are `.`, seven are `[no text]`, one is `NULL NODE`, and one is `(.)`. All 78 occur in installed actor-response DLG resources and all have English mod rows/audio. The project's 43 English Null/Empty/Blank nodes, NULL markers, and no-text rows preserve a dot in the localized TRA and receive a valid silent Ogg Vorbis resource in the Polish package. They are marked as silence in the UI and never enter TTS. The remaining placeholder rows are translated or explicitly excluded before package compilation. The screenshot's StrRef 2844 is a real Dakkon DLG state (`DDAKKON`), but its English source is clearly developer/test commentary; the TLK period is not a missing UI binding. The UI shows the source marker and editable Polish override.
+78 wartości polskiego TLK to symbole zastępcze zamiast użytecznego dialogu. 69 to `.`, siedem to `[no text]`, jeden to `NULL NODE` i jeden to `(.)`. Wszystkie 78 występują w zasobach DLG odpowiedzi aktora i mają wiersze/audio angielskiego moda. Projekt zachowuje kropkę w zlokalizowanym TRA dla 43 angielskich węzłów Null/Empty/Blank, znaczników NULL i wierszy bez tekstu. Polski pakiet otrzymuje prawidłowy, cichy zasób Ogg Vorbis. Interfejs oznacza je jako ciszę i nigdy nie wysyła do TTS. Pozostałe wpisy zastępcze trzeba przetłumaczyć lub jawnie wykluczyć przed kompilacją. StrRef 2844 z ekranu jest rzeczywistym stanem DLG Dakkona (`DDAKKON`), ale angielski tekst źródłowy to wyraźnie komentarz deweloperski/testowy. Kropka TLK nie wynika z braku powiązania interfejsu. UI pokazuje znacznik źródłowy i edytowalną polską poprawkę.
 
-## Practical implications
+## Wnioski praktyczne
 
-- The generated installer patches existing localized TLK entries via the same `STRING_SET` plus `[RESREF]` approach as the source mod; merely copying WAVs is insufficient.
-- Compile against the current game files at install time, so earlier modded dialogue is visible and WeiDU can preserve backups/load-order compatibility.
-- Keep each localized TRA aligned to the intended localized game strings. Audio resource naming is independent of the text language; the active TLK supplies the sound ResRef used for lookup.
-- Test an actual dialogue line after installation and then uninstall. The expected checks are correct text, the intended same-named WAV playing, no missing-resource fallback, and restoration of pre-install files.
+- Instalator podmienia istniejące lokalne wpisy TLK tą samą metodą `STRING_SET` oraz `[RESREF]` co mod źródłowy. Samo kopiowanie WAV nie wystarczy.
+- Kompiluj względem aktualnych plików gry podczas instalacji, aby widzieć wcześniejsze modyfikacje dialogów i zachować kopie zapasowe oraz zgodność kolejności ładowania WeiDU.
+- Utrzymuj każde lokalne TRA zgodne z odpowiednimi tekstami gry. Nazwa zasobu audio jest niezależna od języka tekstu. Aktywny TLK dostarcza ResRef dźwięku do odczytu.
+- Po instalacji przetestuj rzeczywistą kwestię, a potem odinstaluj mod. Sprawdź poprawny tekst, odtwarzanie właściwego WAV o tej samej nazwie, brak brakujących zasobów oraz przywrócenie plików sprzed instalacji.
 
-## Sources
+## Źródła
 
-- [WeiDU README: D/DLG syntax, TRA syntax, TP2 compilation and distribution](https://weidu.org/WeiDU/README-WeiDU.html)
+- [WeiDU README: składnia D/DLG, TRA, kompilacja TP2 i dystrybucja](https://weidu.org/WeiDU/README-WeiDU.html)
 - [WeiDU README: HANDLE_AUDIO](https://weidu.org/~thebigg/README-WeiDU.html)
-- [IESDP TLK v1 format](https://argent77.github.io/iesdp/file_formats/ie_formats/tlk_v1.htm)
-- [IESDP DLG v1 format](https://argent77.github.io/iesdp/file_formats/ie_formats/dlg_v1.htm)
-- [PST AI Voices author repository](https://github.com/Drakonian/planescape-torment-ai-voices)
+- [Format IESDP TLK v1](https://argent77.github.io/iesdp/file_formats/ie_formats/tlk_v1.htm)
+- [Format IESDP DLG v1](https://argent77.github.io/iesdp/file_formats/ie_formats/dlg_v1.htm)
+- [Repozytorium autora PST AI Voices](https://github.com/Drakonian/planescape-torment-ai-voices)
