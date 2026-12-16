@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from array import array
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, redirect_stderr
 import gc
 import hashlib
@@ -16,6 +18,7 @@ import os
 import re
 import shutil
 import sys
+import stat
 import struct
 import subprocess
 import tempfile
@@ -30,7 +33,7 @@ from functools import lru_cache
 from pathlib import Path
 from queue import Empty, Queue
 from time import perf_counter, sleep, time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Collection, Iterator
 from urllib.parse import urlsplit
 
 from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config, read_tlk
@@ -42,6 +45,10 @@ HF_HOME_PATH = Path(os.environ.get("HF_HOME") or huggingface_home(MODEL_ROOT)).e
 os.environ.setdefault("HF_HOME", str(HF_HOME_PATH))
 
 from app.atomic_files import interprocess_file_lock, replace_file_with_retry
+from app.audio_status import AudioStatusDependencies, build_project_audio_status_index
+from app.dialogue_synthesis import DialogueSynthesisDependencies, render_dialogue_line
+from app import model_audio_storage
+from app.dialogue_query import DialogueQueryDependencies, query_dialogues
 from app.original_dubbing import original_sounds
 from app import hybrid_dubbing
 from app.asr_runtime import AsrModelRuntime
@@ -49,10 +56,12 @@ from app.audio_quality import analyze_audio, compare_transcripts
 from app.acting_cues import acting_cues_for_segments
 from app.voice_markup import GAME_NOTE_PATTERN, INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
 import soundfile as sf
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from app import game_voices, game_voice_library, game_voice_mapping, player_responses
 from fastapi.responses import Response, FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.voice_segments import split_text_for_synthesis, split_voice_segments
 from app.audio_storage import DEFAULT_AUDIO_OUTPUT_PROFILE, convert_audio_file, normalize_audio_output_profile, write_audio_file
@@ -269,6 +278,13 @@ class GenerationProgressCapture:
 ENGINE_TAG_PATTERN = re.compile(r"<[^>]*>")
 EDITORIAL_ANNOTATION_PATTERN = re.compile(r"\[(?:temporary text|tymczasowy tekst)[^\]]*\]", re.IGNORECASE)
 ELLIPSIS_PATTERN = re.compile(r"(?:\.{2,}|…+)(?P<space>\s*)(?P<next>[^\W\d_])?", re.UNICODE)
+CLEAN_ESCAPED_MARKUP_PATTERN = re.compile(r"\\(?=[*_`])")
+CLEAN_MARKUP_PATTERN = re.compile(r"[*_`~\"“”„«»]")
+CLEAN_REPEATED_PUNCTUATION_PATTERN = re.compile(r"([,;:]){2,}")
+CLEAN_REPEATED_DASH_PATTERN = re.compile(r"[-–—]{2,}")
+CLEAN_PUNCTUATION_SPACE_PATTERN = re.compile(r"\s+([,.;:!?])")
+CLEAN_WHITESPACE_PATTERN = re.compile(r"\s+")
+CLEAN_ALLOWED_PUNCTUATION = frozenset(".,!?;:'()–—-")
 STRETCHED_WORD_START_PATTERN = re.compile(
     r"(?<!\w)(?P<run>(?P<letter>[^\W\d_])(?P=letter){2,})(?P<rest>[^\W\d_]+)",
     re.IGNORECASE | re.UNICODE,
@@ -529,6 +545,114 @@ DIALOGUE_SEARCH_INDEX = {
     )
     for line in LINES
 }
+DIALOGUE_SEARCH_NGRAM_CACHE: tuple[
+    list[dict[str, Any]], dict[str, array], dict[str, tuple[int, ...]],
+] | None = None
+DIALOGUE_SEARCH_NGRAM_LOCK = threading.Lock()
+DIALOGUE_SEARCH_NGRAM_BUILDING = False
+DIALOGUE_SEARCH_NGRAM_RETRY: tuple[list[dict[str, Any]], float] | None = None
+
+
+def _build_dialogue_search_ngram_index(lines: list[dict[str, Any]]) -> None:
+    global DIALOGUE_SEARCH_NGRAM_CACHE, DIALOGUE_SEARCH_NGRAM_BUILDING, DIALOGUE_SEARCH_NGRAM_RETRY
+    try:
+        postings: dict[str, array] = {}
+        lines_by_strref: dict[str, list[int]] = {}
+        for line_index, line in enumerate(lines):
+            fields = DIALOGUE_SEARCH_INDEX.get(line["id"], ())
+            grams = {
+                field[start:start + 3]
+                for field in fields
+                for start in range(max(0, len(field) - 2))
+            }
+            for gram in grams:
+                postings.setdefault(gram, array("I")).append(line_index)
+            lines_by_strref.setdefault(str(line["strref"]), []).append(line_index)
+        cached_lines = {key: tuple(indices) for key, indices in lines_by_strref.items()}
+        with DIALOGUE_SEARCH_NGRAM_LOCK:
+            if LINES is lines:
+                DIALOGUE_SEARCH_NGRAM_CACHE = (lines, postings, cached_lines)
+    except Exception:
+        LOGGER.exception("Nie udało się zbudować indeksu wyszukiwania kwestii.")
+        with DIALOGUE_SEARCH_NGRAM_LOCK:
+            DIALOGUE_SEARCH_NGRAM_RETRY = (lines, perf_counter() + 60)
+    finally:
+        with DIALOGUE_SEARCH_NGRAM_LOCK:
+            DIALOGUE_SEARCH_NGRAM_BUILDING = False
+
+
+def _schedule_dialogue_search_ngram_build(lines: list[dict[str, Any]]) -> None:
+    global DIALOGUE_SEARCH_NGRAM_BUILDING
+    try:
+        timer = threading.Timer(0.5, _build_dialogue_search_ngram_index, args=(lines,))
+        timer.name = "dialogue-search-index"
+        timer.daemon = True
+        timer.start()
+    except RuntimeError:
+        with DIALOGUE_SEARCH_NGRAM_LOCK:
+            DIALOGUE_SEARCH_NGRAM_BUILDING = False
+
+
+def dialogue_search_ngram_index(
+    background_tasks: BackgroundTasks | None = None,
+) -> tuple[dict[str, array], dict[str, tuple[int, ...]]] | None:
+    global DIALOGUE_SEARCH_NGRAM_BUILDING
+    lines = LINES
+    with DIALOGUE_SEARCH_NGRAM_LOCK:
+        cached = DIALOGUE_SEARCH_NGRAM_CACHE
+        if cached is not None and cached[0] is lines:
+            return cached[1], cached[2]
+        if DIALOGUE_SEARCH_NGRAM_BUILDING:
+            return None
+        retry = DIALOGUE_SEARCH_NGRAM_RETRY
+        if retry is not None and retry[0] is lines and perf_counter() < retry[1]:
+            return None
+        DIALOGUE_SEARCH_NGRAM_BUILDING = True
+    if background_tasks is not None:
+        background_tasks.add_task(_schedule_dialogue_search_ngram_build, lines)
+    else:
+        _schedule_dialogue_search_ngram_build(lines)
+    return None
+
+
+def dialogue_search_matches(
+    query: str,
+    normalized_overrides: dict[str, str],
+    background_tasks: BackgroundTasks | None = None,
+) -> list[dict[str, Any]] | None:
+    if len(query) < 3:
+        return None
+    index = dialogue_search_ngram_index(background_tasks)
+    if index is None:
+        return None
+    postings, lines_by_strref = index
+    query_grams = {query[start:start + 3] for start in range(len(query) - 2)}
+    matching_postings = [postings.get(gram) for gram in query_grams]
+    if any(posting is None for posting in matching_postings):
+        candidate_indices: set[int] = set()
+    else:
+        ordered_postings = sorted(matching_postings, key=len)
+        candidate_indices = set(ordered_postings[0]) if ordered_postings else set()
+        for posting in ordered_postings[1:]:
+            candidate_indices.intersection_update(posting)
+    for strref, text in normalized_overrides.items():
+        if query in text:
+            candidate_indices.update(lines_by_strref.get(strref, ()))
+    matches = []
+    for index in sorted(candidate_indices):
+        line = LINES[index]
+        fields = DIALOGUE_SEARCH_INDEX.get(line["id"])
+        if fields is None:
+            fields = (
+                str(line.get("english_text") or "").casefold(),
+                str(line.get("polish_text") or "").casefold(),
+                str(line["strref"]),
+                str(line.get("speaker_name") or "").casefold(),
+            )
+        polish_text = normalized_overrides.get(str(line["strref"]), fields[1])
+        if any(query in field for field in (fields[0], polish_text, fields[2], fields[3])):
+            matches.append(line)
+    return matches
 
 
 def read_runtime_stats() -> dict[str, int | float]:
@@ -593,12 +717,18 @@ def read_state() -> dict[str, Any]:
 STATE = read_state()
 STATE_LOCK = threading.RLock()
 PROJECT_AUDIO_STATUS_LOCK = threading.RLock()
+PROJECT_AUDIO_STATUS_BUILD_LOCK = threading.Lock()
+AUDIO_LIBRARY_INDEX_BUILD_LOCK = threading.Lock()
 PROJECT_AUDIO_STATUS_REVISION = 0
 PROJECT_AUDIO_STATUS_CACHE: tuple[int, str, dict[str, tuple[tuple[Any, ...], dict[str, bool]]]] | None = None
+AUDIO_LIBRARY_INDEX_CACHE: tuple[int, str, list[tuple[dict[str, Any], dict[str, Any], Path]]] | None = None
+AUDIO_LIBRARY_INVENTORY_CACHE: tuple[int, str, dict[Path, dict[str, tuple[Path, float]]]] | None = None
 JOB_LOCK = threading.RLock()
 MODEL_LOCK = threading.Lock()
 MODEL_STATE_LOCK = threading.RLock()
 GENERATION_LOCK = threading.Lock()
+DRAMA_REFERENCE_PREVIEW_LOCK = threading.Lock()
+MODEL_AUDIO_INVENTORY_LINE_THRESHOLD = 64
 DRAMA3_PILOT_CANCEL = threading.Event()
 DRAMA3_PILOT_ACTIVE = False
 AUDIO_QUALITY_LOCK = threading.Lock()
@@ -692,6 +822,18 @@ def save_state(new_state: dict[str, Any]) -> None:
 def state_snapshot() -> dict[str, Any]:
     with STATE_LOCK:
         return copy.deepcopy(STATE)
+
+
+def dialogue_state_snapshot() -> dict[str, Any]:
+    with STATE_LOCK:
+        dialogue_state = {
+            key: copy.deepcopy(value)
+            for key, value in STATE.items()
+            if key not in {"legacy_approved_ids", "approved_ids", "selected_ids"}
+        }
+        dialogue_state["approved_ids"] = frozenset(STATE["approved_ids"])
+        dialogue_state["selected_ids"] = frozenset(STATE["selected_ids"])
+        return dialogue_state
 
 
 def update_state(transform) -> dict[str, Any]:
@@ -851,27 +993,60 @@ def controlled_text(text: str, controls: dict[str, Any]) -> str:
     return f"({instruction}){text}"
 
 
+def _is_canonical_tts_text(text: str) -> bool:
+    if not text:
+        return True
+    if not unicodedata.is_normalized("NFC", text) or text[0] == " " or text[-1] == " ":
+        return False
+    previous = ""
+    for character in text:
+        if character == " ":
+            if previous == " ":
+                return False
+        elif character.isspace():
+            return False
+        elif not (
+            character.isalnum()
+            or unicodedata.category(character).startswith("M")
+            or character in CLEAN_ALLOWED_PUNCTUATION
+        ):
+            return False
+        if character in ",.;:!?" and previous == " ":
+            return False
+        if character in "!?" and previous in "!?":
+            return False
+        if character in ",;:" and previous in ",;:":
+            return False
+        if character in "-–—" and previous in "-–—":
+            return False
+        if character == "." and previous == ".":
+            return False
+        previous = character
+    return True
+
+
 def clean_tts_text(text: str) -> str:
+    if _is_canonical_tts_text(text):
+        return text
     cleaned = unicodedata.normalize("NFC", text)
     cleaned = GAME_NOTE_PATTERN.sub(" ", cleaned)
     cleaned = EDITORIAL_ANNOTATION_PATTERN.sub(" ", cleaned)
     cleaned = ENGINE_TAG_PATTERN.sub(" ", cleaned)
-    cleaned = re.sub(r"\\(?=[*_`])", "", cleaned)
-    cleaned = re.sub(r"[*_`~\"“”„«»]", "", cleaned)
+    cleaned = CLEAN_ESCAPED_MARKUP_PATTERN.sub("", cleaned)
+    cleaned = CLEAN_MARKUP_PATTERN.sub("", cleaned)
     cleaned = ELLIPSIS_PATTERN.sub(_replace_ellipsis, cleaned)
     cleaned = re.sub(r"[!?]{2,}", lambda match: "?" if "?" in match.group() else "!", cleaned)
-    cleaned = re.sub(r"([,;:]){2,}", r"\1", cleaned)
-    cleaned = re.sub(r"[-–—]{2,}", "—", cleaned)
-    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
-    allowed_punctuation = set(".,!?;:'()–—-")
+    cleaned = CLEAN_REPEATED_PUNCTUATION_PATTERN.sub(r"\1", cleaned)
+    cleaned = CLEAN_REPEATED_DASH_PATTERN.sub("—", cleaned)
+    cleaned = CLEAN_PUNCTUATION_SPACE_PATTERN.sub(r"\1", cleaned)
     cleaned = "".join(
         character
-        if character.isalnum() or character.isspace() or unicodedata.category(character).startswith("M") or character in allowed_punctuation
+        if character.isalnum() or character.isspace() or unicodedata.category(character).startswith("M") or character in CLEAN_ALLOWED_PUNCTUATION
         else " "
         for character in cleaned
     )
-    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = CLEAN_PUNCTUATION_SPACE_PATTERN.sub(r"\1", cleaned)
+    return CLEAN_WHITESPACE_PATTERN.sub(" ", cleaned).strip()
 
 
 def clean_target_tts_text(text: str) -> str:
@@ -1163,7 +1338,47 @@ def valid_voice_profile_id(speaker_id: str) -> bool:
     return speaker_id in {NARRATOR_PROFILE_ID, NAMELESS_PROFILE_ID} or speaker_id in CHARACTER_BY_ID
 
 
-def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, Path | None, str | None]:
+def _resolve_mod_root() -> Path | None:
+    try:
+        return MOD_ROOT.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _resolve_voice_root() -> Path | None:
+    try:
+        return VOICE_DIR.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _resolve_voice_sample_root() -> Path | None:
+    try:
+        return VOICE_SAMPLE_DIR.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _resolve_reference_path(path: Path) -> Path | None:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+_UNRESOLVED_MOD_ROOT = object()
+_UNRESOLVED_VOICE_ROOT = object()
+_UNRESOLVED_VOICE_SAMPLE_ROOT = object()
+
+
+def profile_reference(
+    speaker_id: str,
+    state: dict[str, Any] | None = None,
+    *,
+    resolved_mod_root: Path | None | object = _UNRESOLVED_MOD_ROOT,
+    resolved_voice_root: Path | None | object = _UNRESOLVED_VOICE_ROOT,
+    resolved_voice_sample_root: Path | None | object = _UNRESOLVED_VOICE_SAMPLE_ROOT,
+) -> tuple[dict[str, Any] | None, Path | None, str | None]:
     current_state = state or state_snapshot()
     profiles = current_state["voice_profiles"]
     stored_profile = profiles.get(speaker_id)
@@ -1200,27 +1415,54 @@ def profile_reference(speaker_id: str, state: dict[str, Any] | None = None) -> t
                 return profile, None, profile.get("transcript", "")
             sample_id = profile.get("source_sample_id", "")
             sample = next((item for item in (state or state_snapshot())["voice_samples"].get(source_sample_speaker_id, []) if item["id"] == sample_id), None)
-            sample_directory = (VOICE_SAMPLE_DIR / source_sample_speaker_id).resolve()
-            path = (sample_directory / f"{sample_id}.wav").resolve()
-            if not sample or path.parent != sample_directory or not path.is_file():
+            sample_root = _resolve_voice_sample_root() if resolved_voice_sample_root is _UNRESOLVED_VOICE_SAMPLE_ROOT else resolved_voice_sample_root
+            if not isinstance(sample_root, Path):
+                return profile, None, profile.get("transcript", "")
+            sample_directory = _resolve_reference_path(sample_root / source_sample_speaker_id)
+            if sample_directory is None or not sample_directory.is_relative_to(sample_root):
+                return profile, None, profile.get("transcript", "")
+            path = _resolve_reference_path(sample_directory / f"{sample_id}.wav")
+            if not sample or path is None or path.parent != sample_directory or not path.is_file():
                 return profile, None, profile.get("transcript", "")
             return profile, path, profile.get("transcript", sample["text"])
         filename = Path(profile.get("filename", "")).name
-        path = (VOICE_DIR / filename).resolve()
-        if path.parent != VOICE_DIR.resolve() or not path.is_file():
+        voice_root = _resolve_voice_root() if resolved_voice_root is _UNRESOLVED_VOICE_ROOT else resolved_voice_root
+        if not isinstance(voice_root, Path):
+            return profile, None, profile.get("transcript", "")
+        candidate = voice_root / filename
+        try:
+            if candidate.is_symlink():
+                path = _resolve_reference_path(candidate)
+                if path is None or path.parent != voice_root:
+                    return profile, None, profile.get("transcript", "")
+            else:
+                path = candidate
+            if path.parent != voice_root or not path.is_file():
+                return profile, None, profile.get("transcript", "")
+        except (OSError, RuntimeError, ValueError):
             return profile, None, profile.get("transcript", "")
         return profile, path, profile.get("transcript", "")
     line = LINE_BY_ID.get(profile.get("line_id", ""))
     if not line or not line.get("original_audio"):
         return profile, None, None
-    path = (MOD_ROOT / line["original_audio"]).resolve()
-    if not path.is_relative_to(MOD_ROOT.resolve()) or not path.is_file():
+    mod_root = _resolve_mod_root() if resolved_mod_root is _UNRESOLVED_MOD_ROOT else resolved_mod_root
+    if not isinstance(mod_root, Path):
+        return profile, None, None
+    path = _resolve_reference_path(mod_root / line["original_audio"])
+    if path is None or not path.is_relative_to(mod_root) or not path.is_file():
         return profile, None, None
     return profile, path, profile.get("transcript", line["english_text"])
 
 
+@lru_cache(maxsize=65536)
+def _generated_path_cached(root: Path, group_id: str, speaker_id: str, line_id: str) -> Path:
+    return root / group_id / speaker_id / f"{line_id}.wav"
+
+
 def generated_path(line: dict[str, Any]) -> Path:
-    return GENERATED_DIR / line["group_id"] / line["speaker_id"] / f"{line['id']}.wav"
+    return _generated_path_cached(
+        GENERATED_DIR, line["group_id"], line["speaker_id"], line["id"],
+    )
 
 
 def package_audio_source(value: Any = "active") -> str:
@@ -1237,79 +1479,54 @@ def split_model_source(source: str) -> tuple[str, str | None]:
     return engine, version if separator else None
 
 
-def model_audio_record_path(line: dict[str, Any], engine: str) -> Path:
-    if engine not in TTS_ENGINES:
-        raise ValueError("Nieznany silnik audio.")
-    parts = (line["group_id"], line["speaker_id"], line["id"])
-    if any(not isinstance(part, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", part) for part in parts):
-        raise ValueError("Nieprawidłowy identyfikator kwestii.")
+def model_audio_storage_root() -> Path:
+    generated_root = GENERATED_DIR.resolve()
     root = (GENERATED_DIR / "_models").resolve()
-    if not root.is_relative_to(GENERATED_DIR.resolve()):
+    if not root.is_relative_to(generated_root):
         raise ValueError("Nieprawidłowy katalog modeli audio.")
-    path = (root / engine / parts[0] / parts[1] / (parts[2] + ".json")).resolve()
-    if not path.is_relative_to(root):
-        raise ValueError("Nieprawidłowa ścieżka nagrania.")
-    return path
+    return root
 
 
-def read_model_audio(line: dict[str, Any], engine: str, version: str | None = None) -> tuple[dict[str, Any], Path | None]:
-    record_path = model_audio_record_path(line, engine)
-    if version is not None:
-        if not re.fullmatch(r"[a-f0-9]{32}", version):
-            return {}, None
-        record_path = record_path.with_name(record_path.stem + ".run-" + version + ".json")
-    if record_path.is_symlink():
-        return {}, None
-    try:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}, None
-    filename = record.get("filename") if isinstance(record, dict) else None
-    pattern = re.escape(line["id"]) + r"\.[a-f0-9]{32}\.(wav|flac|ogg)"
-    if not isinstance(filename, str) or not re.fullmatch(pattern, filename):
-        return {}, None
-    path = record_path.parent / filename
-    if path.is_symlink() or not path.is_file():
-        return record, None
-    return record, path
+def model_audio_record_parts(line: dict[str, Any], engine: str) -> tuple[str, str, str]:
+    return model_audio_storage.record_parts(line, engine, TTS_ENGINES)
+
+
+def model_audio_record_path(
+    line: dict[str, Any],
+    engine: str,
+    model_root: Path | None = None,
+) -> Path:
+    root = model_root if model_root is not None else model_audio_storage_root()
+    return model_audio_storage.record_path(line, engine, root, TTS_ENGINES)
+
+
+def read_model_audio(
+    line: dict[str, Any],
+    engine: str,
+    version: str | None = None,
+    model_root: Path | None = None,
+) -> tuple[dict[str, Any], Path | None]:
+    root = model_root if model_root is not None else model_audio_storage_root()
+    return model_audio_storage.read_audio(line, engine, version, root, TTS_ENGINES)
 
 
 def write_model_audio_record(path: Path, record: dict[str, Any]) -> None:
     global MODEL_AUDIO_CATALOG_CACHE, MODEL_AUDIO_CATALOG_REVISION
-    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    try:
-        temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(path)
+
+    def invalidate_catalog() -> None:
+        global MODEL_AUDIO_CATALOG_CACHE, MODEL_AUDIO_CATALOG_REVISION
         with PROJECT_AUDIO_STATUS_LOCK:
             MODEL_AUDIO_CATALOG_CACHE = None
             MODEL_AUDIO_CATALOG_REVISION += 1
-    finally:
-        temporary.unlink(missing_ok=True)
+
+    model_audio_storage.write_record(path, record, invalidate_catalog)
 
 
 def archive_model_audio(line: dict[str, Any], engine: str, source: Path, signature: str, text: str, version: str | None = None) -> str:
-    if version is not None and not re.fullmatch(r"[a-f0-9]{32}", version):
-        raise ValueError("Nieprawidłowa wersja generowania.")
-    record_path = model_audio_record_path(line, engine)
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    revision = uuid.uuid4().hex
-    filename = f"{line['id']}.{revision}{source.suffix.lower()}"
-    if source.suffix.lower() not in {".wav", ".flac", ".ogg"}:
-        raise ValueError("Nieobsługiwany format nagrania.")
-    destination = record_path.parent / filename
-    try:
-        shutil.copyfile(source, destination)
-        record = {
-            "filename": filename, "revision": revision, "engine": engine,
-            "generation_sha256": signature, "text_sha256": text_hash(text), "approved": False,
-            "version": version or revision, "created_at": time(),
-        }
-        write_model_audio_record(record_path.with_name(record_path.stem + ".run-" + record["version"] + ".json"), record)
-        write_model_audio_record(record_path, record)
-    except Exception:
-        destination.unlink(missing_ok=True)
-        raise
-    return revision
+    return model_audio_storage.archive_audio(
+        line, engine, source, signature, text, version, model_audio_storage_root(),
+        TTS_ENGINES, text_hash, write_model_audio_record,
+    )
 
 
 def review_model_audio(line: dict[str, Any], approved: bool, state: dict[str, Any] | None = None) -> None:
@@ -1362,11 +1579,167 @@ def selected_model_record(line: dict[str, Any], state: dict[str, Any]) -> tuple[
     return read_model_audio(line, state.get("tts_engine", "voxcpm2"))
 
 
-def selected_audio_path(line: dict[str, Any], state: dict[str, Any]) -> Path | None:
-    record, path = selected_model_record(line, state)
+def selected_model_records_for_lines(
+    lines: list[dict[str, Any]], engine: str,
+) -> dict[str, tuple[dict[str, Any], Path]]:
+    if engine not in TTS_ENGINES:
+        return {}
+    directory = GENERATED_DIR / "_models" / engine
+    if not directory.is_dir():
+        return {}
+    model_root = model_audio_storage_root()
+    directory = model_root / engine
+    if len(lines) <= MODEL_AUDIO_INVENTORY_LINE_THRESHOLD:
+        records = {}
+        for line in lines:
+            record, audio = read_model_audio(line, engine, model_root=model_root)
+            if audio is not None:
+                records[line["id"]] = (record, audio)
+        return records
+    lines_by_id = {line["id"]: line for line in lines}
+    records = {}
+    for path in directory.rglob("*.json"):
+        if ".run-" in path.name:
+            continue
+        line = lines_by_id.get(path.stem)
+        if line is None or path != model_audio_record_path(line, engine, model_root):
+            continue
+        record, audio = read_model_audio(line, engine, model_root=model_root)
+        if audio is not None:
+            records[line["id"]] = (record, audio)
+    return records
+
+
+def generated_audio_file_inventory(
+    lines: list[dict[str, Any]],
+    *,
+    allow_internal_symlinks: bool = False,
+) -> dict[Path, dict[str, tuple[Path, float]]]:
+    try:
+        generated_root = GENERATED_DIR.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    directories = {generated_path(line).parent for line in lines}
+    inventory: dict[Path, dict[str, tuple[Path, float]]] = {}
+    filename_pattern = re.compile(r"([a-zA-Z0-9_-]+)(?:\.variant-[a-f0-9]{12})?\.(wav|flac|ogg)", re.IGNORECASE)
+    for directory in directories:
+        try:
+            resolved_directory = directory.resolve()
+            resolved_directory.relative_to(generated_root)
+            with os.scandir(resolved_directory) as entries:
+                available_files = {}
+                for entry in entries:
+                    if not filename_pattern.fullmatch(entry.name):
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            if not allow_internal_symlinks:
+                                continue
+                            path = Path(entry.path).resolve()
+                            if path.parent != resolved_directory or not path.is_file():
+                                continue
+                            metadata = entry.stat()
+                        else:
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
+                            path = Path(entry.path)
+                            metadata = entry.stat(follow_symlinks=False)
+                    except (OSError, RuntimeError):
+                        continue
+                    available_files[os.path.normcase(entry.name)] = (path, metadata.st_mtime)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if available_files:
+            inventory[directory] = available_files
+    return inventory
+
+
+def active_generated_path_from_inventory(
+    line: dict[str, Any],
+    marker: dict[str, Any],
+    inventory: dict[Path, dict[str, tuple[Path, float]]],
+    *,
+    verify_current_files: bool = True,
+) -> Path:
+    directory = generated_path(line).parent
+    files = inventory.get(directory, {})
+    line_id = os.path.normcase(line["id"])
+
+    def available(filename: Any) -> Path | None:
+        if not valid_generated_audio_filename(line_id, filename):
+            return None
+        item = files.get(os.path.normcase(filename))
+        if not item:
+            return None
+        # Inventory construction already rejects non-files and unsafe symlinks.
+        # Library indexing can trust that snapshot; other callers retain the
+        # final existence check to recover from concurrent file removal.
+        if verify_current_files:
+            try:
+                metadata = item[0].stat(follow_symlinks=False)
+                return item[0] if stat.S_ISREG(metadata.st_mode) else None
+            except OSError:
+                return None
+        return item[0]
+
+    storage = marker.get("audio_storage")
+    if isinstance(storage, dict):
+        active = available(storage.get("active_file"))
+        if active:
+            return active
+        variants = storage.get("variants")
+        if isinstance(variants, list):
+            for variant in reversed(variants):
+                candidate = available(variant.get("filename") if isinstance(variant, dict) else None)
+                if candidate:
+                    return candidate
+    canonical = available(generated_path(line).name)
+    if canonical:
+        return canonical
+    prefix = os.path.normcase(line["id"] + ".variant-")
+    recovered = [item for name, item in files.items() if name.startswith(prefix)]
+    if recovered:
+        return max(recovered, key=lambda item: item[1])[0]
+    return generated_path(line)
+
+
+def valid_generated_audio_filename(line_id: str, filename: Any) -> bool:
+    if not isinstance(filename, str) or Path(filename).name != filename:
+        return False
+    stem, separator, extension = filename.rpartition(".")
+    if not separator or extension.casefold() not in {"wav", "flac", "ogg"}:
+        return False
+    normalized_stem = os.path.normcase(stem)
+    if normalized_stem == line_id:
+        return True
+    prefix = line_id + ".variant-"
+    variant_hash = normalized_stem[len(prefix):] if normalized_stem.startswith(prefix) else ""
+    return len(variant_hash) == 12 and all(character in "0123456789abcdef" for character in variant_hash.casefold())
+
+
+def generated_audio_id_inventory(lines: list[dict[str, Any]]) -> dict[Path, set[str]]:
+    inventory = generated_audio_file_inventory(lines, allow_internal_symlinks=True)
+    filename_pattern = re.compile(r"([a-zA-Z0-9_-]+)(?:\.variant-[a-f0-9]{12})?\.(wav|flac|ogg)", re.IGNORECASE)
+    return {
+        directory: {
+            os.path.normcase(match.group(1))
+            for filename in files
+            if (match := filename_pattern.fullmatch(filename)) is not None
+        }
+        for directory, files in inventory.items()
+    }
+
+
+def selected_audio_path(
+    line: dict[str, Any],
+    state: dict[str, Any],
+    model_audio: tuple[dict[str, Any], Path | None] | None = None,
+    marker_data: dict[str, Any] | None = None,
+) -> Path | None:
+    record, path = model_audio if model_audio is not None else selected_model_record(line, state)
     if path:
         return path
-    marker = read_audio_marker(line)
+    marker = marker_data if marker_data is not None else read_audio_marker(line)
     engine = state.get("tts_engine", "voxcpm2")
     if marker.get("model_audio") or state.get("legacy_audio_engine", engine) != engine:
         return None
@@ -1374,11 +1747,22 @@ def selected_audio_path(line: dict[str, Any], state: dict[str, Any]) -> Path | N
     return legacy if legacy.is_file() else None
 
 
-def selected_audio_approved(line: dict[str, Any], state: dict[str, Any]) -> bool:
-    record, path = selected_model_record(line, state)
+def selected_audio_approved(
+    line: dict[str, Any],
+    state: dict[str, Any],
+    model_audio: tuple[dict[str, Any], Path | None] | None = None,
+    marker_data: dict[str, Any] | None = None,
+) -> bool:
+    record, path = model_audio if model_audio is not None else selected_model_record(line, state)
     if path:
         return record.get("approved") is True
-    return line["id"] in state["approved_ids"] and has_saved_generated_audio(line, state)
+    if marker_data is not None:
+        has_audio = has_saved_generated_audio(line, state, model_audio, marker_data)
+    elif model_audio is not None:
+        has_audio = has_saved_generated_audio(line, state, model_audio)
+    else:
+        has_audio = has_saved_generated_audio(line, state)
+    return line["id"] in state["approved_ids"] and has_audio
 
 
 def approvals_for_engine(engine: str, state: dict[str, Any]) -> list[str]:
@@ -1412,37 +1796,94 @@ def model_audio_catalog() -> dict[str, Any]:
     return copy.deepcopy(models)
 
 
+def model_audio_directory_entries(
+    directory: Path, filename_pattern: re.Pattern[str],
+) -> tuple[list[Path], set[str], list[Path]]:
+    records: list[Path] = []
+    audio_files: set[str] = set()
+    directories: list[Path] = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        directories.append(Path(entry.path))
+                        continue
+                    is_record = os.path.normcase(entry.name).endswith(".json")
+                    is_audio = filename_pattern.fullmatch(entry.name) is not None
+                    if not (is_record or is_audio) or not entry.is_file(follow_symlinks=False):
+                        continue
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    LOGGER.warning("Nie udało się sprawdzić wpisu w katalogu modelowych nagrań %s: %s", entry.path, error)
+                    continue
+                if is_record:
+                    records.append(Path(entry.path))
+                else:
+                    audio_files.add(os.path.normcase(entry.name))
+    except FileNotFoundError:
+        return [], set(), []
+    except OSError as error:
+        LOGGER.warning("Nie udało się odczytać katalogu modelowych nagrań %s: %s", directory, error)
+        return [], set(), []
+    return records, audio_files, directories
+
+
 def scan_model_audio_catalog() -> dict[str, Any]:
     models = {engine: {"label": label, "saved": 0, "approved": 0, "versions": []}
               for engine, label in TTS_ENGINES.items()}
     versions: dict[tuple[str, str], dict[str, Any]] = {}
+    model_audio_line_ids = {engine: set() for engine in TTS_ENGINES}
     root = GENERATED_DIR / "_models"
+    filename_pattern = re.compile(r"[a-zA-Z0-9_-]+\.[a-f0-9]{32}\.(wav|flac|ogg)", re.IGNORECASE)
     for engine in TTS_ENGINES:
         directory = root / engine
-        if not directory.is_dir():
-            continue
-        for path in directory.rglob("*.json"):
-            try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-                version = record.get("version")
-                if not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{32}", version):
-                    continue
-                filename = record.get("filename")
-                if not isinstance(filename, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+\.[a-f0-9]{32}\.(wav|flac|ogg)", filename):
-                    continue
-                audio = path.parent / filename
-                if path.is_symlink() or audio.is_symlink() or not audio.is_file():
-                    continue
-                if path.name.endswith(".run-" + version + ".json"):
-                    key = (engine, version)
-                    entry = versions.setdefault(key, {"id": version, "saved": 0, "approved": 0, "created_at": record.get("created_at", 0)})
-                    entry["saved"] += 1
-                    entry["approved"] += record.get("approved") is True
-                elif ".run-" not in path.name:
-                    models[engine]["saved"] += 1
-                    models[engine]["approved"] += record.get("approved") is True
-            except (OSError, ValueError, AttributeError):
+        try:
+            if directory.is_symlink():
                 continue
+        except OSError as error:
+            LOGGER.warning("Nie udało się sprawdzić katalogu modelowych nagrań %s: %s", directory, error)
+            continue
+        pending = [directory]
+        while pending:
+            current_directory = pending.pop()
+            record_paths, audio_files, child_directories = model_audio_directory_entries(
+                current_directory, filename_pattern,
+            )
+            pending.extend(child_directories)
+            for path in record_paths:
+                try:
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                    version = record.get("version")
+                    if not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{32}", version):
+                        continue
+                    filename = record.get("filename")
+                    if (
+                        not isinstance(filename, str)
+                        or not filename_pattern.fullmatch(filename)
+                        or os.path.normcase(filename) not in audio_files
+                    ):
+                        continue
+                    if path.name.endswith(".run-" + version + ".json"):
+                        key = (engine, version)
+                        entry = versions.setdefault(key, {"id": version, "saved": 0, "approved": 0, "created_at": record.get("created_at", 0)})
+                        entry["saved"] += 1
+                        entry["approved"] += record.get("approved") is True
+                    elif ".run-" not in path.name:
+                        models[engine]["saved"] += 1
+                        models[engine]["approved"] += record.get("approved") is True
+                        relative_parts = path.relative_to(directory).parts
+                        canonical_line = LINE_BY_ID.get(path.stem)
+                        if (
+                            len(relative_parts) == 3
+                            and canonical_line is not None
+                            and canonical_line["group_id"] == relative_parts[0]
+                            and canonical_line["speaker_id"] == relative_parts[1]
+                        ):
+                            model_audio_line_ids[engine].add(path.stem)
+                except (OSError, ValueError, AttributeError):
+                    continue
     for (engine, _), entry in versions.items():
         models[engine]["versions"].append(entry)
     for model in models.values():
@@ -1451,8 +1892,14 @@ def scan_model_audio_catalog() -> dict[str, Any]:
     legacy_engine = state.get("legacy_audio_engine")
     if legacy_engine in models:
         approved = set(state.get("legacy_approved_ids", []))
+        generated_audio_ids = generated_audio_id_inventory(LINES)
+        marker_inventory = generated_audio_marker_inventory(LINES)
         for line in LINES:
-            if legacy_model_audio(line, legacy_engine, state) and not read_model_audio(line, legacy_engine)[1]:
+            if line["id"] in model_audio_line_ids[legacy_engine]:
+                continue
+            if state.get("legacy_audio_engine") != legacy_engine or read_audio_marker_from_inventory(line, marker_inventory, copy_result=False).get("model_audio"):
+                continue
+            if os.path.normcase(line["id"]) in generated_audio_ids.get(generated_path(line).parent, set()):
                 models[legacy_engine]["saved"] += 1
                 models[legacy_engine]["approved"] += line["id"] in approved
     return models
@@ -1462,7 +1909,7 @@ def audio_text_marker_path(line: dict[str, Any]) -> Path:
     return generated_path(line).with_suffix(".json")
 
 
-def read_audio_marker(line: dict[str, Any]) -> dict[str, Any]:
+def read_audio_marker(line: dict[str, Any], *, copy_result: bool = True) -> dict[str, Any]:
     marker_path = audio_text_marker_path(line)
     try:
         metadata = marker_path.stat()
@@ -1472,7 +1919,7 @@ def read_audio_marker(line: dict[str, Any]) -> dict[str, Any]:
         str(marker_path), metadata.st_mtime_ns, metadata.st_ctime_ns,
         metadata.st_size, getattr(metadata, "st_ino", 0),
     )
-    return copy.deepcopy(marker)
+    return copy.deepcopy(marker) if copy_result else marker
 
 
 @lru_cache(maxsize=16384)
@@ -1484,10 +1931,102 @@ def _read_audio_marker_cached(
     inode: int,
 ) -> dict[str, Any]:
     try:
-        marker = json.loads(Path(path_text).read_text(encoding="utf-8"))
+        marker = json.loads(Path(path_text).read_bytes())
     except (OSError, json.JSONDecodeError):
         return {}
     return marker if isinstance(marker, dict) else {}
+
+
+def generated_audio_marker_inventory(lines: list[dict[str, Any]]) -> dict[Path, dict[str, os.stat_result]]:
+    filenames_by_directory: dict[Path, set[str]] = {}
+    for line in lines:
+        marker_path = audio_text_marker_path(line)
+        filenames_by_directory.setdefault(marker_path.parent, set()).add(os.path.normcase(marker_path.name))
+    inventory = {}
+    for directory, filenames in filenames_by_directory.items():
+        try:
+            with os.scandir(directory) as entries:
+                markers = {}
+                for entry in entries:
+                    normalized_name = os.path.normcase(entry.name)
+                    if normalized_name not in filenames:
+                        continue
+                    try:
+                        markers[normalized_name] = entry.stat()
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        if markers:
+            inventory[directory] = markers
+    return inventory
+
+
+def _read_audio_marker_cache_entry(arguments: tuple[str, int, int, int, int]) -> dict[str, Any]:
+    return _read_audio_marker_cached(*arguments)
+
+
+def _read_audio_marker_cache_batch(
+    batch: list[tuple[str, int, int, int, int]],
+) -> None:
+    for arguments in batch:
+        _read_audio_marker_cache_entry(arguments)
+
+
+AUDIO_MARKER_WARMUP_SIGNATURE: tuple[tuple[str, int, int, int, int], ...] | None = None
+AUDIO_MARKER_WARMUP_PARALLEL_THRESHOLD = 256
+AUDIO_MARKER_WARMUP_BATCH_SIZE = 128
+
+
+def _warm_audio_marker_cache(inventory: dict[Path, dict[str, os.stat_result]]) -> None:
+    global AUDIO_MARKER_WARMUP_SIGNATURE
+    if not inventory:
+        return
+    entries = [
+        (
+            str(directory / filename), metadata.st_mtime_ns, metadata.st_ctime_ns,
+            metadata.st_size, getattr(metadata, "st_ino", 0),
+        )
+        for directory, markers in inventory.items()
+        for filename, metadata in markers.items()
+    ]
+    if not entries:
+        return
+    signature = tuple(entries)
+    # This avoids rebuilding a pool for an unchanged inventory; later reads remain correct if LRU entries were evicted.
+    if (
+        signature == AUDIO_MARKER_WARMUP_SIGNATURE
+        and _read_audio_marker_cached.cache_info().currsize >= len(entries)
+    ):
+        return
+    if len(entries) < AUDIO_MARKER_WARMUP_PARALLEL_THRESHOLD:
+        for entry in entries:
+            _read_audio_marker_cache_entry(entry)
+        AUDIO_MARKER_WARMUP_SIGNATURE = signature
+        return
+    batch_size = AUDIO_MARKER_WARMUP_BATCH_SIZE
+    batches = [entries[offset:offset + batch_size] for offset in range(0, len(entries), batch_size)]
+    worker_count = min(8, len(batches))
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        tuple(executor.map(_read_audio_marker_cache_batch, batches))
+    AUDIO_MARKER_WARMUP_SIGNATURE = signature
+
+
+def read_audio_marker_from_inventory(
+    line: dict[str, Any],
+    inventory: dict[Path, dict[str, os.stat_result]],
+    *,
+    copy_result: bool = True,
+) -> dict[str, Any]:
+    marker_path = audio_text_marker_path(line)
+    metadata = inventory.get(marker_path.parent, {}).get(os.path.normcase(marker_path.name))
+    if metadata is None:
+        return {}
+    marker = _read_audio_marker_cached(
+        str(marker_path), metadata.st_mtime_ns, metadata.st_ctime_ns,
+        metadata.st_size, getattr(metadata, "st_ino", 0),
+    )
+    return copy.deepcopy(marker) if copy_result else marker
 
 
 def audio_artifact_path(
@@ -1506,10 +2045,14 @@ def audio_artifact_path(
         candidate = resolved_parent / filename
         try:
             return None if candidate.is_symlink() else candidate
-        except OSError:
+        except (OSError, RuntimeError):
             return None
-    candidate = (base.parent / filename).resolve()
-    return candidate if candidate.parent == base.parent.resolve() else None
+    try:
+        candidate = (base.parent / filename).resolve()
+        parent = base.parent.resolve()
+    except (OSError, RuntimeError):
+        return None
+    return candidate if candidate.parent == parent else None
 
 
 def active_generated_path(
@@ -1546,20 +2089,62 @@ def active_generated_path(
     return legacy_path
 
 
-def audio_storage_variants(line: dict[str, Any], marker: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def audio_storage_variants(
+    line: dict[str, Any], marker: dict[str, Any] | None = None, active_path: Path | None = None,
+) -> list[dict[str, Any]]:
     marker = marker if marker is not None else read_audio_marker(line)
+    try:
+        generated_root = GENERATED_DIR.resolve()
+        expected_parent = generated_path(line).parent.resolve()
+        expected_parent.relative_to(generated_root)
+    except (OSError, RuntimeError, ValueError):
+        return []
     storage = marker.get("audio_storage")
     if not isinstance(storage, dict):
-        legacy = generated_path(line)
-        paths = ([legacy] if legacy.is_file() else [])
-        if legacy.parent.is_dir():
-            paths.extend(sorted(legacy.parent.glob(line["id"] + ".variant-*.*"), key=lambda path: path.stat().st_mtime, reverse=True))
-        active = active_generated_path(line, marker)
-        return [
-            audio_storage_variant_entry(path, path == active, recovered=".variant-" in path.name)
-            for path in paths if audio_artifact_path(line, path.name) == path.resolve() and path.is_file()
-        ]
-    active_filename = active_generated_path(line, marker).name
+        return legacy_audio_storage_variants(line, marker, active_path, generated_root, expected_parent)
+    return marked_audio_storage_variants(line, marker, active_path, storage, generated_root, expected_parent)
+
+
+def legacy_audio_storage_variants(
+    line: dict[str, Any],
+    marker: dict[str, Any],
+    active_path: Path | None,
+    generated_root: Path,
+    expected_parent: Path,
+) -> list[dict[str, Any]]:
+    legacy = generated_path(line)
+    active = active_path if active_path is not None else active_generated_path(line, marker)
+    paths = [legacy]
+    if legacy.parent.is_dir():
+        paths.extend(legacy.parent.glob(line["id"] + ".variant-*.*"))
+    entries = []
+    for path in paths:
+        if not valid_generated_audio_filename(line["id"], path.name):
+            continue
+        metadata = safe_generated_audio_stat(path, generated_root, expected_parent)
+        if metadata is not None:
+            entries.append((path, metadata))
+    legacy_entries = [item for item in entries if item[0].name == legacy.name]
+    variants = sorted(
+        (item for item in entries if ".variant-" in item[0].name),
+        key=lambda item: item[1].st_mtime,
+        reverse=True,
+    )
+    return [
+        audio_storage_variant_entry(path, path == active, metadata, recovered=".variant-" in path.name)
+        for path, metadata in [*legacy_entries, *variants]
+    ]
+
+
+def marked_audio_storage_variants(
+    line: dict[str, Any],
+    marker: dict[str, Any],
+    active_path: Path | None,
+    storage: dict[str, Any],
+    generated_root: Path,
+    expected_parent: Path,
+) -> list[dict[str, Any]]:
+    active_filename = (active_path if active_path is not None else active_generated_path(line, marker)).name
     filenames = [active_filename, *(item.get("filename") for item in storage.get("variants", []) if isinstance(item, dict))] if isinstance(storage.get("variants", []), list) else [active_filename]
     result = []
     seen = set()
@@ -1567,23 +2152,34 @@ def audio_storage_variants(line: dict[str, Any], marker: dict[str, Any] | None =
         if not isinstance(filename, str):
             continue
         path = audio_artifact_path(line, filename)
-        if not path or not path.is_file() or filename in seen:
+        metadata = safe_generated_audio_stat(path, generated_root, expected_parent) if path else None
+        if not path or metadata is None or filename in seen:
             continue
         seen.add(filename)
         details = next((item for item in storage.get("variants", []) if isinstance(item, dict) and item.get("filename") == filename), {})
-        result.append(audio_storage_variant_entry(path, filename == active_filename, details))
+        result.append(audio_storage_variant_entry(path, filename == active_filename, metadata, details))
     parent = generated_path(line).parent
     if parent.is_dir():
         known = {item["filename"] for item in result}
-        for path in sorted(parent.glob(line["id"] + ".variant-*.*"), key=lambda item: item.stat().st_mtime, reverse=True):
-            if path.name in known or audio_artifact_path(line, path.name) != path.resolve() or not path.is_file():
+        recovered = []
+        for path in parent.glob(line["id"] + ".variant-*.*"):
+            if path.name in known or not valid_generated_audio_filename(line["id"], path.name):
                 continue
-            result.append(audio_storage_variant_entry(path, path.name == active_filename, recovered=True))
+            metadata = safe_generated_audio_stat(path, generated_root, expected_parent)
+            if metadata is not None:
+                recovered.append((path, metadata))
+        for path, metadata in sorted(recovered, key=lambda item: item[1].st_mtime, reverse=True):
+            result.append(audio_storage_variant_entry(path, path.name == active_filename, metadata, recovered=True))
     return result
 
 
-def audio_storage_variant_entry(path: Path, active: bool, details: dict[str, Any] | None = None, recovered: bool = False) -> dict[str, Any]:
-    file_stats = path.stat()
+def audio_storage_variant_entry(
+    path: Path,
+    active: bool,
+    file_stats: os.stat_result,
+    details: dict[str, Any] | None = None,
+    recovered: bool = False,
+) -> dict[str, Any]:
     metadata = details or {}
     entry = {
         **{key: metadata[key] for key in ("quality", "sample_rate") if key in metadata},
@@ -1740,7 +2336,7 @@ def write_audio_marker(line: dict[str, Any], marker: dict[str, Any]) -> None:
     try:
         temporary.write_text(json.dumps(marker, ensure_ascii=False), encoding="utf-8")
         temporary.replace(destination)
-        invalidate_project_audio_status_cache()
+        invalidate_project_audio_status_cache({line["id"]})
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1749,13 +2345,31 @@ def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+@lru_cache(maxsize=16_384)
+def _cached_voice_segments(text: str, speaker_id: str) -> tuple[tuple[str, str | None, str], ...]:
+    segments = split_voice_segments(text, speaker_id)
+    return tuple(
+        (segment["role"], segment.get("speaker_id"), segment["text"])
+        for segment in segments
+        if clean_tts_text(segment["text"])
+    )
+
+
 def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]:
     speaker_id = line.get("canonical_speaker_id") or line["speaker_id"]
     return [
-        segment
-        for segment in split_voice_segments(text, speaker_id)
-        if clean_tts_text(segment["text"])
+        {"role": role, "text": segment_text, **({"speaker_id": segment_speaker} if segment_speaker is not None else {})}
+        for role, segment_speaker, segment_text in _cached_voice_segments(text, speaker_id)
     ]
+
+
+@lru_cache(maxsize=16_384)
+def voice_structure_roles(text: str, speaker_id: str) -> frozenset[str]:
+    """Cache immutable speech roles by content so edited text cannot reuse stale routing."""
+    return frozenset(
+        segment["role"]
+        for segment in line_voice_segments({"speaker_id": speaker_id}, text)
+    )
 
 
 def line_voice_segments_with_cues(
@@ -1773,7 +2387,7 @@ def line_voice_segments_with_cues(
 
 
 def line_voice_structure(line: dict[str, Any], state: dict[str, Any]) -> str:
-    roles = {segment["role"] for segment in line_voice_segments(line, effective_polish_text(line, state))}
+    roles = voice_structure_roles(effective_polish_text(line, state), line.get("canonical_speaker_id") or line["speaker_id"])
     if roles == {"narrator", "character"}:
         return "mixed"
     if roles == {"narrator"}:
@@ -1839,26 +2453,33 @@ def suggested_character_transcript(line: dict[str, Any]) -> str:
     return " ".join(speech)
 
 
-def reference_line_quality(speaker_id: str, line: dict[str, Any]) -> dict[str, Any]:
-    segments = split_voice_segments(line.get("english_text", ""), speaker_id)
+@lru_cache(maxsize=16384)
+def reference_line_quality_status(speaker_id: str, english_text: str) -> str:
+    segments = split_voice_segments(english_text, speaker_id)
     own_speech = [
         segment for segment in segments
         if segment["role"] == "character" and segment.get("speaker_id") == speaker_id
         and any(character.isalnum() for character in segment["text"])
     ]
     if len(segments) == 1 and len(own_speech) == 1:
-        status = "clean_dialogue" if len(own_speech[0]["text"]) >= 30 else "short_dialogue"
+        return "clean_dialogue" if len(own_speech[0]["text"]) >= 30 else "short_dialogue"
     elif own_speech:
-        status = "mixed_dialogue"
-    else:
-        status = "no_character_speech"
-    messages = {
-        "clean_dialogue": "Czysty dialog postaci według tekstu EN. Odsłuchaj, aby potwierdzić barwę głosu.",
-        "short_dialogue": "Krótka wypowiedź postaci. Odsłuchaj i rozważ dłuższą próbkę.",
-        "mixed_dialogue": "Tekst zawiera też narrację. Sprawdź nagranie lub wybierz czystą wypowiedź.",
-        "no_character_speech": "W tekście nie wykryto wypowiedzi tej postaci. Ta referencja wymaga odsłuchu.",
-    }
-    return {"status": status, "message": messages[status], "english_text": line.get("english_text", "")}
+        return "mixed_dialogue"
+    return "no_character_speech"
+
+
+REFERENCE_LINE_QUALITY_MESSAGES = {
+    "clean_dialogue": "Czysty dialog postaci według tekstu EN. Odsłuchaj, aby potwierdzić barwę głosu.",
+    "short_dialogue": "Krótka wypowiedź postaci. Odsłuchaj i rozważ dłuższą próbkę.",
+    "mixed_dialogue": "Tekst zawiera też narrację. Sprawdź nagranie lub wybierz czystą wypowiedź.",
+    "no_character_speech": "W tekście nie wykryto wypowiedzi tej postaci. Ta referencja wymaga odsłuchu.",
+}
+
+
+def reference_line_quality(speaker_id: str, line: dict[str, Any]) -> dict[str, Any]:
+    english_text = line.get("english_text", "")
+    status = reference_line_quality_status(speaker_id, english_text)
+    return {"status": status, "message": REFERENCE_LINE_QUALITY_MESSAGES[status], "english_text": english_text}
 
 
 @lru_cache(maxsize=1024)
@@ -2018,17 +2639,112 @@ def reference_candidates(speaker_id: str, limit: int = 12) -> list[dict[str, Any
     ]
 
 
+@lru_cache(maxsize=16)
+def reference_audio_request_index(relative_paths: tuple[str | None, ...]) -> tuple[tuple[Path, frozenset[str]], ...]:
+    requested: dict[Path, set[str]] = {}
+    for relative_text in relative_paths:
+        if not relative_text:
+            continue
+        relative = Path(relative_text.replace("/", os.sep).replace("\\", os.sep))
+        if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+            continue
+        requested.setdefault(relative.parent, set()).add(os.path.normcase(relative.name))
+    return tuple((directory, frozenset(filenames)) for directory, filenames in requested.items())
+
+
+def reference_audio_inventory(lines: list[dict[str, Any]], root: Path) -> dict[str, str]:
+    relative_paths = tuple(
+        relative_text if isinstance(relative_text := line.get("original_audio"), str) and relative_text.strip() else None
+        for line in lines
+    )
+    requested = reference_audio_request_index(relative_paths)
+    try:
+        resolved_root = root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    inventory: dict[str, str] = {}
+    for relative_directory, filenames in requested:
+        try:
+            directory = (resolved_root / relative_directory).resolve()
+            if not directory.is_relative_to(resolved_root):
+                continue
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    normalized_name = os.path.normcase(entry.name)
+                    if normalized_name not in filenames:
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            audio_path = Path(entry.path).resolve()
+                            if not audio_path.is_relative_to(resolved_root) or not audio_path.is_file():
+                                continue
+                            audio_path_text = str(audio_path)
+                        elif entry.is_file(follow_symlinks=False):
+                            audio_path_text = entry.path
+                        else:
+                            continue
+                    except (OSError, RuntimeError, ValueError):
+                        continue
+                    relative_name = os.path.normcase(os.path.normpath(os.path.join(str(relative_directory), entry.name)))
+                    inventory[relative_name] = audio_path_text
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return inventory
+
+
+def reference_audio_path_within_root(path: str | Path, root: Path) -> Path | None:
+    try:
+        resolved = Path(path).resolve()
+        return resolved if resolved.is_relative_to(root) and resolved.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def reference_audio_search_candidates(
+    speaker_id: str,
+    source_lines: list[dict[str, Any]],
+    normalized_query: str,
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    if speaker_id != NARRATOR_PROFILE_ID or source_lines is not LINES or len(normalized_query) < 3:
+        return source_lines
+    normalized_overrides = {
+        key: value.casefold()
+        for key, value in state.get("polish_text_overrides", {}).items()
+        if isinstance(value, str)
+    }
+    matches = dialogue_search_matches(normalized_query, normalized_overrides)
+    if matches is None:
+        return source_lines
+    matching_ids = {line["id"] for line in matches}
+    matching_ids.update(
+        line["id"]
+        for line in source_lines
+        if normalized_query in str(line.get("resref") or "").casefold()
+    )
+    return [line for line in source_lines if line["id"] in matching_ids]
+
+
 def reference_audio_catalog(speaker_id: str, query: str = "", offset: int = 0, limit: int = 60) -> dict[str, Any]:
     normalized_query = query.strip().casefold()
-    mod_root = MOD_ROOT.resolve()
-    state = state_snapshot()
+    try:
+        mod_root = MOD_ROOT.resolve()
+    except (OSError, RuntimeError, ValueError) as error:
+        LOGGER.warning("Nie można bezpiecznie otworzyć katalogu moda do katalogu referencji: %s", error)
+        raise HTTPException(status_code=500, detail="Nie można bezpiecznie odczytać katalogu moda.") from error
+    with STATE_LOCK:
+        state = {"polish_text_overrides": copy.deepcopy(STATE.get("polish_text_overrides", {}))}
     source_lines = LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER.get(speaker_id, [])
+    candidate_lines = reference_audio_search_candidates(speaker_id, source_lines, normalized_query, state)
+    audio_inventory = reference_audio_inventory(candidate_lines, mod_root)
     candidates = []
-    for line in source_lines:
-        if not line.get("original_audio"):
+    for line in candidate_lines:
+        relative_audio = line.get("original_audio")
+        if not isinstance(relative_audio, str):
             continue
-        audio_path = (MOD_ROOT / line["original_audio"]).resolve()
-        if not audio_path.is_relative_to(mod_root) or not audio_path.is_file():
+        relative_key = os.path.normcase(os.path.normpath(relative_audio.replace("/", os.sep).replace("\\", os.sep)))
+        audio_path = audio_inventory.get(relative_key)
+        if audio_path is None:
             continue
         source_speaker = line.get("speaker_name", "") if speaker_id == NARRATOR_PROFILE_ID else ""
         polish_text = effective_polish_text(line, state)
@@ -2039,8 +2755,12 @@ def reference_audio_catalog(speaker_id: str, query: str = "", offset: int = 0, l
         quality = reference_line_quality(source_speaker_id, line)
         candidates.append((quality["status"] != "clean_dialogue", line["strref"], line, quality, audio_path))
     candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
-    options = [
-        {
+    options = []
+    for _, _, line, quality, audio_path in candidates[offset:offset + limit]:
+        safe_audio_path = reference_audio_path_within_root(audio_path, mod_root)
+        if safe_audio_path is None:
+            continue
+        options.append({
             "line_id": line["id"],
             "speaker_id": line["speaker_id"],
             "speaker_name": line["speaker_name"],
@@ -2051,11 +2771,9 @@ def reference_audio_catalog(speaker_id: str, query: str = "", offset: int = 0, l
             "suggested_transcript": suggested_character_transcript(line),
             "quality": quality["status"],
             "quality_message": quality["message"],
-            "duration_seconds": audio_duration_seconds(str(audio_path)),
+            "duration_seconds": audio_duration_seconds(str(safe_audio_path)),
             "audio_url": f"/api/media/original/{line['id']}",
-        }
-        for _, _, line, quality, audio_path in candidates[offset:offset + limit]
-    ]
+        })
     return {"total": len(candidates), "offset": offset, "limit": limit, "options": options}
 
 
@@ -2093,11 +2811,15 @@ def log_live_generation_rate(progress: dict[str, Any]) -> None:
     )
 
 
-def suggested_voice_sample_text(speaker_id: str, lines: list[dict[str, Any]]) -> str:
+@lru_cache(maxsize=512)
+def _suggested_voice_sample_text_cached(
+    speaker_id: str,
+    lines: tuple[tuple[str, str], ...],
+) -> str:
     is_narrator = speaker_id == NARRATOR_PROFILE_ID
     expected_role = "narrator" if is_narrator else "character"
-    for line in lines:
-        for segment in line_voice_segments(line, line.get("polish_text", "")):
+    for line_speaker_id, text in lines:
+        for segment in line_voice_segments({"speaker_id": line_speaker_id}, text):
             if segment["role"] != expected_role:
                 continue
             if not is_narrator and segment.get("speaker_id") != speaker_id:
@@ -2107,6 +2829,21 @@ def suggested_voice_sample_text(speaker_id: str, lines: list[dict[str, Any]]) ->
                 continue
             return text if is_narrator else f'"{text}"'
     return ""
+
+
+def suggested_voice_sample_text(
+    speaker_id: str,
+    lines: list[dict[str, Any]],
+    state: dict[str, Any] | None = None,
+) -> str:
+    cache_key = tuple(
+        (
+            line.get("canonical_speaker_id") or line["speaker_id"],
+            effective_polish_text(line, state) if state is not None else line.get("polish_text", ""),
+        )
+        for line in lines
+    )
+    return _suggested_voice_sample_text_cached(speaker_id, cache_key)
 
 
 def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str, Any] | None:
@@ -2195,20 +2932,23 @@ def generation_signature(
             "sampling_version": 1,
             "settings": normalize_drama3_settings(state.get("drama3_settings", {})),
         }
-    speech_text = [
-        speech_text_for_speaker(segment["text"], segment.get("speaker_id", NARRATOR_PROFILE_ID), state)
-        for segment in segments
-    ]
-    original_speech_text = [segment["text"] for segment in segments]
-    if speech_text != original_speech_text:
-        payload["speech_text"] = speech_text
+    if state.get("pronunciation_rules"):
+        speech_text = [
+            speech_text_for_speaker(segment["text"], segment.get("speaker_id", NARRATOR_PROFILE_ID), state)
+            for segment in segments
+        ]
+        original_speech_text = [segment["text"] for segment in segments]
+        if speech_text != original_speech_text:
+            payload["speech_text"] = speech_text
     if engine_id == "voxcpm2":
         performance_directions = []
         directed_segments = line_voice_segments_with_cues(line, text, segments)
         for segment_index, segment in enumerate(directed_segments):
             speaker_id = segment.get("speaker_id", NARRATOR_PROFILE_ID)
             profile_signature = profiles.get(speaker_id)
-            controls = normalized_voice_controls({}, profile_signature.get("controls") if profile_signature else None)
+            controls = normalized_voice_controls(
+                {}, profile_signature.get("controls") if profile_signature else project_default_voice_controls(state=state),
+            )
             direction = applicable_acting_direction(
                 {**segment, "line_id": line["id"], "segment_index": segment_index}, state,
             )
@@ -2248,11 +2988,12 @@ def generated_audio_is_current(
     profile_signatures: dict[str, dict[str, Any] | None] | None = None,
     *,
     active_audio_path: Path | None = None,
+    active_audio_is_verified: bool = False,
     marker_data: dict[str, Any] | None = None,
     voice_segments: list[dict[str, Any]] | None = None,
 ) -> bool:
     audio = active_audio_path if active_audio_path is not None else active_generated_path(line, marker_data)
-    if not audio.is_file():
+    if not active_audio_is_verified and not audio.is_file():
         return False
     try:
         current_state = state or state_snapshot()
@@ -2267,20 +3008,149 @@ def current_generated_audio(
     line: dict[str, Any],
     state: dict[str, Any],
     profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+    model_audio: tuple[dict[str, Any], Path | None] | None = None,
+    marker_data: dict[str, Any] | None = None,
 ) -> bool:
-    record, path = selected_model_record(line, state)
+    record, path = model_audio if model_audio is not None else selected_model_record(line, state)
     if path:
         return record.get("generation_sha256") == generation_signature(line, effective_polish_text(line, state), state, profile_signatures)
-    if selected_audio_path(line, state) is None:
+    if selected_audio_path(line, state, model_audio, marker_data) is None:
         return False
-    return generated_audio_is_current(line, effective_polish_text(line, state), state, profile_signatures)
+    return generated_audio_is_current(
+        line, effective_polish_text(line, state), state, profile_signatures, marker_data=marker_data,
+    )
 
 
-def invalidate_project_audio_status_cache() -> None:
-    global PROJECT_AUDIO_STATUS_CACHE, PROJECT_AUDIO_STATUS_REVISION
+def invalidate_project_audio_status_cache(line_ids: Collection[str] | None = None) -> None:
+    global AUDIO_LIBRARY_INDEX_CACHE, AUDIO_LIBRARY_INVENTORY_CACHE, PROJECT_AUDIO_STATUS_CACHE, PROJECT_AUDIO_STATUS_REVISION
+    affected_ids = None if line_ids is None else frozenset(line_ids)
+    if affected_ids is not None and any(not isinstance(line_id, str) for line_id in affected_ids):
+        raise ValueError("Nieprawidłowy identyfikator kwestii do odświeżenia statusu audio.")
+    if affected_ids == frozenset():
+        return
     with PROJECT_AUDIO_STATUS_LOCK:
+        previous_revision = PROJECT_AUDIO_STATUS_REVISION
         PROJECT_AUDIO_STATUS_REVISION += 1
-        PROJECT_AUDIO_STATUS_CACHE = None
+        if affected_ids is None:
+            PROJECT_AUDIO_STATUS_CACHE = None
+        elif (
+            PROJECT_AUDIO_STATUS_CACHE
+            and PROJECT_AUDIO_STATUS_CACHE[0] == PROJECT_AUDIO_STATUS_REVISION - 1
+        ):
+            _cached_revision, generated_root, entries = PROJECT_AUDIO_STATUS_CACHE
+            PROJECT_AUDIO_STATUS_CACHE = (
+                PROJECT_AUDIO_STATUS_REVISION,
+                generated_root,
+                {line_id: entry for line_id, entry in entries.items() if line_id not in affected_ids},
+            )
+        else:
+            PROJECT_AUDIO_STATUS_CACHE = None
+        AUDIO_LIBRARY_INDEX_CACHE = None
+        if affected_ids is None:
+            AUDIO_LIBRARY_INVENTORY_CACHE = None
+        elif (
+            AUDIO_LIBRARY_INVENTORY_CACHE
+            and AUDIO_LIBRARY_INVENTORY_CACHE[0] == previous_revision
+            and AUDIO_LIBRARY_INVENTORY_CACHE[1] == str(GENERATED_DIR.resolve())
+        ):
+            _cached_revision, generated_root, inventory = AUDIO_LIBRARY_INVENTORY_CACHE
+            affected_lines = [LINE_BY_ID[line_id] for line_id in affected_ids if line_id in LINE_BY_ID]
+            affected_directories = {generated_path(line).parent for line in affected_lines}
+            refreshed_inventory = generated_audio_file_inventory(affected_lines, allow_internal_symlinks=True)
+            retained_inventory = {
+                directory: files
+                for directory, files in inventory.items()
+                if directory not in affected_directories
+            }
+            AUDIO_LIBRARY_INVENTORY_CACHE = (
+                PROJECT_AUDIO_STATUS_REVISION,
+                generated_root,
+                {**retained_inventory, **refreshed_inventory},
+            )
+        else:
+            AUDIO_LIBRARY_INVENTORY_CACHE = None
+
+
+def audio_library_inventories(
+    revision: int, generated_root: str,
+) -> dict[Path, dict[str, tuple[Path, float]]]:
+    global AUDIO_LIBRARY_INVENTORY_CACHE
+    with PROJECT_AUDIO_STATUS_LOCK:
+        cached = AUDIO_LIBRARY_INVENTORY_CACHE
+        if cached and cached[:2] == (revision, generated_root):
+            return cached[2]
+    audio = generated_audio_file_inventory(LINES, allow_internal_symlinks=True)
+    with PROJECT_AUDIO_STATUS_LOCK:
+        if revision == PROJECT_AUDIO_STATUS_REVISION and generated_root == str(GENERATED_DIR.resolve()):
+            AUDIO_LIBRARY_INVENTORY_CACHE = (revision, generated_root, audio)
+    return audio
+
+
+def generated_audio_line_files(
+    lines: list[dict[str, Any]],
+    inventory: dict[Path, dict[str, tuple[Path, float]]],
+) -> dict[str, list[Path]]:
+    line_ids = {
+        (generated_path(line).parent, os.path.normcase(line["id"])): line["id"]
+        for line in lines
+    }
+    filename_pattern = re.compile(r"([a-zA-Z0-9_-]+)(?:\.variant-[a-f0-9]{12})?\.(wav|flac|ogg)", re.IGNORECASE)
+    files_by_line: dict[str, list[Path]] = {}
+    for directory, files in inventory.items():
+        for filename, (path, _modified) in files.items():
+            match = filename_pattern.fullmatch(filename)
+            if match is None:
+                continue
+            line_id = line_ids.get((directory, os.path.normcase(match.group(1))))
+            if line_id:
+                files_by_line.setdefault(line_id, []).append(path)
+    return files_by_line
+
+
+def audio_library_audio_index(scan_id: str | None = None) -> list[tuple[dict[str, Any], dict[str, Any], Path]]:
+    global AUDIO_LIBRARY_INDEX_CACHE
+    generated_root = str(GENERATED_DIR.resolve())
+    with PROJECT_AUDIO_STATUS_LOCK:
+        revision = PROJECT_AUDIO_STATUS_REVISION
+        if AUDIO_LIBRARY_INDEX_CACHE and AUDIO_LIBRARY_INDEX_CACHE[:2] == (revision, generated_root):
+            return AUDIO_LIBRARY_INDEX_CACHE[2]
+    with AUDIO_LIBRARY_INDEX_BUILD_LOCK:
+        with PROJECT_AUDIO_STATUS_LOCK:
+            revision = PROJECT_AUDIO_STATUS_REVISION
+            if AUDIO_LIBRARY_INDEX_CACHE and AUDIO_LIBRARY_INDEX_CACHE[:2] == (revision, generated_root):
+                return AUDIO_LIBRARY_INDEX_CACHE[2]
+        audio_inventory = audio_library_inventories(revision, generated_root)
+        files_by_line = generated_audio_line_files(LINES, audio_inventory)
+        ambiguous_lines = [line for line in LINES if len(files_by_line.get(line["id"], [])) > 1]
+        marker_inventory = generated_audio_marker_inventory(ambiguous_lines) if ambiguous_lines else {}
+        indexed = []
+        for scanned, line in enumerate(LINES, start=1):
+            if scan_id and scanned % 100 == 1:
+                with AUDIO_LIBRARY_PROGRESS_LOCK:
+                    if AUDIO_LIBRARY_PROGRESS.get(scan_id, {}).get("state") == "cancelled":
+                        raise HTTPException(status_code=409, detail="Wczytywanie listy zostało zastąpione nowszym filtrowaniem.")
+            line_files = files_by_line.get(line["id"], [])
+            if len(line_files) == 1:
+                indexed.append((line, None, line_files[0]))
+            elif len(line_files) > 1:
+                marker = read_audio_marker_from_inventory(line, marker_inventory, copy_result=False)
+                audio = active_generated_path_from_inventory(
+                    line, marker, audio_inventory, verify_current_files=False,
+                )
+                indexed.append((line, marker, audio))
+            if scan_id and (scanned % 100 == 0 or scanned == len(LINES)):
+                with AUDIO_LIBRARY_PROGRESS_LOCK:
+                    current = AUDIO_LIBRARY_PROGRESS.get(scan_id, {})
+                    if current.get("state") == "cancelled":
+                        raise HTTPException(status_code=409, detail="Wczytywanie listy zostało zastąpione nowszym filtrowaniem.")
+                    AUDIO_LIBRARY_PROGRESS[scan_id] = {
+                        "state": "running", "scanned": scanned, "total": len(LINES),
+                        "matched": len(indexed), "updated_at": time(),
+                    }
+        with PROJECT_AUDIO_STATUS_LOCK:
+            if revision == PROJECT_AUDIO_STATUS_REVISION and generated_root == str(GENERATED_DIR.resolve()):
+                AUDIO_LIBRARY_INDEX_CACHE = (revision, generated_root, indexed)
+        return indexed
 
 
 def project_audio_status_index(
@@ -2288,30 +3158,21 @@ def project_audio_status_index(
     lines: list[dict[str, Any]] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> dict[str, dict[str, bool]]:
+    requested_lines = LINES if lines is None else lines
+    if len(requested_lines) <= MODEL_AUDIO_INVENTORY_LINE_THRESHOLD:
+        return _project_audio_status_index_impl(state, requested_lines, progress_callback)
+    # Prevent overlapping startup requests from building duplicate large indexes; later calls reuse the cache.
+    with PROJECT_AUDIO_STATUS_BUILD_LOCK:
+        return _project_audio_status_index_impl(state, requested_lines, progress_callback)
+
+
+def _project_audio_status_index_impl(
+    state: dict[str, Any],
+    lines: list[dict[str, Any]] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> dict[str, dict[str, bool]]:
     global PROJECT_AUDIO_STATUS_CACHE
     requested_lines = LINES if lines is None else lines
-    progress_total = len(requested_lines)
-    progress_batch = max(1, progress_total // 100)
-    if progress_callback:
-        progress_callback(0, progress_total)
-    preparation_progress = round(progress_total * 0.15)
-    requested_speakers = set()
-    segments_by_line = {}
-    for index, line in enumerate(requested_lines, start=1):
-        segments = line_voice_segments(line, effective_polish_text(line, state))
-        segments_by_line[line["id"]] = segments
-        requested_speakers.update(segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments)
-        if progress_callback and (index % progress_batch == 0 or index == progress_total):
-            progress_callback(round(index * preparation_progress / max(1, progress_total)), progress_total)
-    profile_progress_end = round(progress_total * 0.25)
-    profile_signatures = profile_signature_snapshot(
-        requested_speakers,
-        state,
-        progress_callback=lambda completed, total: progress_callback(
-            preparation_progress + round(completed * (profile_progress_end - preparation_progress) / max(1, total)),
-            progress_total,
-        ) if progress_callback else None,
-    )
     generated_root = str(GENERATED_DIR.resolve())
     with PROJECT_AUDIO_STATUS_LOCK:
         revision = PROJECT_AUDIO_STATUS_REVISION
@@ -2322,54 +3183,34 @@ def project_audio_status_index(
             and PROJECT_AUDIO_STATUS_CACHE[1] == generated_root
             else {}
         )
-    next_entries = {**cached_entries}
-    indexed = {}
-    resolved_audio_directories = {}
-    for line in requested_lines:
-        directory_key = (line["group_id"], line["speaker_id"])
-        if directory_key not in resolved_audio_directories:
-            resolved_audio_directories[directory_key] = generated_path(line).parent.resolve()
-
-    for index, line in enumerate(requested_lines, start=1):
-        text = effective_polish_text(line, state)
-        segments = segments_by_line[line["id"]]
-        speaker_ids = sorted({segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments})
-        line_profiles = {speaker_id: profile_signatures.get(speaker_id) for speaker_id in speaker_ids}
-        line_key = (
-            state.get("tts_engine", "voxcpm2"),
-            text,
-            json.dumps(line_profiles, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-            json.dumps(state.get("acting_directions", {}).get(line["id"], {}), ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-            line["speaker_id"],
-            line.get("canonical_speaker_id"),
-            line["strref"],
-            has_saved_generated_audio,
-            current_generated_audio,
-        )
-        cached_entry = cached_entries.get(line["id"])
-        if cached_entry and cached_entry[0] == line_key:
-            status = cached_entry[1]
-        else:
-            marker_data = read_audio_marker(line)
-            record, model_path = selected_model_record(line, state)
-            legacy_path = active_generated_path(line, marker_data, resolved_parent=resolved_audio_directories[(line["group_id"], line["speaker_id"])])
-            legacy_allowed = state.get("legacy_audio_engine", state.get("tts_engine", "voxcpm2")) == state.get("tts_engine", "voxcpm2")
-            audio_path = model_path or (legacy_path if legacy_allowed and not marker_data.get("model_audio") else None)
-            saved = not is_silent_strref(line, state) and audio_path is not None and audio_path.is_file()
-            current = False
-            if saved and model_path:
-                current = record.get("generation_sha256") == generation_signature(line, text, state, profile_signatures, segments)
-            elif legacy_allowed and audio_path is not None:
-                current = generated_audio_is_current(line, text, state, profile_signatures, active_audio_path=audio_path, marker_data=marker_data, voice_segments=segments)
-            approved = record.get("approved") is True if model_path else line["id"] in state["approved_ids"]
-            status = {"saved": saved, "current": current, "approved": saved and approved}
-            next_entries[line["id"]] = (line_key, status)
-        indexed[line["id"]] = status
-        if progress_callback and (index % progress_batch == 0 or index == progress_total):
-            progress_callback(
-                profile_progress_end + round(index * (progress_total - profile_progress_end) / max(1, progress_total)),
-                progress_total,
-            )
+    dependencies = AudioStatusDependencies(
+        selected_model_records_for_lines=selected_model_records_for_lines,
+        line_voice_segments=line_voice_segments,
+        effective_polish_text=effective_polish_text,
+        profile_signature_snapshot=profile_signature_snapshot,
+        generated_audio_marker_inventory=generated_audio_marker_inventory,
+        warm_audio_marker_cache=_warm_audio_marker_cache,
+        read_audio_marker_from_inventory=read_audio_marker_from_inventory,
+        generated_audio_file_inventory=generated_audio_file_inventory,
+        active_generated_path_from_inventory=active_generated_path_from_inventory,
+        active_generated_path=active_generated_path,
+        generated_path=generated_path,
+        read_audio_marker=read_audio_marker,
+        is_silent_strref=is_silent_strref,
+        generation_signature=generation_signature,
+        generated_audio_is_current=generated_audio_is_current,
+        has_saved_generated_audio=has_saved_generated_audio,
+        current_generated_audio=current_generated_audio,
+        narrator_profile_id=NARRATOR_PROFILE_ID,
+        inventory_line_threshold=MODEL_AUDIO_INVENTORY_LINE_THRESHOLD,
+    )
+    indexed, next_entries = build_project_audio_status_index(
+        state,
+        requested_lines,
+        cached_entries=cached_entries,
+        dependencies=dependencies,
+        progress_callback=progress_callback,
+    )
     with PROJECT_AUDIO_STATUS_LOCK:
         if PROJECT_AUDIO_STATUS_REVISION == revision:
             latest_entries = (
@@ -2396,8 +3237,13 @@ def is_silent_strref(line: dict[str, Any], state: dict[str, Any]) -> bool:
     return line["strref"] in PROJECT_SILENT_STRREFS and effective_polish_text(line, state).strip() == "."
 
 
-def has_saved_generated_audio(line: dict[str, Any], state: dict[str, Any]) -> bool:
-    return not is_silent_strref(line, state) and selected_audio_path(line, state) is not None
+def has_saved_generated_audio(
+    line: dict[str, Any],
+    state: dict[str, Any],
+    model_audio: tuple[dict[str, Any], Path | None] | None = None,
+    marker_data: dict[str, Any] | None = None,
+) -> bool:
+    return not is_silent_strref(line, state) and selected_audio_path(line, state, model_audio, marker_data) is not None
 
 
 def audio_ready_for_package(line: dict[str, Any], state: dict[str, Any]) -> bool:
@@ -2424,10 +3270,10 @@ def canonical_character_lines(speaker_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def excluded_strrefs(state: dict[str, Any]) -> set[int]:
+def excluded_strrefs(state: dict[str, Any], replacement_strrefs: set[int] | None = None) -> set[int]:
     excluded = {int(value) for value in state.get("excluded_strrefs", [])}
     included = {int(value) for value in state.get("included_strrefs", [])}
-    replaced = {int(value) for value in state.get("replace_original_strrefs", [])}
+    replaced = replacement_strrefs if replacement_strrefs is not None else {int(value) for value in state.get("replace_original_strrefs", [])}
     protected = set(ORIGINAL_SOUNDS) - replaced
     return excluded | (PROJECT_EXCLUDED_STRREFS - included) | protected
 
@@ -2439,34 +3285,66 @@ def pilot_path(line: dict[str, Any]) -> Path | None:
     return PILOT_INDEX.get(resref.upper())
 
 
-def active_audio(line: dict[str, Any], state: dict[str, Any] | None = None) -> Path | None:
+def active_audio(
+    line: dict[str, Any],
+    state: dict[str, Any] | None = None,
+    model_audio: tuple[dict[str, Any], Path | None] | None = None,
+    marker_data: dict[str, Any] | None = None,
+) -> Path | None:
     selected_state = state or state_snapshot()
     if is_silent_strref(line, selected_state):
         return None
-    generated = selected_audio_path(line, selected_state)
+    generated = selected_audio_path(line, selected_state, model_audio, marker_data)
     if generated:
         return generated
     pilot = pilot_path(line)
     return pilot if pilot and pilot.is_file() else None
 
 
-def line_status(line: dict[str, Any], state: dict[str, Any]) -> str:
+def line_status(
+    line: dict[str, Any],
+    state: dict[str, Any],
+    model_audio: tuple[dict[str, Any], Path | None] | None = None,
+    marker_data: dict[str, Any] | None = None,
+) -> str:
     job_status = LINE_JOB_STATUS.get(line["id"])
     if job_status in {"queued", "generating", "error"}:
         return job_status
     if is_silent_strref(line, state):
         return "silent"
-    if selected_audio_approved(line, state):
+    is_approved = selected_audio_approved(line, state, model_audio, marker_data)
+    if is_approved:
         return "approved"
-    if current_generated_audio(line, state):
+    is_current = (
+        current_generated_audio(line, state, model_audio=model_audio)
+        if marker_data is None
+        else current_generated_audio(line, state, model_audio=model_audio, marker_data=marker_data)
+    )
+    if is_current:
         return "generated"
-    return "stale" if has_saved_generated_audio(line, state) else "waiting"
+    if marker_data is not None:
+        has_saved = has_saved_generated_audio(line, state, model_audio, marker_data)
+    elif model_audio is not None:
+        has_saved = has_saved_generated_audio(line, state, model_audio)
+    else:
+        has_saved = has_saved_generated_audio(line, state)
+    return "stale" if has_saved else "waiting"
 
 
-def line_view(line: dict[str, Any], state: dict[str, Any], hybrid_records: dict[str, Any] | None = None) -> dict[str, Any]:
+def line_view(
+    line: dict[str, Any],
+    state: dict[str, Any],
+    hybrid_records: dict[str, Any] | None = None,
+    model_audio_records: dict[str, tuple[dict[str, Any], Path | None]] | None = None,
+    excluded_strref_set: set[int] | None = None,
+    replacement_strref_set: set[int] | None = None,
+) -> dict[str, Any]:
     polish_text = effective_polish_text(line, state)
-    audio = active_audio(line, state)
-    excluded = line["strref"] in excluded_strrefs(state)
+    model_audio = model_audio_records.get(line["id"], ({}, None)) if model_audio_records is not None else None
+    marker_data = read_audio_marker(line, copy_result=False) if model_audio is not None and model_audio[1] is None else None
+    audio = active_audio(line, state, model_audio, marker_data)
+    excluded = line["strref"] in (excluded_strref_set if excluded_strref_set is not None else excluded_strrefs(state, replacement_strref_set))
+    replaced_originals = replacement_strref_set if replacement_strref_set is not None else {int(value) for value in state.get("replace_original_strrefs", [])}
     original_dubbing = ORIGINAL_SOUNDS.get(line["strref"])
     hybrid_record = (hybrid_records if hybrid_records is not None else _hybrid_record_items()).get(line["id"])
     if isinstance(hybrid_record, dict):
@@ -2483,8 +3361,14 @@ def line_view(line: dict[str, Any], state: dict[str, Any], hybrid_records: dict[
         }
         if candidate_path and candidate_path.parent == (HYBRID_CANDIDATE_DIR / line["id"]).resolve() and candidate_path.is_file():
             hybrid_record["candidate_url"] = f"/api/game-dubbing/{line['id']}/candidate/audio"
-    status = line_status(line, state)
-    approved_with_old_settings = status == "approved" and not current_generated_audio(line, state)
+    status = line_status(line, state, model_audio, marker_data)
+    is_current = status == "generated"
+    if status == "approved":
+        is_current = current_generated_audio(line, state, model_audio=model_audio, marker_data=marker_data)
+    reviewable_audio = status in {"approved", "generated", "stale"}
+    if status in {"queued", "generating", "error"}:
+        reviewable_audio = has_saved_generated_audio(line, state, model_audio, marker_data)
+    approved_with_old_settings = status == "approved" and not is_current
     manually_excluded = line["strref"] in {int(value) for value in state.get("excluded_strrefs", [])} or (line["strref"] in PROJECT_EXCLUDED_STRREFS and line["strref"] not in {int(value) for value in state.get("included_strrefs", [])})
     voice_segments = [
         {
@@ -2497,6 +3381,7 @@ def line_view(line: dict[str, Any], state: dict[str, Any], hybrid_records: dict[
                 state.get("tts_engine", "voxcpm2") == "voxcpm2"
                 and normalized_voice_controls(
                     {}, (state.get("voice_profiles", {}).get(segment.get("speaker_id", NARRATOR_PROFILE_ID if segment["role"] == "narrator" else None)) or {}).get("controls")
+                    or project_default_voice_controls(state=state),
                 )["mode"] == "controlled"
             ),
             "speaker_name": "Narrator" if segment["role"] == "narrator" else CHARACTER_BY_ID.get(segment["speaker_id"], {}).get("speaker_name", line["speaker_name"]),
@@ -2513,8 +3398,8 @@ def line_view(line: dict[str, Any], state: dict[str, Any], hybrid_records: dict[
         "translation_overridden": str(line["strref"]) in state["polish_text_overrides"] or str(line["strref"]) in PROJECT_POLISH_TEXT_OVERRIDES,
         "excluded": excluded,
         "original_dubbing": original_dubbing,
-        "dubbing_protected": bool(original_dubbing and line["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])}),
-        "replace_original": bool(original_dubbing and line["strref"] in {int(value) for value in state.get("replace_original_strrefs", [])}),
+        "dubbing_protected": bool(original_dubbing and line["strref"] not in replaced_originals),
+        "replace_original": bool(original_dubbing and line["strref"] in replaced_originals),
         "manually_excluded": manually_excluded,
         "original_dubbing_url": f"/api/game-voices/{original_dubbing}/audio" if original_dubbing else None,
         "resref_exceeds_limit": len(str(line.get("resref") or "")) > 8,
@@ -2522,7 +3407,7 @@ def line_view(line: dict[str, Any], state: dict[str, Any], hybrid_records: dict[
         "selected": line["id"] in state["selected_ids"],
         "status": status,
         "approved_with_old_settings": approved_with_old_settings,
-        "reviewable_audio": has_saved_generated_audio(line, state),
+        "reviewable_audio": reviewable_audio,
         "original_audio_url": f"/api/media/original/{line['id']}" if line["original_audio"] else None,
         "generated_audio_url": f"/api/media/generated/{line['id']}" if audio else None,
         "voice_segments": voice_segments,
@@ -2537,12 +3422,17 @@ def counts_for_lines(
     excluded: set[int] | None = None,
     profile_signatures: dict[str, dict[str, Any] | None] | None = None,
     audio_statuses: dict[str, dict[str, bool]] | None = None,
+    precomputed_selectable_ids: set[str] | None = None,
 ) -> dict[str, int]:
     current_state = state if state is not None else state_snapshot()
     excluded_strref_set = excluded if excluded is not None else excluded_strrefs(current_state)
     approved_ids = set(current_state["approved_ids"])
-    selectable_lines = [line for line in lines if line_is_selectable_for_package(line, current_state, excluded_strref_set)]
-    selectable_ids = {line["id"] for line in selectable_lines}
+    if precomputed_selectable_ids is None:
+        selectable_lines = [line for line in lines if line_is_selectable_for_package(line, current_state, excluded_strref_set)]
+        selectable_ids = {line["id"] for line in selectable_lines}
+    else:
+        selectable_ids = precomputed_selectable_ids
+        selectable_lines = [line for line in lines if line["id"] in selectable_ids]
     indexed_statuses = audio_statuses
     if indexed_statuses is None and profile_signatures is None:
         indexed_statuses = project_audio_status_index(current_state, selectable_lines)
@@ -3315,12 +4205,21 @@ def build_package_archive(job_id: str) -> None:
             persist_package_job(PACKAGE_JOBS[job_id])
 
 
+class MediaAwareGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") == "http" and scope.get("path", "").startswith("/api/media/"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 app = FastAPI(
     title="Planescape: Torment — Polish Voice Studio",
     docs_url=None,
     redoc_url=None,
     default_response_class=UnicodeJsonResponse,
 )
+app.add_middleware(MediaAwareGZipMiddleware, minimum_size=1024, compresslevel=5)
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
@@ -3416,11 +4315,31 @@ def update_audio_output_settings(payload: dict[str, Any] = Body(...)) -> dict[st
     return set_audio_output_settings(payload)
 
 
-def audio_library_entry(line: dict[str, Any], state: dict[str, Any], marker: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def audio_library_entry(
+    line: dict[str, Any],
+    state: dict[str, Any],
+    marker: dict[str, Any] | None = None,
+    audio_path: Path | None = None,
+) -> dict[str, Any] | None:
     marker = marker if marker is not None else read_audio_marker(line)
-    audio = active_generated_path(line, marker)
-    if not audio.is_file():
+    try:
+        generated_root = GENERATED_DIR.resolve()
+        expected_parent = generated_path(line).parent.resolve()
+        expected_parent.relative_to(generated_root)
+    except (OSError, RuntimeError, ValueError):
         return None
+    audio = audio_path if audio_path is not None else active_generated_path(line, marker)
+    audio_stats = safe_generated_audio_stat(audio, generated_root, expected_parent)
+    if audio_stats is None:
+        inventory = generated_audio_file_inventory([line], allow_internal_symlinks=True)
+        audio = active_generated_path_from_inventory(line, marker, inventory)
+        audio_stats = safe_generated_audio_stat(audio, generated_root, expected_parent)
+    if audio_stats is None:
+        return None
+    try:
+        variants = audio_storage_variants(line, marker, audio)
+    except (OSError, RuntimeError, ValueError):
+        variants = []
     return {
         "id": line["id"],
         "strref": line["strref"],
@@ -3432,9 +4351,25 @@ def audio_library_entry(line: dict[str, Any], state: dict[str, Any], marker: dic
         "silent": is_silent_strref(line, state),
         "active_file": audio.name,
         "format": audio.suffix.lower().lstrip("."),
-        "size_bytes": audio.stat().st_size,
-        "variants": audio_storage_variants(line, marker),
+        "size_bytes": audio_stats.st_size,
+        "variants": variants,
     }
+
+
+def safe_generated_audio_stat(
+    path: Path,
+    generated_root: Path,
+    expected_parent: Path,
+) -> os.stat_result | None:
+    try:
+        resolved_path = path.resolve()
+        resolved_path.relative_to(generated_root)
+        if resolved_path.parent != expected_parent:
+            return None
+        metadata = resolved_path.stat(follow_symlinks=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return metadata if stat.S_ISREG(metadata.st_mode) else None
 
 
 def audio_library_directory_format_index(directory: Path) -> dict[str, frozenset[str]]:
@@ -3465,7 +4400,7 @@ def audio_library_format_indexes(lines: list[dict[str, Any]]) -> dict[Path, dict
 def audio_library_has_format(
     line: dict[str, Any],
     active_audio: Path,
-    marker: dict[str, Any],
+    marker: dict[str, Any] | None,
     file_format: str,
     directory_formats: dict[str, frozenset[str]],
 ) -> bool:
@@ -3473,7 +4408,7 @@ def audio_library_has_format(
         return True
     if file_format in directory_formats.get(line["id"], frozenset()):
         return True
-    storage = marker.get("audio_storage")
+    storage = (marker or {}).get("audio_storage")
     if not isinstance(storage, dict):
         return False
     variants = storage.get("variants")
@@ -3538,7 +4473,8 @@ def audio_library(
             AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "running", "scanned": 0, "total": len(LINES), "matched": 0, "updated_at": now}
     scan_cancelled = False
     try:
-        for scanned, line in enumerate(LINES, start=1):
+        audio_index = audio_library_audio_index(scan_id)
+        for scanned, (line, marker, active_audio) in enumerate(audio_index, start=1):
             if scan_id and scanned % 100 == 1:
                 with AUDIO_LIBRARY_PROGRESS_LOCK:
                     scan_cancelled = AUDIO_LIBRARY_PROGRESS.get(scan_id, {}).get("state") == "cancelled"
@@ -3551,23 +4487,27 @@ def audio_library(
                     or (query and query not in f"{line['speaker_name']} {line['strref']} {line['english_text']} {effective_polish_text(line, state)}".casefold())
                 )
                 if matches_filters:
-                    marker = read_audio_marker(line)
-                    active_audio = active_generated_path(line, marker)
                     directory_formats = format_indexes.get(active_audio.parent, {})
                     matches_format = not file_format or audio_library_has_format(line, active_audio, marker, file_format, directory_formats)
-                    if matches_format and active_audio.is_file():
+                    if matches_format:
                         matching.append((line, marker, active_audio))
             finally:
-                if scan_id and (scanned % 100 == 0 or scanned == len(LINES)):
+                if scan_id and (scanned % 100 == 0 or scanned == len(audio_index)):
                     with AUDIO_LIBRARY_PROGRESS_LOCK:
                         current_progress = AUDIO_LIBRARY_PROGRESS.get(scan_id, {})
                         scan_cancelled = current_progress.get("state") == "cancelled"
                         if not scan_cancelled:
-                            AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "running", "scanned": scanned, "total": len(LINES), "matched": len(matching), "updated_at": time()}
+                            progress_scanned = round(scanned * len(LINES) / max(1, len(audio_index)))
+                            AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "running", "scanned": progress_scanned, "total": len(LINES), "matched": len(matching), "updated_at": time()}
+        if scan_id:
+            with AUDIO_LIBRARY_PROGRESS_LOCK:
+                scan_cancelled = scan_cancelled or AUDIO_LIBRARY_PROGRESS.get(scan_id, {}).get("state") == "cancelled"
         if scan_cancelled:
             raise HTTPException(status_code=409, detail="Wczytywanie listy zostało zastąpione nowszym filtrowaniem.")
     except Exception:
-        if scan_id and not scan_cancelled:
+        with AUDIO_LIBRARY_PROGRESS_LOCK:
+            cancelled = AUDIO_LIBRARY_PROGRESS.get(scan_id, {}).get("state") == "cancelled" if scan_id else False
+        if scan_id and not scan_cancelled and not cancelled:
             with AUDIO_LIBRARY_PROGRESS_LOCK:
                 AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "failed", "scanned": 0, "total": len(LINES), "matched": 0, "updated_at": time()}
         raise
@@ -3577,9 +4517,11 @@ def audio_library(
         matching.sort(key=lambda item: (item[2].suffix.lower().lstrip("."), item[0]["speaker_name"].casefold(), str(item[0]["strref"]).casefold()), reverse=True)
     total = len(matching)
     start = (page - 1) * page_size
-    entries = [audio_library_entry(line, state, marker) for line, marker, _audio in matching[start:start + page_size]]
+    entries = [audio_library_entry(line, state, marker, audio) for line, marker, audio in matching[start:start + page_size]]
     if scan_id:
         with AUDIO_LIBRARY_PROGRESS_LOCK:
+            if AUDIO_LIBRARY_PROGRESS.get(scan_id, {}).get("state") == "cancelled":
+                raise HTTPException(status_code=409, detail="Wczytywanie listy zostało zastąpione nowszym filtrowaniem.")
             AUDIO_LIBRARY_PROGRESS[scan_id] = {"state": "completed", "scanned": len(LINES), "total": len(LINES), "matched": total, "updated_at": time()}
     return {"items": [entry for entry in entries if entry], "page": page, "page_size": page_size, "total": total, "pages": max(1, math.ceil(total / page_size))}
 
@@ -3613,16 +4555,12 @@ def audio_library_selection(
     format_candidates = [line for line in LINES if (not speaker_id or line["speaker_id"] == speaker_id) and (not group_id or line["group_id"] == group_id)]
     format_indexes = audio_library_format_indexes(format_candidates) if file_format or exclude_format else {}
     ids = []
-    for line in LINES:
+    for line, marker, audio_path in audio_library_audio_index():
         if speaker_id and line["speaker_id"] != speaker_id:
             continue
         if group_id and line["group_id"] != group_id:
             continue
         if query and query not in f"{line['speaker_name']} {line['strref']} {line['english_text']} {effective_polish_text(line, state)}".casefold():
-            continue
-        marker = read_audio_marker(line)
-        audio_path = active_generated_path(line, marker)
-        if not audio_path.is_file():
             continue
         directory_formats = format_indexes.get(audio_path.parent, {})
         if file_format and not audio_library_has_format(line, audio_path, marker, file_format, directory_formats):
@@ -4167,11 +5105,11 @@ def _stream_progress_response(
 
 
 @app.get("/api/summary")
-def summary() -> dict[str, Any]:
-    return _summary_data()
+def summary(include_model_counts: bool = True) -> dict[str, Any]:
+    return _summary_data(include_model_counts=include_model_counts)
 
 
-def _summary_data(progress_callback=None) -> dict[str, Any]:
+def _summary_data(progress_callback=None, include_model_counts: bool = True) -> dict[str, Any]:
     state = state_snapshot()
     approved_ids = set(state["approved_ids"])
     package_lines = tuple(canonical_package_lines())
@@ -4241,9 +5179,10 @@ def _summary_data(progress_callback=None) -> dict[str, Any]:
         "saved_polish_audio": saved_audio_count,
         "silent": silent_count,
         "long_resref_count": long_resref_count,
-        "model_audio_counts": model_audio_catalog(),
         "selected_engine": state.get("tts_engine", "voxcpm2"),
     }
+    if include_model_counts:
+        result["model_audio_counts"] = model_audio_catalog()
     if progress_callback:
         progress_callback(progress_total, progress_total)
     return result
@@ -4251,7 +5190,12 @@ def _summary_data(progress_callback=None) -> dict[str, Any]:
 
 @app.get("/api/summary/progress")
 async def summary_with_progress(request: Request) -> StreamingResponse:
-    return _stream_progress_response(request, _summary_data, "startup-summary")
+    include_model_counts = request.query_params.get("include_model_counts", "true").casefold() != "false"
+    return _stream_progress_response(
+        request,
+        lambda progress: _summary_data(progress, include_model_counts=include_model_counts),
+        "startup-summary",
+    )
 
 
 @app.get("/api/report")
@@ -4437,15 +5381,108 @@ def characters() -> list[dict[str, Any]]:
     return _characters_data()
 
 
-def _characters_data(progress_callback: Callable[[int, int], None] | None = None) -> list[dict[str, Any]]:
-    result = []
+@app.get("/api/characters/roster")
+def character_roster() -> dict[str, Any]:
+    return _characters_roster_data()
+
+
+@app.get("/api/characters/roster/progress")
+async def character_roster_with_progress(request: Request) -> StreamingResponse:
+    return _stream_progress_response(request, _characters_roster_data, "startup-character-roster")
+
+
+def _characters_roster_data(progress_callback: Callable[[int, int], None] | None = None) -> dict[str, Any]:
     state = state_snapshot()
+    mod_root = _resolve_mod_root()
+    voice_root = _resolve_voice_root()
+    voice_sample_root = _resolve_voice_sample_root()
     excluded = excluded_strrefs(state)
     selected_ids = set(state["selected_ids"])
     selectable_audio_lines = [
         line for lines in LINES_BY_CHARACTER.values() for line in lines
         if line_is_selectable_for_package(line, state, excluded)
     ]
+    selectable_ids = {line["id"] for line in selectable_audio_lines}
+    total = len(MANIFEST["characters"])
+    progress_total = total * 2
+    if progress_callback:
+        progress_callback(0, progress_total)
+    audio_statuses = project_audio_status_index(
+        state,
+        selectable_audio_lines,
+        progress_callback=lambda completed, index_total: progress_callback(round(completed * total / max(1, index_total)), progress_total) if progress_callback else None,
+    )
+    characters = []
+    for index, character in enumerate(MANIFEST["characters"], start=1):
+        speaker_id = character["speaker_id"]
+        lines = LINES_BY_CHARACTER[speaker_id]
+        package_lines = canonical_character_lines(speaker_id)
+        profile, profile_path, _ = profile_reference(
+            speaker_id, state, resolved_mod_root=mod_root, resolved_voice_root=voice_root,
+            resolved_voice_sample_root=voice_sample_root,
+        )
+        characters.append({
+            **character,
+            **counts_for_lines(
+                lines, state, excluded, audio_statuses=audio_statuses,
+                precomputed_selectable_ids=selectable_ids,
+            ),
+            "silent_total": sum(is_silent_strref(line, state) for line in lines),
+            "package_total": len(package_lines),
+            "package_selectable": sum(line["id"] in selectable_ids for line in package_lines),
+            "package_selected": sum(line["id"] in selected_ids for line in package_lines),
+            "character_selected": sum(line["id"] in selected_ids for line in lines),
+            "reference_review": voice_reference_review_summary(speaker_id, profile, profile_path),
+        })
+        if progress_callback:
+            progress_callback(total + index, progress_total)
+    narrator, narrator_path, _ = profile_reference(
+        NARRATOR_PROFILE_ID, state, resolved_mod_root=mod_root, resolved_voice_root=voice_root,
+        resolved_voice_sample_root=voice_sample_root,
+    )
+    return {
+        "characters": characters,
+        "narrator_review": voice_reference_review_summary(NARRATOR_PROFILE_ID, narrator, narrator_path),
+    }
+
+
+def voice_reference_review_summary(speaker_id: str, profile: dict[str, Any] | None, path: Path | None) -> dict[str, str]:
+    if profile and profile.get("kind") == "game_pl":
+        status = "game_pl" if path else "missing"
+        return {"status": status, "message": "Polskie nagranie z gry wymaga odsłuchu." if path else "Brak polskiego archiwum voice.bif."}
+    if not profile or not path:
+        status = "narrator_unassigned" if speaker_id == NARRATOR_PROFILE_ID else "missing"
+        return {"status": status, "message": "Brak dostępnej próbki audio."}
+    if speaker_id == NARRATOR_PROFILE_ID:
+        if profile.get("kind") == "mod":
+            return {"status": "narrator_mod_reference", "message": "Głos narratora używa nagrania z moda; sprawdź jego dopasowanie."}
+        if LINE_BY_ID.get(profile.get("source_line_id", "")) or profile.get("trim_accepted_by_user"):
+            return {"status": "trimmed_accepted", "message": "Wycinek został zaakceptowany jako próbka głosu narratora."}
+        return {"status": "uploaded_unchecked", "message": "Własna próbka narratora wymaga odsłuchu."}
+    if profile.get("kind") == "upload":
+        if LINE_BY_ID.get(profile.get("source_line_id", "")) or profile.get("trim_accepted_by_user"):
+            return {"status": "trimmed_accepted", "message": "Wycinek został zaakceptowany jako próbka głosu postaci."}
+        return {"status": "uploaded_unchecked", "message": "Własna próbka wymaga odsłuchu."}
+    line = LINE_BY_ID.get(profile.get("line_id", ""))
+    if not line:
+        return {"status": "missing", "message": "Nie można odnaleźć kwestii źródłowej próbki."}
+    quality = reference_line_quality(speaker_id, line)
+    return {"status": quality["status"], "message": quality["message"]}
+
+
+def _characters_data(progress_callback: Callable[[int, int], None] | None = None) -> list[dict[str, Any]]:
+    result = []
+    state = state_snapshot()
+    mod_root = _resolve_mod_root()
+    voice_root = _resolve_voice_root()
+    voice_sample_root = _resolve_voice_sample_root()
+    excluded = excluded_strrefs(state)
+    selected_ids = set(state["selected_ids"])
+    selectable_audio_lines = [
+        line for lines in LINES_BY_CHARACTER.values() for line in lines
+        if line_is_selectable_for_package(line, state, excluded)
+    ]
+    selectable_ids = {line["id"] for line in selectable_audio_lines}
     total = len(MANIFEST["characters"])
     progress_total = total * 2
     if progress_callback:
@@ -4459,16 +5496,22 @@ def _characters_data(progress_callback: Callable[[int, int], None] | None = None
         speaker_id = character["speaker_id"]
         lines = LINES_BY_CHARACTER[speaker_id]
         package_lines = canonical_character_lines(speaker_id)
-        profile, profile_path, _ = profile_reference(speaker_id, state)
+        profile, profile_path, _ = profile_reference(
+            speaker_id, state, resolved_mod_root=mod_root, resolved_voice_root=voice_root,
+            resolved_voice_sample_root=voice_sample_root,
+        )
         reference_quality = reference_audit(speaker_id, profile, profile_path)
         roster_audit = {key: value for key, value in reference_quality.items() if key != "english_text"}
         result.append(
             {
                 **character,
-                **counts_for_lines(lines, state, excluded, audio_statuses=audio_statuses),
+                **counts_for_lines(
+                    lines, state, excluded, audio_statuses=audio_statuses,
+                    precomputed_selectable_ids=selectable_ids,
+                ),
                 "silent_total": sum(is_silent_strref(line, state) for line in lines),
                 "package_total": len(package_lines),
-                "package_selectable": sum(line_is_selectable_for_package(line, state, excluded) for line in package_lines),
+                "package_selectable": sum(line["id"] in selectable_ids for line in package_lines),
                 "package_selected": sum(line["id"] in selected_ids for line in package_lines),
                 "character_selected": sum(line["id"] in selected_ids for line in lines),
                 "voice_reference": {**profile, "controls": normalized_voice_controls({}, profile.get("controls"))} if profile else None,
@@ -4478,7 +5521,7 @@ def _characters_data(progress_callback: Callable[[int, int], None] | None = None
                 "pronunciation_enabled": (state["voice_profiles"].get(speaker_id) or {}).get("pronunciation_enabled", True),
                 "profile_is_custom": speaker_id in state["voice_profiles"] and not state["voice_profiles"][speaker_id].get("uses_default_reference"),
                 "voice_samples": samples_for_character(speaker_id, state),
-                "suggested_sample_text": suggested_voice_sample_text(speaker_id, lines),
+                "suggested_sample_text": suggested_voice_sample_text(speaker_id, lines, state),
             }
         )
         if progress_callback:
@@ -4491,12 +5534,12 @@ async def characters_with_progress(request: Request) -> StreamingResponse:
     return _stream_progress_response(request, _characters_data, "startup-characters")
 
 
-def _hybrid_record_items() -> dict[str, Any]:
+def _hybrid_record_items(state: dict[str, Any] | None = None) -> dict[str, Any]:
     records = hybrid_dubbing.read_transcriptions(HYBRID_RECORDS_PATH)["items"]
     legacy_line_ids = [line_id for line_id, record in records.items() if isinstance(record, dict) and "unmatched_source_words" not in record]
     if not legacy_line_ids:
         return records
-    state = state_snapshot()
+    state = state if state is not None else state_snapshot()
     normalized = dict(records)
     for line_id in legacy_line_ids:
         record = records[line_id]
@@ -5496,67 +6539,62 @@ def dialogues(
     voice_structure: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(35, ge=1, le=100),
+    background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     normalized_query = q.strip().casefold()
-    state = state_snapshot()
-    excluded = excluded_strrefs(state)
+    state = dialogue_state_snapshot()
+    replacement_strrefs = {int(value) for value in state.get("replace_original_strrefs", [])}
+    excluded = excluded_strrefs(state, replacement_strrefs)
     if audio_status not in {None, "review", "approved"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
     if dubbing not in {None, "original", "protected", "override", "none"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
     if voice_structure not in {None, "", "mixed", "narrator", "character"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
-    if speaker_id:
-        candidate_lines = LINES_BY_CHARACTER.get(speaker_id, [])
-    elif group_id == "silent":
-        candidate_lines = LINES
-    elif group_id:
-        candidate_lines = LINES_BY_GROUP.get(group_id, [])
-    else:
-        candidate_lines = LINES
-    audio_statuses = project_audio_status_index(state, candidate_lines) if audio_status in {"review", "approved"} or hide_polish_audio else {}
-    if group_id == "silent":
-        filtered = [line for line in candidate_lines if is_silent_strref(line, state)]
-    else:
-        filtered = [line for line in candidate_lines if not group_id or line["group_id"] == group_id]
-    if dubbing == "original":
-        filtered = [line for line in filtered if line["strref"] in ORIGINAL_SOUNDS]
-    elif dubbing == "protected":
-        filtered = [line for line in filtered if line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])}]
-    elif dubbing == "override":
-        filtered = [line for line in filtered if line["strref"] in ORIGINAL_SOUNDS and line["strref"] in {int(value) for value in state.get("replace_original_strrefs", [])}]
-    elif dubbing == "none":
-        filtered = [line for line in filtered if line["strref"] not in ORIGINAL_SOUNDS]
-    if audio_status == "review":
-        filtered = [line for line in filtered if audio_statuses[line["id"]]["saved"] and not audio_statuses[line["id"]].get("approved", False)]
-    elif audio_status == "approved":
-        filtered = [line for line in filtered if audio_statuses[line["id"]].get("approved", False)]
-    if hide_polish_audio:
-        filtered = [line for line in filtered if not audio_statuses[line["id"]]["saved"]]
-    if long_resref_only:
-        filtered = [line for line in filtered if len(str(line.get("resref") or "")) > 8]
-    if voice_structure:
-        filtered = [line for line in filtered if line_voice_structure(line, state) == voice_structure]
-    if missing_only:
-        filtered = [line for line in filtered if not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state) and line["strref"] not in excluded]
-    if normalized_query:
-        normalized_overrides = {key: value.casefold() for key, value in state["polish_text_overrides"].items()}
-        filtered = [
-            line for line in filtered
-            if normalized_query in DIALOGUE_SEARCH_INDEX[line["id"]][0]
-            or normalized_query in normalized_overrides.get(str(line["strref"]), DIALOGUE_SEARCH_INDEX[line["id"]][1])
-            or normalized_query in DIALOGUE_SEARCH_INDEX[line["id"]][2]
-            or normalized_query in DIALOGUE_SEARCH_INDEX[line["id"]][3]
-        ]
-    total = len(filtered)
-    start = (page - 1) * page_size
-    hybrid_records = _hybrid_record_items()
+    query_dependencies = DialogueQueryDependencies(
+        lines=LINES,
+        lines_by_character=LINES_BY_CHARACTER,
+        lines_by_group=LINES_BY_GROUP,
+        original_sounds=ORIGINAL_SOUNDS,
+        search_index=DIALOGUE_SEARCH_INDEX,
+        project_audio_status_index=project_audio_status_index,
+        is_silent_strref=is_silent_strref,
+        line_voice_structure=line_voice_structure,
+        effective_polish_text=effective_polish_text,
+        has_polish_text=has_polish_text,
+        dialogue_search_matches=dialogue_search_matches,
+    )
+    result = query_dialogues(
+        speaker_id=speaker_id,
+        group_id=group_id,
+        query=normalized_query,
+        missing_only=missing_only,
+        dubbing=dubbing,
+        hide_polish_audio=hide_polish_audio,
+        long_resref_only=long_resref_only,
+        audio_status=audio_status,
+        voice_structure=voice_structure,
+        page=page,
+        page_size=page_size,
+        state=state,
+        replacement_strrefs=replacement_strrefs,
+        excluded_strrefs=excluded,
+        dependencies=query_dependencies,
+        background_tasks=background_tasks,
+    )
+    engine = state.get("tts_engine", "voxcpm2")
+    model_root = model_audio_storage_root()
+    model_audio_records = {
+        line["id"]: read_model_audio(line, engine, model_root=model_root)
+        for line in result.items
+    }
+    hybrid_records = _hybrid_record_items(state)
     return {
-        "items": [line_view(line, state, hybrid_records) for line in filtered[start : start + page_size]],
-        "page": page,
-        "page_size": page_size,
-        "total": total,
-        "pages": max(1, (total + page_size - 1) // page_size),
+        "items": [line_view(line, state, hybrid_records, model_audio_records, excluded, replacement_strrefs) for line in result.items],
+        "page": result.page,
+        "page_size": result.page_size,
+        "total": result.total,
+        "pages": result.pages,
     }
 
 
@@ -6697,7 +7735,9 @@ def voice_profile_view(speaker_id: str, include_audio_counts: bool = False) -> d
         "transcript": transcript or "",
         "reference_language": profile.get("reference_language", "en") if profile else "en",
         "profile_is_custom": bool(profile and not profile.get("uses_default_reference")),
-        "suggested_sample_text": suggested_voice_sample_text(speaker_id, LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER.get(speaker_id, [])),
+        "suggested_sample_text": suggested_voice_sample_text(
+            speaker_id, LINES if speaker_id == NARRATOR_PROFILE_ID else LINES_BY_CHARACTER.get(speaker_id, []), state
+        ),
         "audio_url": f"/api/media/voice/{speaker_id}" if path else None,
         "voice_samples": samples_for_character(speaker_id),
         "hifi_prompt_sample_id": (state["voice_profiles"].get(speaker_id) or {}).get("hifi_prompt_sample_id"),
@@ -8787,6 +9827,8 @@ def save_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = Body
 def preview_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = Body(...)) -> Response:
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(404, "Nie znaleziono postaci.")
+    if not DRAMA_REFERENCE_PREVIEW_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "Trwa podgląd próbki. Najnowszy podgląd zostanie ponowiony automatycznie.")
     try:
         tuning = normalize_reference_tuning(payload)
         state = state_snapshot()
@@ -8801,6 +9843,8 @@ def preview_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = B
         return Response(output.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
     except (ValueError, RuntimeError, OSError) as error:
         raise HTTPException(400, str(error)) from error
+    finally:
+        DRAMA_REFERENCE_PREVIEW_LOCK.release()
 
 
 @app.get("/api/drama3/settings")
@@ -9806,11 +10850,14 @@ def run_generation(
     try:
         if cancel_event.is_set():
             raise GenerationCancelled()
-        speakers = {
-            segment.get("speaker_id", NARRATOR_PROFILE_ID)
-            for line in lines
-            for segment in line_synthesis_segments(line, line["polish_text"], engine_id)
-        }
+        segments_by_line = {}
+        speakers = set()
+        for line in lines:
+            if cancel_event.is_set():
+                raise GenerationCancelled()
+            segments = line_synthesis_segments(line, line["polish_text"], engine_id)
+            segments_by_line[line["id"]] = segments
+            speakers.update(segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments)
         for speaker in sorted(speakers):
             if cancel_event.is_set():
                 raise GenerationCancelled()
@@ -9829,6 +10876,27 @@ def run_generation(
                 source = {"kind": "game_pl", "game_resref": key}
                 return references.enter_context(synthesis_reference(source, archive))
 
+            def raise_if_cancelled() -> None:
+                if cancel_event.is_set():
+                    raise GenerationCancelled()
+
+            synthesis_dependencies = DialogueSynthesisDependencies(
+                profile_reference=profile_reference,
+                game_reference=game_reference,
+                applicable_acting_direction=applicable_acting_direction,
+                normalized_voice_controls=normalized_voice_controls,
+                acting_instruction=acting_instruction,
+                drama3_reference=drama3_reference,
+                hifi_prompt_reference=hifi_prompt_reference,
+                speech_text_for_speaker=speech_text_for_speaker,
+                engine_generation_options=engine_generation_options,
+                tracked_generate=tracked_generate,
+                finish_generated_audio=finish_generated_audio,
+                raise_if_cancelled=raise_if_cancelled,
+                drama3_engines=frozenset(DRAMA3_ENGINES),
+                narrator_profile_id=NARRATOR_PROFILE_ID,
+            )
+
             LOGGER.info("Generowanie %s: ładowanie silnika %s.", job_id, engine_id)
             model = load_selected_engine()
             if cancel_event.is_set():
@@ -9845,7 +10913,7 @@ def run_generation(
                         **segment,
                         "text": speech_text_for_speaker(segment["text"], segment.get("speaker_id", NARRATOR_PROFILE_ID), generation_state),
                     }, generation_state))
-                    for segment in line_synthesis_segments(line, line["polish_text"], engine_id)
+                    for segment in segments_by_line[line["id"]]
                 )
             with JOB_LOCK:
                 JOBS[job_id] = {**JOBS[job_id], "total_tokens": sum(tokens_by_line.values())}
@@ -9865,57 +10933,12 @@ def run_generation(
                 temporary = None
                 marker_temporary = None
                 try:
-                    import numpy
-
-                    sample_rate = model.sample_rate
-                    audio_parts = []
-                    segments = line_synthesis_segments(line, line["polish_text"], engine_id)
-                    role_pause = numpy.zeros(round(sample_rate * 0.18), dtype=numpy.float32)
-                    previous_speaker = None
-                    for segment in segments:
-                        if cancel_event.is_set():
-                            raise GenerationCancelled()
-                        segment_speaker = segment.get("speaker_id", NARRATOR_PROFILE_ID)
-                        profile, reference_path, _ = profile_reference(segment_speaker, generation_state)
-                        if not reference_path:
-                            raise RuntimeError("Brak próbki głosu dla " + ("narratora." if segment_speaker == NARRATOR_PROFILE_ID else "postaci."))
-                        if profile and profile.get("kind") == "game_pl":
-                            reference_path = game_reference(profile["game_resref"], reference_path)
-                        direction = applicable_acting_direction(segment, generation_state)
-                        controls = normalized_voice_controls({}, profile.get("controls") if profile else None)
-                        inline_instruction = segment.get("inline_instruction", "")
-                        if inline_instruction and (engine_id != "voxcpm2" or controls["mode"] != "controlled"):
-                            raise RuntimeError("Znaczniki ekspresji fragmentu wymagają VoxCPM2 w trybie kontrolowanym.")
-                        performance_instruction = " ".join(filter(None, (
-                            acting_instruction(direction)
-                            if engine_id == "voxcpm2" and controls["mode"] == "controlled"
-                            else "",
-                            inline_instruction
-                            if engine_id == "voxcpm2" and controls["mode"] == "controlled"
-                            else "",
-                        )))
-                        if engine_id in DRAMA3_ENGINES:
-                            prompt_path, prompt_transcript = drama3_reference(segment_speaker, profile or {}, generation_state)
-                        else:
-                            prompt_path, prompt_transcript = hifi_prompt_reference(segment_speaker, profile or {}, generation_state)
-                        speech_text = speech_text_for_speaker(segment["text"], segment_speaker, generation_state)
-                        options = engine_generation_options(
-                            engine_id, model, speech_text, {**(profile or {}), "drama3_settings": generation_state.get("drama3_settings", {})}, reference_path,
-                            performance_instruction=performance_instruction,
-                            prompt_path=prompt_path,
-                            prompt_transcript=prompt_transcript,
-                        )
-                        rendered = tracked_generate(model, "dialogue", options, job_id, cancel_event)
-                        rendered_audio = numpy.asarray(rendered, dtype=numpy.float32).reshape(-1)
-                        if rendered_audio.size < round(sample_rate * 0.1):
-                            raise RuntimeError("Silnik zwrócił pusty lub zbyt krótki segment audio (poniżej 0,1 s).")
-                        if previous_speaker is not None and previous_speaker != segment_speaker:
-                            audio_parts.append(role_pause)
-                        audio_parts.append(rendered_audio)
-                        previous_speaker = segment_speaker
-                    if not audio_parts:
-                        raise RuntimeError("Kwestia nie zawiera segmentu do wygenerowania.")
-                    combined = finish_generated_audio(numpy.concatenate(audio_parts), sample_rate)
+                    rendered_line = render_dialogue_line(
+                        line, segments_by_line[line["id"]], model, engine_id, generation_state,
+                        job_id, cancel_event, synthesis_dependencies,
+                    )
+                    combined = rendered_line.audio
+                    sample_rate = rendered_line.sample_rate
                     if cancel_event.is_set():
                         raise GenerationCancelled()
                     output_profile = normalize_audio_output_profile(generation_state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
@@ -9940,7 +10963,7 @@ def run_generation(
                             marker_data["model_audio"] = {"engine": engine_id, "revision": revision}
                             marker_temporary.write_text(json.dumps(marker_data, ensure_ascii=False), encoding="utf-8")
                             marker_temporary.replace(marker)
-                            invalidate_project_audio_status_cache()
+                            invalidate_project_audio_status_cache({line["id"]})
                             update_state(lambda current: {
                                 **current, "approved_ids": [item for item in current["approved_ids"] if item != line["id"]],
                             })
@@ -10204,6 +11227,7 @@ def delete_model_audio_version(line_id: str, engine: str, version: str) -> dict[
                     (set(state["approved_ids"]) | {line_id}) if replacement and replacement.get("approved") else (set(state["approved_ids"]) - {line_id})
                 )})
         base.with_name(base.stem + ".run-" + version + ".json").unlink()
+        invalidate_project_audio_status_cache({line_id})
         try:
             path.unlink()
         except OSError as error:
@@ -10235,6 +11259,7 @@ def review_versioned_model_audio(line_id: str, engine: str, payload: dict[str, A
                 update_state(lambda current: {**current, "approved_ids": sorted(
                     (set(current["approved_ids"]) | {line_id}) if approved else (set(current["approved_ids"]) - {line_id})
                 )})
+        invalidate_project_audio_status_cache({line_id})
     return {"approved": approved, "version": version}
 
 

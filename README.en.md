@@ -21,7 +21,7 @@ py -3.11 -m venv .venv-voices
 .\scripts\run_voice_studio.ps1
 ```
 
-The launcher asks for the game and English mod directories on first start, saves them in `config/local.toml`, builds the local manifest and prints the loopback address. The default is `http://127.0.0.1:8765`. Use the printed address if that port is occupied. Stop the server with Ctrl+C. See [application guide](docs/en/application.md) for configuration and troubleshooting.
+The launcher asks for the game and English mod directories on first start, saves them in `config/local.toml`, validates the manifest cache and prints the loopback address. It rebuilds the manifest when source inputs change or generated outputs fail integrity checks. The default is `http://127.0.0.1:8765`. Use the printed address if that port is occupied. Stop the server with Ctrl+C. See [application guide](docs/en/application.md) for configuration and troubleshooting.
 
 ## Working with audio
 

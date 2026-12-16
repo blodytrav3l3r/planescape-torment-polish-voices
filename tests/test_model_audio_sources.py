@@ -1,4 +1,6 @@
+import json
 from fastapi.testclient import TestClient
+from pathlib import Path
 import pytest
 
 from app import server
@@ -119,6 +121,551 @@ def test_model_audio_list_and_playback_are_separate(monkeypatch, tmp_path):
     assert playback.content == b"voice bytes"
     assert client.get(f"/api/dialogues/{line['id']}/model-audio/omnivoice").status_code == 404
 
+
+def test_read_audio_marker_returns_an_independent_copy_by_default(monkeypatch, tmp_path):
+    import json
+
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    marker_path = server.audio_text_marker_path(line)
+    marker_path.parent.mkdir(parents=True)
+    marker_path.write_text(json.dumps({"audio_storage": {"active_file": line["id"] + ".wav"}}), encoding="utf-8")
+    server._read_audio_marker_cached.cache_clear()
+
+    first = server.read_audio_marker(line)
+    first["audio_storage"]["active_file"] = "mutated.wav"
+    second = server.read_audio_marker(line)
+
+    assert second["audio_storage"]["active_file"] == line["id"] + ".wav"
+
+
+def test_read_audio_marker_parses_utf8_bytes_without_text_decoding(monkeypatch, tmp_path):
+    import json
+
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    marker_path = server.audio_text_marker_path(line)
+    marker_path.parent.mkdir(parents=True)
+    marker_path.write_text(json.dumps({"note": "zażółć"}, ensure_ascii=False), encoding="utf-8")
+    server._read_audio_marker_cached.cache_clear()
+    original_read_text = Path.read_text
+
+    def reject_marker_text(path, *args, **kwargs):
+        if path == marker_path:
+            raise AssertionError("marker JSON should be parsed from bytes")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", reject_marker_text)
+
+    marker = server.read_audio_marker(line)
+
+    assert marker["note"] == "zażółć"
+
+
+def test_model_audio_catalog_does_not_probe_every_line_for_legacy_records(monkeypatch, tmp_path):
+    import copy
+
+    line = server.LINE_BY_ID["dakkon-audio"]
+    other_lines = [
+        {**copy.deepcopy(line), "id": f"catalog-test-{index}"}
+        for index in range(100)
+    ]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "LINES", [line, *other_lines])
+    monkeypatch.setattr(server, "STATE", {
+        **server.state_snapshot(), "legacy_audio_engine": "voxcpm2", "legacy_approved_ids": [],
+    })
+    for candidate in other_lines:
+        legacy = server.generated_path(candidate)
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_bytes(b"legacy audio")
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"model audio")
+    server.archive_model_audio(line, "voxcpm2", source, "signature", line["polish_text"])
+
+    original = server.read_model_audio
+    probes = []
+
+    def track_probe(candidate, engine, version=None, model_root=None):
+        probes.append(candidate["id"])
+        return original(candidate, engine, version, model_root)
+
+    monkeypatch.setattr(server, "read_model_audio", track_probe)
+    original_marker_read = server.read_audio_marker_from_inventory
+    marker_copy_flags = []
+
+    def track_marker_read(candidate, inventory, *, copy_result=True):
+        marker_copy_flags.append(copy_result)
+        return original_marker_read(candidate, inventory, copy_result=copy_result)
+
+    monkeypatch.setattr(server, "read_audio_marker_from_inventory", track_marker_read)
+    catalog = server.scan_model_audio_catalog()
+
+    assert catalog["voxcpm2"]["saved"] == 101
+    assert probes == []
+    assert marker_copy_flags == [False] * 100
+
+
+def test_model_audio_catalog_scans_model_audio_in_batches(monkeypatch, tmp_path):
+    audio_root = tmp_path / "audio"
+    records_dir = audio_root / "_models" / "voxcpm2" / "companions" / "dakkon"
+    records_dir.mkdir(parents=True)
+    record_count = 40
+    for index in range(record_count):
+        version = f"{index + 1:032x}"
+        filename = f"catalog-{index}.{version}.wav"
+        (records_dir / filename).write_bytes(b"audio")
+        record = {
+            "version": version,
+            "filename": filename,
+            "approved": index % 2 == 0,
+            "created_at": index,
+        }
+        for record_path in (
+            records_dir / f"catalog-{index}.json",
+            records_dir / f"catalog-{index}.run-{version}.json",
+        ):
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+
+    monkeypatch.setattr(server, "GENERATED_DIR", audio_root)
+    monkeypatch.setattr(server, "STATE", {
+        **server.state_snapshot(), "legacy_audio_engine": None, "legacy_approved_ids": [],
+    })
+    monkeypatch.setattr(server, "MODEL_AUDIO_CATALOG_CACHE", None)
+    original_is_file = Path.is_file
+    audio_file_probes = []
+
+    def track_audio_file_probe(path):
+        if path.suffix == ".wav" and str(path).startswith(str(audio_root)):
+            audio_file_probes.append(path)
+        return original_is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", track_audio_file_probe)
+    response = TestClient(server.app, base_url="http://127.0.0.1:8765").get("/api/audio/model-versions")
+
+    assert response.status_code == 200
+    model = response.json()["models"]["voxcpm2"]
+    assert model["saved"] == record_count
+    assert model["approved"] == (record_count + 1) // 2
+    assert len(model["versions"]) == record_count
+    assert audio_file_probes == []
+
+
+def test_model_audio_catalog_logs_unreadable_directories(monkeypatch, tmp_path, caplog):
+    audio_root = tmp_path / "audio"
+    unreadable_directory = audio_root / "_models" / "voxcpm2" / "companions" / "dakkon"
+    unreadable_directory.mkdir(parents=True)
+    monkeypatch.setattr(server, "GENERATED_DIR", audio_root)
+    monkeypatch.setattr(server, "STATE", {
+        **server.state_snapshot(), "legacy_audio_engine": None, "legacy_approved_ids": [],
+    })
+    monkeypatch.setattr(server, "MODEL_AUDIO_CATALOG_CACHE", None)
+    original_scandir = server.os.scandir
+
+    def deny_directory(path):
+        if Path(path) == unreadable_directory:
+            raise PermissionError("test permission denied")
+        return original_scandir(path)
+
+    monkeypatch.setattr(server.os, "scandir", deny_directory)
+    response = TestClient(server.app, base_url="http://127.0.0.1:8765").get("/api/audio/model-versions")
+
+    assert response.status_code == 200
+    assert "Nie udało się odczytać katalogu modelowych nagrań" in caplog.text
+
+
+def test_audio_status_index_reads_only_existing_model_records(monkeypatch, tmp_path):
+    import copy
+
+    line = server.LINE_BY_ID["dakkon-audio"]
+    other_lines = [
+        {**copy.deepcopy(line), "id": f"status-test-{index}"}
+        for index in range(100)
+    ]
+    lines = [line, *other_lines]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "LINES", lines)
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "tts_engine": "voxcpm2"})
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"model audio")
+    server.archive_model_audio(line, "voxcpm2", source, "signature", line["polish_text"])
+
+    original = server.read_model_audio
+    probes = []
+
+    def track_probe(candidate, engine, version=None, model_root=None):
+        probes.append(candidate["id"])
+        return original(candidate, engine, version, model_root)
+
+    monkeypatch.setattr(server, "read_model_audio", track_probe)
+    statuses = server.project_audio_status_index(server.state_snapshot(), lines)
+
+    assert statuses[line["id"]]["saved"] is True
+    assert sum(status["saved"] for status in statuses.values()) == 1
+    assert sum(status["saved"] for status in statuses.values()) == 1
+    assert probes == [line["id"]]
+    monkeypatch.setattr(
+        server, "selected_model_records_for_lines",
+        lambda *_args, **_kwargs: pytest.fail("cached status must not scan model records"),
+    )
+    cached_statuses = server.project_audio_status_index(server.state_snapshot(), lines)
+    assert cached_statuses == statuses
+
+
+def test_model_record_lookup_for_small_page_avoids_archive_scan(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"model audio")
+    server.archive_model_audio(line, "voxcpm2", source, "signature", line["polish_text"])
+    monkeypatch.setattr(
+        server.Path, "rglob",
+        lambda *_args, **_kwargs: pytest.fail("small page must not scan the model archive"),
+    )
+
+    records = server.selected_model_records_for_lines([line], "voxcpm2")
+
+    assert records[line["id"]][1].read_bytes() == b"model audio"
+
+
+def test_model_record_lookup_without_archive_skips_storage_root_resolution(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(
+        server, "model_audio_storage_root",
+        lambda: pytest.fail("missing model archive should not resolve its storage root"),
+    )
+
+    assert server.selected_model_records_for_lines([line], "voxcpm2") == {}
+
+
+def test_large_model_record_inventory_resolves_storage_root_once(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"model audio")
+    server.archive_model_audio(line, "voxcpm2", source, "signature", line["polish_text"])
+    lines = [
+        line if index == 0 else {**line, "id": f"unmatched-{index}"}
+        for index in range(server.MODEL_AUDIO_INVENTORY_LINE_THRESHOLD + 1)
+    ]
+    original_resolver = server.model_audio_storage_root
+    calls = []
+
+    def counted_resolver():
+        calls.append(None)
+        return original_resolver()
+
+    monkeypatch.setattr(server, "model_audio_storage_root", counted_resolver)
+
+    records = server.selected_model_records_for_lines(lines, "voxcpm2")
+
+    assert set(records) == {line["id"]}
+    assert records[line["id"]][1].read_bytes() == b"model audio"
+    assert len(calls) == 1
+
+
+def test_indexed_active_audio_keeps_marker_and_recovered_variant_precedence(monkeypatch, tmp_path):
+    import os
+
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    canonical = server.generated_path(line)
+    canonical.parent.mkdir(parents=True)
+    canonical.write_bytes(b"canonical")
+    listed_variant = canonical.with_name("dakkon-audio.variant-0123456789ab.ogg")
+    listed_variant.write_bytes(b"listed")
+    recovered_variant = canonical.with_name("dakkon-audio.variant-abcdef123456.flac")
+    recovered_variant.write_bytes(b"recovered")
+    os.utime(listed_variant, (100, 100))
+    os.utime(recovered_variant, (200, 200))
+    inventory = server.generated_audio_file_inventory([line])
+
+    listed = server.active_generated_path_from_inventory(
+        line,
+        {"audio_storage": {"active_file": "missing.wav", "variants": [{"filename": listed_variant.name}]}},
+        inventory,
+    )
+    canonical_result = server.active_generated_path_from_inventory(line, {}, inventory)
+    selected_active = server.active_generated_path_from_inventory(
+        line, {"audio_storage": {"active_file": listed_variant.name, "variants": []}}, inventory,
+    )
+
+    assert listed == listed_variant
+    assert canonical_result == canonical
+    assert selected_active == listed_variant
+    canonical.unlink()
+    fallback_inventory = server.generated_audio_file_inventory([line])
+    assert server.active_generated_path_from_inventory(line, {}, fallback_inventory) == recovered_variant
+
+    race_inventory = server.generated_audio_file_inventory([line])
+    recovered_variant.unlink()
+    listed_fallback = server.active_generated_path_from_inventory(
+        line,
+        {"audio_storage": {"active_file": recovered_variant.name, "variants": [{"filename": listed_variant.name}]}},
+        race_inventory,
+    )
+    assert listed_fallback == listed_variant
+
+
+def test_status_index_reads_markers_from_inventory(monkeypatch, tmp_path):
+    import copy
+
+    line = server.LINE_BY_ID["dakkon-audio"]
+    lines = [
+        line,
+        *[
+            {**copy.deepcopy(line), "id": f"marker-inventory-{index}"}
+            for index in range(server.MODEL_AUDIO_INVENTORY_LINE_THRESHOLD)
+        ],
+    ]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "LINES", lines)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", server.PROJECT_AUDIO_STATUS_REVISION + 1)
+    audio = server.generated_path(line)
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"audio")
+    server.write_audio_marker(line, {"audio_storage": {"active_file": audio.name}})
+    monkeypatch.setattr(
+        server, "read_audio_marker",
+        lambda *_args, **_kwargs: pytest.fail("status index should use marker metadata inventory"),
+    )
+
+    statuses = server.project_audio_status_index(server.state_snapshot(), lines)
+
+    assert statuses[line["id"]]["saved"] is True
+
+
+def test_selected_model_status_skips_unusable_legacy_audio_scan(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    state = {
+        **server.state_snapshot(),
+        "tts_engine": "drama3-q4",
+        "legacy_audio_engine": "voxcpm2",
+    }
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", server.PROJECT_AUDIO_STATUS_REVISION + 1)
+    monkeypatch.setattr(server, "selected_model_records_for_lines", lambda *_args: {})
+    monkeypatch.setattr(
+        server, "line_voice_segments",
+        lambda *_args, **_kwargs: pytest.fail("lines without selected model audio need no TTS segmentation"),
+    )
+    monkeypatch.setattr(
+        server, "profile_signature_snapshot",
+        lambda *_args, **_kwargs: pytest.fail("lines without selected model audio need no profile signatures"),
+    )
+    monkeypatch.setattr(
+        server, "read_audio_marker",
+        lambda *_args, **_kwargs: pytest.fail("inactive legacy markers must not be read"),
+    )
+    monkeypatch.setattr(
+        server, "generated_audio_marker_inventory",
+        lambda *_args, **_kwargs: pytest.fail("inactive legacy markers must not be scanned"),
+    )
+    monkeypatch.setattr(
+        server, "generated_audio_file_inventory",
+        lambda *_args, **_kwargs: pytest.fail("inactive legacy audio must not be scanned"),
+    )
+
+    statuses = server.project_audio_status_index(state, [line])
+
+    assert statuses[line["id"]] == {"saved": False, "current": False, "approved": False}
+
+
+def test_small_status_page_uses_direct_file_lookups(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", server.PROJECT_AUDIO_STATUS_REVISION + 1)
+    audio = server.generated_path(line)
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"audio")
+    monkeypatch.setattr(
+        server, "generated_audio_file_inventory",
+        lambda *_args, **_kwargs: pytest.fail("small page must avoid directory inventory"),
+    )
+    monkeypatch.setattr(
+        server, "generated_audio_marker_inventory",
+        lambda *_args, **_kwargs: pytest.fail("small page must avoid marker inventory"),
+    )
+
+    statuses = server.project_audio_status_index(server.state_snapshot(), [line])
+
+    assert statuses[line["id"]]["saved"] is True
+
+
+def test_large_status_index_trusts_verified_audio_inventory(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "MODEL_AUDIO_INVENTORY_LINE_THRESHOLD", 0)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", server.PROJECT_AUDIO_STATUS_REVISION + 1)
+    audio = server.generated_path(line)
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"audio")
+    calls = []
+    audio_existence_checks = []
+    original = server.active_generated_path_from_inventory
+    original_is_file = type(audio).is_file
+
+    def track_audio_existence(path):
+        if path == audio:
+            audio_existence_checks.append(None)
+        return original_is_file(path)
+
+    def track_inventory_lookup(*args, **kwargs):
+        calls.append(kwargs.get("verify_current_files"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(server, "active_generated_path_from_inventory", track_inventory_lookup)
+    monkeypatch.setattr(type(audio), "is_file", track_audio_existence)
+
+    statuses = server.project_audio_status_index(server.state_snapshot(), [line])
+
+    assert statuses[line["id"]]["saved"] is True
+    assert calls == [False]
+    assert audio_existence_checks == []
+
+
+@pytest.mark.skipif(
+    server.os.path.normcase("A") != server.os.path.normcase("a"),
+    reason="case-insensitive marker path behavior is specific to Windows",
+)
+def test_marker_inventory_matches_windows_case_semantics(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    marker_path = server.audio_text_marker_path(line)
+    marker_path.parent.mkdir(parents=True)
+    marker_path.write_text('{"model_audio": true}', encoding="utf-8")
+    monkeypatch.setattr(
+        server, "audio_text_marker_path",
+        lambda candidate: marker_path.with_name(marker_path.name.upper()),
+    )
+
+    inventory = server.generated_audio_marker_inventory([line])
+    marker = server.read_audio_marker_from_inventory(line, inventory)
+
+    assert marker["model_audio"] is True
+
+
+def test_warm_marker_cache_preserves_inventory_marker_values(monkeypatch, tmp_path):
+    source_line = server.LINE_BY_ID["dakkon-audio"]
+    lines = [
+        {**source_line, "id": f"marker-warm-{index}"}
+        for index in range(3)
+    ]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    for index, line in enumerate(lines):
+        marker_path = server.audio_text_marker_path(line)
+        marker_path.parent.mkdir(parents=True, exist_ok=True)
+        marker_path.write_text(json.dumps({"index": index}), encoding="utf-8")
+    inventory = server.generated_audio_marker_inventory(lines)
+    server._read_audio_marker_cached.cache_clear()
+    monkeypatch.setattr(server, "AUDIO_MARKER_WARMUP_SIGNATURE", None, raising=False)
+
+    try:
+        for index in range(len(lines)):
+            server._read_audio_marker_cached(str(tmp_path / f"unrelated-{index}.json"), index, index, 1, index)
+        first_directory, first_markers = next(iter(inventory.items()))
+        first_filename = next(iter(first_markers))
+        server._warm_audio_marker_cache({first_directory: {first_filename: first_markers[first_filename]}})
+        server._warm_audio_marker_cache(inventory)
+
+        cache_hits_before_reads = server._read_audio_marker_cached.cache_info().hits
+        markers = [server.read_audio_marker_from_inventory(line, inventory) for line in lines]
+        cache_hits_after_reads = server._read_audio_marker_cached.cache_info().hits
+    finally:
+        server._read_audio_marker_cached.cache_clear()
+
+    assert markers == [{"index": 0}, {"index": 1}, {"index": 2}]
+    assert cache_hits_after_reads - cache_hits_before_reads == len(lines)
+
+
+def test_large_marker_warmup_reads_every_marker(monkeypatch, tmp_path):
+    source_line = server.LINE_BY_ID["dakkon-audio"]
+    lines = [
+        {**source_line, "id": f"marker-batch-{index}"}
+        for index in range(server.AUDIO_MARKER_WARMUP_PARALLEL_THRESHOLD)
+    ]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "AUDIO_MARKER_WARMUP_SIGNATURE", None)
+    server._read_audio_marker_cached.cache_clear()
+    for index, line in enumerate(lines):
+        marker_path = server.audio_text_marker_path(line)
+        marker_path.parent.mkdir(parents=True, exist_ok=True)
+        marker_path.write_text(json.dumps({"index": index}), encoding="utf-8")
+    inventory = server.generated_audio_marker_inventory(lines)
+
+    server._warm_audio_marker_cache(inventory)
+    markers = [server.read_audio_marker_from_inventory(line, inventory) for line in lines]
+
+    assert markers == [{"index": index} for index in range(len(lines))]
+
+
+def test_project_status_index_reads_inventory_markers_without_copying(monkeypatch, tmp_path):
+    source_line = server.LINE_BY_ID["dakkon-audio"]
+    lines = [{**source_line, "id": f"marker-copy-{index}"} for index in range(65)]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", server.PROJECT_AUDIO_STATUS_REVISION + 1)
+    monkeypatch.setattr(server, "profile_signature_snapshot", lambda *_args, **_kwargs: {})
+    read_marker = server.read_audio_marker_from_inventory
+    copy_flags = []
+
+    def track_read(line, inventory, *, copy_result=True):
+        copy_flags.append(copy_result)
+        return read_marker(line, inventory, copy_result=copy_result)
+
+    monkeypatch.setattr(server, "read_audio_marker_from_inventory", track_read)
+    state = {**server.state_snapshot(), "tts_engine": "voxcpm2", "legacy_audio_engine": "voxcpm2"}
+
+    statuses = server.project_audio_status_index(state, lines)
+
+    assert len(statuses) == len(lines)
+    assert copy_flags == [False] * len(lines)
+
+
+def test_concurrent_status_requests_share_one_model_record_scan(monkeypatch, tmp_path):
+    import copy
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    source_line = server.LINE_BY_ID["dakkon-audio"]
+    lines = [
+        {**copy.deepcopy(source_line), "id": f"concurrent-status-{index}"}
+        for index in range(server.MODEL_AUDIO_INVENTORY_LINE_THRESHOLD + 1)
+    ]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "LINES", lines)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", server.PROJECT_AUDIO_STATUS_REVISION + 1)
+    state = {**server.state_snapshot(), "tts_engine": "voxcpm2"}
+    original = server.selected_model_records_for_lines
+    calls = []
+    calls_lock = threading.Lock()
+    start = threading.Barrier(2)
+
+    def track_scan(lines, engine):
+        with calls_lock:
+            calls.append(tuple(item["id"] for item in lines))
+        time.sleep(0.1)
+        return original(lines, engine)
+
+    monkeypatch.setattr(server, "selected_model_records_for_lines", track_scan)
+
+    def build_status():
+        start.wait()
+        return server.project_audio_status_index(state, lines)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _index: build_status(), range(2)))
+
+    assert results[0] == results[1]
+    assert len(calls) == 1
+
 def test_approved_model_audio_cannot_ship_changed_text(monkeypatch, tmp_path):
     line = server.LINE_BY_ID["dakkon-audio"]
     monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
@@ -132,6 +679,7 @@ def test_approved_model_audio_cannot_ship_changed_text(monkeypatch, tmp_path):
     state = {**server.state_snapshot(), "package_audio_source": "voxcpm2",
              "polish_text_overrides": {str(line["strref"]): "Nowy tekst."}}
     assert not server.audio_ready_for_package(line, state)
+
 
 def test_generation_keeps_each_engine_recording(monkeypatch, tmp_path):
     import time
@@ -227,3 +775,36 @@ def test_switching_engine_restores_its_own_approval_and_preview(monkeypatch, tmp
     assert client.put("/api/model/engine", json={"engine_id": "voxcpm2"}, headers=origin).status_code == 200
     assert client.get("/api/summary").json()["approved"] == 1
     assert client.get(f"/api/media/generated/{line['id']}").content == b"vox"
+
+
+def test_gzip_middleware_preserves_generated_audio_and_byte_ranges(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "LINES", [line])
+    monkeypatch.setattr(server, "STATE", {
+        **server.state_snapshot(), "tts_engine": "voxcpm2", "approved_ids": [],
+    })
+    audio = b"RIFF" + bytes(range(256)) * 512
+    audio_path = server.generated_path(line)
+    audio_path.parent.mkdir(parents=True)
+    audio_path.write_bytes(audio)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    full_audio = client.get(
+        f"/api/media/generated/{line['id']}",
+        headers={"Accept-Encoding": "gzip"},
+    )
+    assert full_audio.status_code == 200
+    assert full_audio.headers["content-type"].startswith("audio/wav")
+    assert "content-encoding" not in full_audio.headers
+    assert full_audio.content == audio
+
+    partial_audio = client.get(
+        f"/api/media/generated/{line['id']}",
+        headers={"Accept-Encoding": "gzip", "Range": "bytes=4-15"},
+    )
+    assert partial_audio.status_code == 206
+    assert "content-encoding" not in partial_audio.headers
+    assert partial_audio.headers["content-range"] == f"bytes 4-15/{len(audio)}"
+    assert partial_audio.headers["content-length"] == "12"
+    assert partial_audio.content == audio[4:16]

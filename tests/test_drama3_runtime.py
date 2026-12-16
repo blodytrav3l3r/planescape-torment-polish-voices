@@ -186,3 +186,71 @@ def test_cli_converts_ogg_reference_with_wav_extension(tmp_path, monkeypatch):
     assert observed[0][0]
     assert observed[0][1].format == "WAV"
     assert observed[0][1].samplerate == 44100
+
+def test_cli_retries_codec_oom_with_chunked_reference_encoder(tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+    from app.drama3_runtime import Drama3Adapter
+
+    reference = tmp_path / "voice.wav"
+    sf.write(reference, np.zeros(44100 * 4), 44100, subtype="PCM_16")
+    commands = []
+
+    class Process:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            if len(commands) == 1:
+                self.returncode = 1
+                kwargs["stdout"].write(
+                    b"ggml_cuda_init: cudaMalloc failed: out of memory\\n"
+                    b"failed to allocate Fish DAC codec encode graph"
+                )
+            else:
+                self.returncode = 0
+                sf.write(command[command.index("--out") + 1], np.zeros(4410), 44100)
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr("app.drama3_runtime.subprocess.Popen", Process)
+    adapter = Drama3Adapter(tmp_path, tmp_path / "model.gguf", "drama3-q4")
+
+    audio = adapter.generate(**drama3_options("Ty!", reference, "Próbka."))
+
+    assert len(audio) == 4410
+    assert len(commands) == 2
+    assert "fish_drama3.codec_encoder_chunk_samples=65536" not in commands[0]
+    assert "fish_drama3.codec_encoder_chunk_samples=65536" in commands[1]
+    assert "fish_drama3.cpu_expert_layers=4" in commands[1]
+
+
+def test_cli_codec_oom_retry_is_bounded_and_actionable(tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+    from app.drama3_runtime import Drama3Adapter
+
+    reference = tmp_path / "voice.wav"
+    sf.write(reference, np.zeros(44100 * 4), 44100, subtype="PCM_16")
+    commands = []
+
+    class Process:
+        returncode = 1
+
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            kwargs["stdout"].write(
+                b"ggml_cuda_init: cudaMalloc failed: out of memory\\n"
+                b"failed to allocate Fish DAC codec encode graph"
+            )
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr("app.drama3_runtime.subprocess.Popen", Process)
+    adapter = Drama3Adapter(tmp_path, tmp_path / "model.gguf", "drama3-q4")
+
+    with pytest.raises(RuntimeError, match="zabrakło pamięci GPU.*krótszej próbki Hi"):
+        adapter.generate(**drama3_options("Ty!", reference, "Próbka."))
+
+    assert len(commands) == 2
+    assert "fish_drama3.codec_encoder_chunk_samples=65536" in commands[1]

@@ -694,6 +694,14 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
   background: var(--panel2);
 }
 .drama-reference-panel[hidden], .drama-reference-panel audio[hidden] { display: none; }
+.drama-reference-presets {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.drama-reference-presets label { display: grid; gap: 8px; min-width: min(220px, 100%); }
+.drama-reference-presets small { color: var(--muted); line-height: 1.5; }
 .drama-reference-sliders {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -709,7 +717,24 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
 .drama-reference-sliders output { color: var(--gold); font-variant-numeric: tabular-nums; }
 .drama-reference-sliders input { width: 100%; margin: 0; }
 .drama-reference-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.drama-reference-panel audio { width: 100%; }
+.drama-reference-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 12px/1.5 var(--sans);
+  color: var(--soft);
+}
+.drama-reference-live input { accent-color: var(--gold); }
+.drama-reference-panel { min-width: 0; }
+.drama-reference-panel #dramaReferenceAudio:not([hidden]) {
+  display: block;
+  justify-self: stretch;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: 48px;
+  box-sizing: border-box;
+}
 @media (max-width: 900px) {
   .drama-reference-sliders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

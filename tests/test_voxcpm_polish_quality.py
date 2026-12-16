@@ -68,6 +68,25 @@ def test_pronunciation_rule_changes_signature_only_when_it_applies(monkeypatch):
     assert server.generation_signature(line, line["polish_text"], changed) != base
 
 
+def test_generation_signature_skips_pronunciation_work_when_dictionary_is_empty(monkeypatch):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    state = _state()
+    expected_signature = server.generation_signature(
+        line,
+        line["polish_text"],
+        {**state, "pronunciation_rules": [{"id": "unused", "term": "never-matches", "spoken_as": "unused", "speaker_id": None}]},
+    )
+
+    def fail_if_pronunciation_is_applied(*_args, **_kwargs):
+        pytest.fail("An empty pronunciation dictionary cannot change TTS text")
+
+    monkeypatch.setattr(server, "speech_text_for_speaker", fail_if_pronunciation_is_applied)
+
+    signature = server.generation_signature(line, line["polish_text"], state)
+
+    assert signature == expected_signature
+
+
 def test_pronunciation_rules_survive_state_reload(monkeypatch, tmp_path):
     state_path = tmp_path / "state.json"
     saved = {**_state(), "pronunciation_rules": [{"id": "saved", "term": "Ty", "spoken_as": "Taj", "speaker_id": None}]}

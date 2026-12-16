@@ -21,6 +21,7 @@ DRAMA3_VARIANTS = {
 DRAMA3_ENGINES = {"drama3-q3": "Drama 3 · Q3_K_S", "drama3-q4": "Drama 3 · Q4_K_S"}
 DRAMA3_DEFAULTS = {"cpu_expert_layers": 4, "context_length": 2048, "max_tokens": 1024,
                    "temperature": 1.0, "top_p": 0.9, "text_chunk_size": 128}
+DRAMA3_CODEC_ENCODER_CHUNK_SAMPLES = 65_536
 
 
 def normalize_drama3_settings(values: dict[str, Any]) -> dict[str, Any]:
@@ -215,7 +216,11 @@ class Drama3Adapter:
                        "reference_text=" + reference_text, "--seed", str(options["seed"]),
                        "--max-tokens", str(options["max_tokens"]), "--threads", "8",
                        "--session-option", f"fish_drama3.cpu_expert_layers={options['cpu_expert_layers']}",
-                       "--session-option", f"fish_drama3.context_length={options['context_length']}", "--out", str(output)]
+                       "--session-option", f"fish_drama3.context_length={options['context_length']}"]
+            codec_chunk_samples = options.get("codec_encoder_chunk_samples", 0)
+            if codec_chunk_samples:
+                command.extend(["--session-option", f"fish_drama3.codec_encoder_chunk_samples={codec_chunk_samples}"])
+            command.extend(["--out", str(output)])
             for key in ("temperature", "top_p", "top_k", "text_chunk_mode", "text_chunk_size"):
                 command.extend(["--request-option", f"{key}={options[key]}"])
             if os.name == "nt" and len(subprocess.list2cmdline(command).encode("utf-16-le")) // 2 >= 32000:
@@ -248,6 +253,20 @@ class Drama3Adapter:
                         return self.generate(text=text, voice_ref=voice_ref, reference_text=reference_text,
                                              options=retry_options, cancel_event=cancel_event)
                     raise RuntimeError("Drama 3 przekroczył maksymalny kontekst 8192. Skróć tekst lub próbkę referencyjną albo zmniejsz limit ramek.")
+                codec_oom = "out of memory" in detail.lower() and "fish dac codec encode graph" in detail.lower()
+                if codec_oom and not codec_chunk_samples:
+                    reference_info = soundfile.info(reference)
+                    chunk_threshold = DRAMA3_CODEC_ENCODER_CHUNK_SAMPLES + 16_384
+                    if reference_info.frames > chunk_threshold:
+                        retry_options = {**options, "codec_encoder_chunk_samples": DRAMA3_CODEC_ENCODER_CHUNK_SAMPLES}
+                        return self.generate(text=text, voice_ref=voice_ref, reference_text=reference_text,
+                                             options=retry_options, cancel_event=cancel_event)
+                if codec_oom:
+                    raise RuntimeError(
+                        "Drama 3 zabrakło pamięci GPU podczas kodowania próbki referencyjnej. "
+                        "Spróbuj krótszej próbki Hi‑Fi, zwolnij pamięć GPU lub zwiększ liczbę warstw ekspertów CPU. "
+                        f"Szczegóły: {detail}"
+                    )
                 raise RuntimeError(f"Drama 3 zakończył pracę błędem ({process.returncode}): {detail}")
             with log.open("rb") as stream:
                 stream.seek(max(0, log.stat().st_size - 65536))

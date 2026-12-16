@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any
 
 from app.voice_segments import split_voice_segments
@@ -33,6 +34,10 @@ _DELIVERY_RULES = (
     ("calm", re.compile(r"\b(?:calmly|serenely|even[- ]voiced)\b", re.I)),
     ("firm", re.compile(r"\b(?:firmly|with emphasis|emphatically)\b", re.I)),
 )
+_ACTING_CUE_CANDIDATE_PATTERN = re.compile(
+    "|".join(f"(?:{pattern.pattern})" for _, pattern in (*_INTENT_RULES, *_DELIVERY_RULES)),
+    re.I,
+)
 _NEGATION_PATTERN = re.compile(
     r"\b(?:not|never|without|isn['’]t|wasn['’]t|weren['’]t|doesn['’]t|didn['’]t|cannot|can['’]t)\b(?:\s+\w+){0,2}\s*$",
     re.I,
@@ -47,12 +52,23 @@ def acting_cues_for_segments(
     speaker_name: str | None = None,
 ) -> list[dict[str, str] | None]:
     """Infer only clear cues in narration tied by name to the current speaker."""
+    polish_roles = {segment.get("role") for segment in polish_segments}
+    if len(polish_roles) < 2:
+        return [None for _ in polish_segments]
+    target_name = speaker_name or speaker_id.replace("_", " ")
+    english_text = english_text or ""
+    name_pattern = _speaker_name_pattern(target_name)
+    if (
+        not _ACTING_CUE_CANDIDATE_PATTERN.search(english_text)
+        or name_pattern is None
+        or not name_pattern.search(english_text)
+    ):
+        return [None for _ in polish_segments]
     english_segments = split_voice_segments(english_text, speaker_id)
     if len(english_segments) != len(polish_segments):
         return [None for _ in polish_segments]
     if any(source["role"] != target["role"] for source, target in zip(english_segments, polish_segments)):
         return [None for _ in polish_segments]
-    target_name = speaker_name or speaker_id.replace("_", " ")
     cues = []
     for index, segment in enumerate(english_segments):
         if segment["role"] != "character":
@@ -108,10 +124,9 @@ def _matching_cue(
 
 
 def _is_attributed_match(context: str, pattern: re.Pattern[str], speaker_name: str) -> bool:
-    name_tokens = [token for token in re.split(r"[\s-]+", speaker_name.strip()) if token]
-    if not name_tokens:
+    name_pattern = _speaker_name_pattern(speaker_name)
+    if name_pattern is None:
         return False
-    name_pattern = re.compile(r"\b" + r"[\s-]+".join(re.escape(token) for token in name_tokens) + r"\b", re.I)
     for match in pattern.finditer(context):
         prefix = context[:match.start()]
         if _NEGATION_PATTERN.search(prefix):
@@ -127,3 +142,12 @@ def _is_attributed_match(context: str, pattern: re.Pattern[str], speaker_name: s
         if not other_names:
             return True
     return False
+
+
+@lru_cache(maxsize=256)
+def _speaker_name_pattern(speaker_name: str) -> re.Pattern[str] | None:
+    name_tokens = [token for token in re.split(r"[\s-]+", speaker_name.strip()) if token]
+    if not name_tokens:
+        return None
+    pattern = r"\b" + r"[\s-]+".join(re.escape(token) for token in name_tokens) + r"\b"
+    return re.compile(pattern, re.I)

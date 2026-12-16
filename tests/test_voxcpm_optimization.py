@@ -72,6 +72,19 @@ def test_tts_text_removes_markup_and_simplifies_ellipsis_and_repeated_punctuatio
     assert server.clean_tts_text("Czekaj---- tam!!") == "Czekaj— tam!"
 
 
+def test_tts_text_preserves_canonical_unicode_and_spoken_punctuation():
+    samples = (
+        "Zażółć gęślą jaźń.",
+        "Apostrof 'i' oraz (nawias).",
+        "Cóż? Tak! Dobrze, dziękuję.",
+    )
+
+    assert [server.clean_tts_text(sample) for sample in samples] == list(samples)
+    assert server.clean_tts_text("Cafe\u0301,  wędrowcze.") == "Café, wędrowcze."
+    assert server.clean_tts_text("Zażółć\u00a0gęślą jaźń.") == "Zażółć gęślą jaźń."
+    assert server.clean_tts_text("Witaj , świecie,, dobrze.") == "Witaj, świecie, dobrze."
+
+
 def test_tts_text_drops_game_notes_and_editorial_annotations():
     source = 'To działa…\n\n^NNOTE: <PICKLOCKS> Otwórz zamek.^- [Tymczasowy tekst tłumacza]'
 

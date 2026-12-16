@@ -1,5 +1,6 @@
 import pytest
 
+from app import acting_cues
 from app.acting_cues import acting_cues_for_segments
 from app import server
 from app.voice_markup import INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
@@ -84,6 +85,32 @@ def test_generation_signature_reuses_prepared_voice_segments(monkeypatch):
     assert calls == 1
 
 
+def test_voice_segmentation_reuses_exact_text_and_returns_independent_segments(monkeypatch):
+    server._cached_voice_segments.cache_clear()
+    original = server.split_voice_segments
+    calls = []
+
+    def counted_split(text, speaker_id):
+        calls.append((text, speaker_id))
+        return original(text, speaker_id)
+
+    monkeypatch.setattr(server, "split_voice_segments", counted_split)
+    line = {"speaker_id": "deion", "canonical_speaker_id": "deion"}
+    text = 'Deion mówi: „Zostań tutaj.”'
+
+    first = server.line_voice_segments(line, text)
+    second = server.line_voice_segments(line, text)
+    second[0]["text"] = "zmieniony tekst"
+    third = server.line_voice_segments(line, text)
+    server.line_voice_segments(line, text + " Naprawdę.")
+
+    assert calls == [(text, "deion"), (text + " Naprawdę.", "deion")]
+    assert first[0]["text"] == "Deion mówi:"
+    assert third[0]["text"] == "Deion mówi:"
+    assert first is not third
+    assert first[0] is not third[0]
+
+
 def test_inline_style_markup_is_removed_from_export_text():
     assert strip_inline_voice_styles('Powiedz <szept>to ciszej</szept> teraz.') == "Powiedz to ciszej teraz."
 
@@ -106,6 +133,53 @@ def test_clear_english_narration_cue_is_approved_for_matching_character_segment(
         "delivery": "whisper",
         "custom_instruction": "",
     }
+
+
+def test_uniform_polish_roles_skip_english_cue_analysis(monkeypatch):
+    segments = [
+        {"role": "character", "speaker_id": "ignus", "text": "Powiedz to."},
+        {"role": "character", "speaker_id": "ignus", "text": "Teraz."},
+    ]
+
+    def fail_if_english_is_split(*_args, **_kwargs):
+        pytest.fail("English narration cannot add a cue without mixed Polish roles")
+
+    monkeypatch.setattr(acting_cues, "split_voice_segments", fail_if_english_is_split)
+
+    assert acting_cues_for_segments("Ignus whispers, 'go now.'", segments, "ignus") == [None, None]
+
+
+@pytest.mark.parametrize(
+    "english_text",
+    [
+        'Ignus enters the room and says, "Stay back."',
+        'Someone whispers, "Stay back."',
+    ],
+)
+def test_english_cue_analysis_skips_segmenting_without_named_cue_candidate(monkeypatch, english_text):
+    segments = [
+        {"role": "narrator", "speaker_id": None, "text": "Ignus wchodzi."},
+        {"role": "character", "speaker_id": "ignus", "text": "Zostań."},
+    ]
+
+    def fail_if_english_is_split(*_args, **_kwargs):
+        pytest.fail("English text without both a cue and the target speaker cannot add acting cues")
+
+    monkeypatch.setattr(acting_cues, "split_voice_segments", fail_if_english_is_split)
+
+    assert acting_cues_for_segments(english_text, segments, "ignus", "Ignus") == [None, None]
+
+
+def test_speaker_name_pattern_is_reused_between_cue_checks():
+    acting_cues._speaker_name_pattern.cache_clear()
+    segments = split_voice_segments('Ignus mówi: „Pamiętam.”', "ignus")
+
+    acting_cues_for_segments('Ignus leans close and whispers, "I remember."', segments, "ignus", "Ignus")
+    first_hits = acting_cues._speaker_name_pattern.cache_info().hits
+    acting_cues_for_segments('Ignus leans close and whispers, "I remember."', segments, "ignus", "Ignus")
+    second_hits = acting_cues._speaker_name_pattern.cache_info().hits
+
+    assert second_hits > first_hits
 
 
 def test_automatic_cues_capture_explicit_emotion_and_hiss_for_the_named_speaker():

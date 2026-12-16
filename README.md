@@ -21,7 +21,7 @@ py -3.11 -m venv .venv-voices
 .\scripts\run_voice_studio.ps1
 ```
 
-Przy pierwszym uruchomieniu launcher zapyta o katalogi gry i angielskiego moda, zapisze je w `config/local.toml`, zbuduje manifest i wyświetli adres lokalny. Domyślnie jest to `http://127.0.0.1:8765`. Jeśli port jest zajęty, użyj adresu z konsoli. Serwer zatrzymasz przez Ctrl+C. Szczegóły konfiguracji znajdziesz w [instrukcji aplikacji](docs/application.md).
+Przy pierwszym uruchomieniu launcher zapyta o katalogi gry i angielskiego moda, zapisze je w `config/local.toml`, zweryfikuje cache manifestu i wyświetli adres lokalny. Manifest przebuduje, gdy zmienią się źródła lub pliki wynikowe będą uszkodzone. Domyślnie jest to `http://127.0.0.1:8765`. Jeśli port jest zajęty, użyj adresu z konsoli. Serwer zatrzymasz przez Ctrl+C. Szczegóły konfiguracji znajdziesz w [instrukcji aplikacji](docs/application.md).
 
 ## Praca z audio
 

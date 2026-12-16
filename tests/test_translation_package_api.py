@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -92,6 +93,47 @@ def test_speaker_filter_preserves_manifest_order_and_pagination(monkeypatch, tmp
     assert response["items"][0]["id"] == expected_lines[0]["id"]
 
 
+def test_dubbing_filter_reuses_replacement_index_for_page_and_cards(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    class CountingValues(list):
+        iterations = 0
+
+        def __iter__(self):
+            self.iterations += 1
+            return super().__iter__()
+
+    state = server.state_snapshot()
+    replacements = CountingValues(state.get("replace_original_strrefs", []))
+    state["replace_original_strrefs"] = replacements
+    monkeypatch.setattr(server, "ORIGINAL_SOUNDS", {server.LINES[0]["strref"]: "TEST001"})
+    monkeypatch.setattr(server, "STATE", state)
+
+    response = server.dialogues(dubbing="protected", page=1, page_size=1)
+
+    assert response["items"]
+    assert replacements.iterations == 1
+
+
+def test_dialogue_reads_do_not_copy_the_unrelated_legacy_approval_archive(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    class CopyTrackedArchive(list):
+        copies = 0
+
+        def __deepcopy__(self, _memo):
+            self.copies += 1
+            return self
+
+    archive = CopyTrackedArchive([line["id"] for line in server.LINES])
+    server.STATE["legacy_approved_ids"] = archive
+
+    response = server.dialogues(page=1, page_size=1)
+
+    assert response["items"]
+    assert archive.copies == 0
+
+
 def test_voice_structure_filter_finds_mixed_lines_and_keeps_pagination(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     line = server.LINES[0]
@@ -173,9 +215,20 @@ def test_missing_text_count_matches_filter_after_exclusions(monkeypatch, tmp_pat
     assert count == filtered["total"] == 77
 
 
-def test_character_roster_checks_audio_freshness_once_per_selectable_line(monkeypatch, tmp_path):
+def test_character_roster_checks_freshness_only_for_saved_audio(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
     monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+    state = server.state_snapshot()
+    lines = [
+        line for speaker_id in server.CHARACTER_BY_ID
+        for line in server.LINES_BY_CHARACTER[speaker_id]
+        if server.line_is_selectable_for_package(line, state)
+    ]
+    audio_line = lines[0]
+    audio_path = server.generated_path(audio_line)
+    audio_path.parent.mkdir(parents=True)
+    audio_path.write_bytes(b"audio")
     calls = []
     monkeypatch.setattr(
         server,
@@ -185,13 +238,7 @@ def test_character_roster_checks_audio_freshness_once_per_selectable_line(monkey
 
     server.characters()
 
-    state = server.state_snapshot()
-    expected_checks = sum(
-        server.line_is_selectable_for_package(line, state)
-        for speaker_id in server.CHARACTER_BY_ID
-        for line in server.LINES_BY_CHARACTER[speaker_id]
-    )
-    assert len(calls) == expected_checks
+    assert calls == [audio_line["id"]]
 
 
 def test_character_counts_distinguish_saved_approved_audio_from_current_audio(monkeypatch, tmp_path):
@@ -992,6 +1039,145 @@ def test_narrator_profile_api_is_separate_from_character_roster():
     assert narrator.json()["speaker_id"] == "narrator"
 
 
+def test_lightweight_character_roster_preserves_counts_but_omits_voice_details(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    client = api_client()
+
+    full_characters = client.get("/api/characters").json()
+    roster_response = client.get("/api/characters/roster")
+
+    assert roster_response.status_code == 200
+    assert roster_response.headers.get("content-encoding") == "gzip"
+    assert "accept-encoding" in roster_response.headers.get("vary", "").lower()
+    assert int(roster_response.headers["content-length"]) < 100_000
+    roster = roster_response.json()
+    assert set(roster) == {"characters", "narrator_review"}
+    assert len(roster["characters"]) == len(full_characters)
+    for compact, full in zip(roster["characters"], full_characters, strict=True):
+        for key in (
+            "speaker_id", "speaker_name", "group_id", "group_name", "total", "generated",
+            "saved_audio", "current_generated", "to_review", "approved", "stale_audio",
+            "stale_to_review", "approved_stale", "silent_total", "package_total",
+            "package_selectable", "package_selected", "character_selected",
+        ):
+            assert compact[key] == full[key]
+        assert compact["reference_review"]["status"] == full["voice_reference_audit"]["status"]
+        assert not {"voice_reference", "voice_reference_url", "voice_reference_audit", "voice_samples", "suggested_sample_text"} & compact.keys()
+
+
+def test_lightweight_roster_progress_endpoint_streams_same_compact_contract(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+
+    response = api_client().get("/api/characters/roster/progress")
+
+    assert response.status_code == 200
+    assert "content-encoding" not in response.headers
+    assert response.headers.get("content-type", "").startswith("text/event-stream")
+    assert '"characters"' in response.text
+    assert '"narrator_review"' in response.text
+    assert '"voice_samples"' not in response.text
+
+
+def test_dialogue_page_uses_gzip_only_when_client_accepts_it():
+    client = api_client()
+
+    compressed = client.get("/api/dialogues?page=1&page_size=35")
+    identity = client.get("/api/dialogues?page=1&page_size=35", headers={"accept-encoding": "identity"})
+
+    assert compressed.status_code == identity.status_code == 200
+    assert compressed.headers.get("content-encoding") == "gzip"
+    assert int(compressed.headers["content-length"]) < len(compressed.content)
+    assert "accept-encoding" in compressed.headers.get("vary", "").lower()
+    assert "content-encoding" not in identity.headers
+    assert compressed.json() == identity.json()
+
+
+def test_dialogue_page_reads_selected_engine_record_once_per_line(monkeypatch):
+    read_counts = {}
+    original_read = server.read_model_audio
+
+    def count_reads(line, engine, version=None, model_root=None):
+        read_counts[line["id"]] = read_counts.get(line["id"], 0) + 1
+        return original_read(line, engine, version, model_root)
+
+    monkeypatch.setattr(server, "read_model_audio", count_reads)
+    response = api_client().get("/api/dialogues?page=1&page_size=4", headers={"accept-encoding": "identity"})
+
+    assert response.status_code == 200
+    line_ids = [item["id"] for item in response.json()["items"]]
+    assert len(line_ids) == 4
+    assert read_counts == {line_id: 1 for line_id in line_ids}
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_dialogue_page_computes_audio_review_state_once_per_card(monkeypatch, tmp_path, approved):
+    reset_state(monkeypatch, tmp_path)
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "LINES", [line])
+    monkeypatch.setattr(server, "LINES_BY_CHARACTER", {line["speaker_id"]: [line]})
+    monkeypatch.setattr(server, "_hybrid_record_items", lambda _state=None: {})
+    state = server.read_state()
+    monkeypatch.setattr(server, "STATE", {**state, "tts_engine": "voxcpm2"})
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"audio")
+    server.archive_model_audio(line, "voxcpm2", source, "outdated-signature", line["polish_text"])
+    if approved:
+        record_path = server.model_audio_record_path(line, "voxcpm2")
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        server.write_model_audio_record(record_path, {**record, "approved": True})
+
+    current_calls = 0
+    saved_calls = 0
+    original_current = server.current_generated_audio
+    original_saved = server.has_saved_generated_audio
+
+    def count_current(*args, **kwargs):
+        nonlocal current_calls
+        current_calls += 1
+        return original_current(*args, **kwargs)
+
+    def count_saved(*args, **kwargs):
+        nonlocal saved_calls
+        saved_calls += 1
+        return original_saved(*args, **kwargs)
+
+    monkeypatch.setattr(server, "current_generated_audio", count_current)
+    monkeypatch.setattr(server, "has_saved_generated_audio", count_saved)
+
+    response = api_client().get(
+        f"/api/dialogues?speaker_id={line['speaker_id']}&page_size=1",
+        headers={"accept-encoding": "identity"},
+    )
+
+    assert response.status_code == 200
+    card = response.json()["items"][0]
+    assert card["status"] == ("approved" if approved else "stale")
+    assert card["reviewable_audio"] is True
+    assert card["approved_with_old_settings"] is approved
+    assert current_calls == 1
+    assert saved_calls == (0 if approved else 1)
+
+
+def test_summary_can_skip_model_audio_catalog_for_startup(monkeypatch):
+    monkeypatch.setattr(
+        server, "project_audio_status_index",
+        lambda _state, lines=None, progress_callback=None: {
+            line["id"]: {"saved": False, "current": False, "approved": False}
+            for line in (server.LINES if lines is None else lines)
+        },
+    )
+    monkeypatch.setattr(
+        server, "model_audio_catalog",
+        lambda: pytest.fail("startup summary must defer the model audio catalog"),
+    )
+
+    response = api_client().get("/api/summary?include_model_counts=false")
+
+    assert response.status_code == 200
+    assert "model_audio_counts" not in response.json()
+
+
 def test_character_voice_sample_suggestions_contain_only_quoted_character_speech(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
 
@@ -1058,6 +1244,27 @@ def test_narrator_reference_catalog_searches_all_mod_speakers_and_paginates(monk
     monkeypatch.setattr(server, "LINES", lines)
     monkeypatch.setattr(server, "MOD_ROOT", mod_root)
     monkeypatch.setattr(server, "audio_duration_seconds", lambda _: 8.0)
+    monkeypatch.setattr(server, "DIALOGUE_SEARCH_INDEX", {
+        line["id"]: (
+            line["english_text"].casefold(), line["polish_text"].casefold(),
+            str(line["strref"]), line["speaker_name"].casefold(),
+        )
+        for line in lines
+    })
+    server._build_dialogue_search_ngram_index(lines)
+    inventory_line_ids = []
+    original_inventory = server.reference_audio_inventory
+
+    def track_inventory(source_lines, root):
+        inventory_line_ids.append([line["id"] for line in source_lines])
+        return original_inventory(source_lines, root)
+
+    monkeypatch.setattr(server, "reference_audio_inventory", track_inventory)
+    monkeypatch.setattr(
+        server,
+        "state_snapshot",
+        lambda: pytest.fail("Reference search should snapshot only the Polish text overrides"),
+    )
 
     first_page = server.reference_audio_catalog("narrator", query="dakkon", limit=1)
     next_page = server.reference_audio_catalog("narrator", limit=1, offset=1)
@@ -1066,10 +1273,23 @@ def test_narrator_reference_catalog_searches_all_mod_speakers_and_paginates(monk
     assert first_page["total"] == 1
     assert first_page["options"][0]["speaker_id"] == "dakkon"
     assert first_page["options"][0]["line_id"] == "narrator-option-2"
+    assert inventory_line_ids[0] == ["narrator-option-2"]
+    resref_page = server.reference_audio_catalog("narrator", query="narr2", limit=1)
+    assert resref_page["total"] == 1
+    assert resref_page["options"][0]["line_id"] == "narrator-option-2"
+    assert inventory_line_ids[-1] == ["narrator-option-2"]
     assert next_page["total"] == 2
     assert next_page["options"][0]["line_id"] == "narrator-option-2"
     assert api_options["total"] == 2
     assert api_options["options"][0]["line_id"] == "narrator-option-1"
+    monkeypatch.setattr(
+        server,
+        "STATE",
+        {**server.STATE, "polish_text_overrides": {"990001": "zzoverrideterm w tekście roboczym"}},
+    )
+    override_page = server.reference_audio_catalog("narrator", query="zzoverrideterm", limit=1)
+    assert override_page["total"] == 1
+    assert override_page["options"][0]["line_id"] == "narrator-option-1"
 
 
 def test_narrator_can_select_any_original_mod_recording(monkeypatch, tmp_path):
@@ -1086,6 +1306,263 @@ def test_narrator_can_select_any_original_mod_recording(monkeypatch, tmp_path):
 
     request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b"", "client": ("127.0.0.1", 1)})
     assert server.voice_audio("narrator", request).status_code == 200
+
+
+def test_profile_reference_accepts_pre_resolved_mod_root(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = next(line for line in server.LINES if line["speaker_id"] == "dakkon" and line["original_audio"])
+    mod_root = tmp_path / "mod"
+    audio_path = mod_root / line["original_audio"]
+    audio_path.parent.mkdir(parents=True)
+    audio_path.write_bytes(b"audio")
+    monkeypatch.setattr(server, "MOD_ROOT", mod_root)
+    state = server.state_snapshot()
+    state["voice_profiles"] = {
+        "dakkon": {"kind": "mod", "line_id": line["id"], "transcript": "Profile transcript"}
+    }
+
+    profile, path, transcript = server.profile_reference(
+        "dakkon", state, resolved_mod_root=mod_root.resolve()
+    )
+
+    assert profile["line_id"] == line["id"]
+    assert path == audio_path.resolve()
+    assert transcript == "Profile transcript"
+
+    outside_path = tmp_path / "outside.wav"
+    outside_path.write_bytes(b"outside")
+    monkeypatch.setattr(server, "LINE_BY_ID", {
+        **server.LINE_BY_ID,
+        line["id"]: {**line, "original_audio": "../outside.wav"},
+    })
+    _, escaped_path, _ = server.profile_reference(
+        "dakkon", state, resolved_mod_root=mod_root.resolve()
+    )
+    assert escaped_path is None
+
+
+def test_character_roster_survives_unavailable_mod_root(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "_resolve_mod_root", lambda: None)
+
+    roster = server._characters_roster_data()
+
+    assert len(roster["characters"]) == len(server.MANIFEST["characters"])
+
+
+def test_resolve_mod_root_handles_invalid_path(monkeypatch):
+    monkeypatch.setattr(server, "MOD_ROOT", Path("invalid\0mod-root"))
+
+    assert server._resolve_mod_root() is None
+
+
+def test_profile_reference_rejects_voice_sample_directory_outside_library(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    sample_id = "a" * 32
+    library_root = tmp_path / "voice-samples"
+    outside_directory = tmp_path / "outside"
+    outside_directory.mkdir()
+    (outside_directory / f"{sample_id}.wav").write_bytes(b"outside")
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", library_root)
+    state = server.state_snapshot()
+    state["voice_profiles"] = {
+        "dakkon": {
+            "kind": "upload", "source_sample_id": sample_id,
+            "source_sample_speaker_id": "dakkon", "transcript": "sample",
+        }
+    }
+    state["voice_samples"] = {"dakkon": [{"id": sample_id, "text": "sample"}]}
+    original_resolve = Path.resolve
+
+    def resolve_with_external_sample_directory(path, *args, **kwargs):
+        if path == library_root / "dakkon":
+            return outside_directory
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_with_external_sample_directory)
+
+    profile, path, _ = server.profile_reference("dakkon", state)
+
+    assert profile is not None
+    assert path is None
+
+
+def test_profile_reference_fails_closed_when_sample_path_cannot_resolve(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    sample_id = "b" * 32
+    library_root = tmp_path / "voice-samples"
+    sample_directory = library_root / "dakkon"
+    sample_directory.mkdir(parents=True)
+    (sample_directory / f"{sample_id}.wav").write_bytes(b"sample")
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", library_root)
+    state = server.state_snapshot()
+    state["voice_profiles"] = {
+        "dakkon": {
+            "kind": "upload", "source_sample_id": sample_id,
+            "source_sample_speaker_id": "dakkon", "transcript": "sample",
+        }
+    }
+    state["voice_samples"] = {"dakkon": [{"id": sample_id, "text": "sample"}]}
+    original_resolve = Path.resolve
+
+    def resolve_with_loop(path, *args, **kwargs):
+        if path == sample_directory / f"{sample_id}.wav":
+            raise RuntimeError("symlink loop")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_with_loop)
+
+    profile, path, _ = server.profile_reference("dakkon", state)
+
+    assert profile is not None
+    assert path is None
+
+
+def test_profile_reference_does_not_resolve_regular_uploaded_file(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    voice_root = tmp_path / "voices"
+    voice_root.mkdir()
+    audio_path = voice_root / "uploaded.wav"
+    audio_path.write_bytes(b"voice")
+    monkeypatch.setattr(server, "VOICE_DIR", voice_root)
+    state = server.state_snapshot()
+    state["voice_profiles"] = {
+        "dakkon": {"kind": "upload", "filename": audio_path.name, "transcript": "sample"}
+    }
+    original_resolve = Path.resolve
+
+    def resolve_without_regular_candidate(path, *args, **kwargs):
+        if path == audio_path:
+            raise AssertionError("regular upload should not require final-path resolution")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_without_regular_candidate)
+
+    profile, path, _ = server.profile_reference("dakkon", state)
+
+    assert profile is not None
+    assert path == audio_path
+
+
+def test_profile_reference_rejects_uploaded_symlink_outside_voice_root(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    voice_root = tmp_path / "voices"
+    voice_root.mkdir()
+    outside_audio = tmp_path / "outside.wav"
+    outside_audio.write_bytes(b"outside voice")
+    linked_audio = voice_root / "uploaded.wav"
+    try:
+        linked_audio.symlink_to(outside_audio)
+    except OSError:
+        pytest.skip("Windows environment does not permit creating file symlinks")
+    monkeypatch.setattr(server, "VOICE_DIR", voice_root)
+    state = server.state_snapshot()
+    state["voice_profiles"] = {
+        "dakkon": {"kind": "upload", "filename": linked_audio.name, "transcript": "sample"}
+    }
+
+    profile, path, _ = server.profile_reference("dakkon", state)
+
+    assert profile is not None
+    assert path is None
+
+
+def test_characters_data_resolves_mod_root_once(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    original_reference = server.profile_reference
+    roots_by_speaker = {}
+
+    def tracked_reference(
+        speaker_id,
+        state=None,
+        *,
+        resolved_mod_root=server._UNRESOLVED_MOD_ROOT,
+        resolved_voice_root=server._UNRESOLVED_VOICE_ROOT,
+        resolved_voice_sample_root=server._UNRESOLVED_VOICE_SAMPLE_ROOT,
+    ):
+        roots_by_speaker.setdefault(speaker_id, []).append(
+            (resolved_mod_root, resolved_voice_root, resolved_voice_sample_root)
+        )
+        return original_reference(
+            speaker_id, state, resolved_mod_root=resolved_mod_root, resolved_voice_root=resolved_voice_root,
+            resolved_voice_sample_root=resolved_voice_sample_root,
+        )
+
+    monkeypatch.setattr(server, "profile_reference", tracked_reference)
+
+    characters = server._characters_data()
+
+    assert len(characters) == len(server.MANIFEST["characters"])
+    for character in characters:
+        assert any(
+            mod_root == server.MOD_ROOT.resolve()
+            and voice_root == server.VOICE_DIR.resolve()
+            and sample_root == server.VOICE_SAMPLE_DIR.resolve()
+            for mod_root, voice_root, sample_root in roots_by_speaker[character["speaker_id"]]
+        )
+
+
+def test_characters_data_resolves_voice_root_once(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    original_resolve = server._resolve_voice_root
+    calls = []
+
+    def counted_resolve():
+        calls.append(None)
+        return original_resolve()
+
+    monkeypatch.setattr(server, "_resolve_voice_root", counted_resolve)
+
+    characters = server._characters_data()
+
+    assert len(characters) == len(server.MANIFEST["characters"])
+    assert len(calls) == 1
+
+
+def test_characters_data_reuses_precomputed_package_eligibility(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    original_is_selectable = server.line_is_selectable_for_package
+    checks = []
+
+    def counted_is_selectable(line, state, excluded=None):
+        checks.append(line["id"])
+        return original_is_selectable(line, state, excluded)
+
+    monkeypatch.setattr(server, "line_is_selectable_for_package", counted_is_selectable)
+
+    characters = server._characters_data()
+
+    assert len(characters) == len(server.MANIFEST["characters"])
+    assert len(checks) < len(server.LINES) * 2
+
+
+def test_suggested_voice_sample_text_cache_tracks_exact_source_text(monkeypatch):
+    cache = server._suggested_voice_sample_text_cached
+    cache.cache_clear()
+    original_segments = server.line_voice_segments
+    calls = []
+
+    def counted_segments(line, text):
+        calls.append(text)
+        return original_segments(line, text)
+
+    monkeypatch.setattr(server, "line_voice_segments", counted_segments)
+    line = server.LINES_BY_CHARACTER["dakkon"][1]
+    try:
+        state = server.state_snapshot()
+        first = server.suggested_voice_sample_text("dakkon", [line], state)
+        count_after_first = len(calls)
+        repeated = server.suggested_voice_sample_text("dakkon", [line], state)
+        effective_text = line["polish_text"] + " Zmiana tekstu."
+        state["polish_text_overrides"][str(line["strref"])] = effective_text
+        server.suggested_voice_sample_text("dakkon", [line], state)
+
+        assert first == repeated
+        assert count_after_first > 0
+        assert len(calls) == count_after_first * 2
+        assert calls[-1] == effective_text
+    finally:
+        cache.cache_clear()
 
 
 def test_narrator_can_trim_a_selected_mod_recording_before_setting_a_reference(monkeypatch, tmp_path):
@@ -1144,6 +1621,164 @@ def test_reference_audio_catalog_includes_mixed_dialogue_and_paginates(monkeypat
     assert response.json()["options"][0]["audio_url"] == f"/api/media/original/{mixed['id']}"
     assert second_page.json()["options"][0]["line_id"] == mixed_next["id"]
     assert audit_picker.json()["options"][0]["quality"] == "mixed_dialogue"
+
+
+def test_reference_audio_catalog_resolves_each_audio_directory_once(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    mod_root = tmp_path / "mod"
+    audio_dir = mod_root / "voices"
+    audio_dir.mkdir(parents=True)
+    source = next(line for line in server.LINES if line["speaker_id"] == "circlez" and line["original_audio"])
+    lines = []
+    for index in range(24):
+        filename = f"sample-{index}.wav"
+        (audio_dir / filename).write_bytes(b"audio")
+        lines.append({**source, "id": f"circlez-inventory-{index}", "strref": 992000 + index, "resref": f"INV{index:04d}", "original_audio": f"voices/{filename}"})
+    outside_audio = tmp_path / "outside.wav"
+    outside_audio.write_bytes(b"outside")
+    lines.append({**source, "id": "circlez-inventory-traversal", "strref": 992100, "resref": "INVBAD", "original_audio": "../outside.wav"})
+    try:
+        (audio_dir / "escape.wav").symlink_to(outside_audio)
+        lines.append({**source, "id": "circlez-inventory-symlink", "strref": 992101, "resref": "INVSYM", "original_audio": "voices/escape.wav"})
+    except OSError:
+        pass
+    monkeypatch.setattr(server, "MOD_ROOT", mod_root)
+    monkeypatch.setattr(server, "LINES_BY_CHARACTER", {**server.LINES_BY_CHARACTER, "circlez": lines})
+    monkeypatch.setattr(server, "reference_line_quality", lambda speaker_id, line: {"status": "clean_dialogue", "message": "clean"})
+    monkeypatch.setattr(server, "suggested_character_transcript", lambda line: line["english_text"])
+    monkeypatch.setattr(server, "audio_duration_seconds", lambda path: 4.0)
+    original_resolve = type(mod_root).resolve
+    audio_resolve_calls = []
+    original_scandir = server.os.scandir
+    audio_directory_scans = []
+
+    def count_audio_resolve(path, *args, **kwargs):
+        if path.suffix.casefold() == ".wav":
+            audio_resolve_calls.append(path)
+        return original_resolve(path, *args, **kwargs)
+
+    def count_audio_directory_scans(path, *args, **kwargs):
+        candidate = os.path.normcase(os.path.normpath(os.fspath(path)))
+        expected = os.path.normcase(os.path.normpath(os.fspath(audio_dir)))
+        if candidate == expected:
+            audio_directory_scans.append(path)
+        return original_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(mod_root), "resolve", count_audio_resolve)
+    monkeypatch.setattr(server.os, "scandir", count_audio_directory_scans)
+
+    result = server.reference_audio_catalog("circlez", limit=1)
+
+    assert result["total"] == 24
+    assert len(result["options"]) == 1
+    assert len(audio_resolve_calls) <= 1
+    assert len(audio_directory_scans) == 1
+
+
+def test_reference_line_quality_reuses_text_classification(monkeypatch):
+    line = next(line for line in server.LINES if line.get("english_text"))
+    original_split = server.split_voice_segments
+    split_count = 0
+
+    def count_splits(text, speaker_id):
+        nonlocal split_count
+        split_count += 1
+        return original_split(text, speaker_id)
+
+    monkeypatch.setattr(server, "split_voice_segments", count_splits)
+
+    first = server.reference_line_quality(line["speaker_id"], line)
+    second = server.reference_line_quality(line["speaker_id"], line)
+    changed_line = {**line, "english_text": line["english_text"] + " ..."}
+    changed = server.reference_line_quality(line["speaker_id"], changed_line)
+
+    assert first == second
+    assert changed["english_text"] == changed_line["english_text"]
+    assert split_count == 2
+
+
+def test_reference_audio_inventory_rechecks_replaced_symlinks_and_directory_containment(tmp_path):
+    mod_root = tmp_path / "mod"
+    audio_dir = mod_root / "voices"
+    audio_dir.mkdir(parents=True)
+    source_audio = audio_dir / "mutable.wav"
+    source_audio.write_bytes(b"inside")
+    line = {"original_audio": "voices/mutable.wav"}
+    inventory = server.reference_audio_inventory([line], mod_root)
+    outside_audio = tmp_path / "outside.wav"
+    outside_audio.write_bytes(b"outside")
+
+    source_audio.unlink()
+    try:
+        source_audio.symlink_to(outside_audio)
+    except OSError as error:
+        pytest.skip(f"Symlinks are unavailable: {error}")
+
+    assert server.reference_audio_path_within_root(inventory[os.path.normcase(os.path.normpath("voices/mutable.wav"))], mod_root.resolve()) is None
+
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "voice.wav").write_bytes(b"outside")
+    linked_dir = mod_root / "linked"
+    try:
+        linked_dir.symlink_to(outside_dir, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"Directory symlinks are unavailable: {error}")
+    escaped_directory_line = {"original_audio": "linked/voice.wav"}
+
+    assert server.reference_audio_inventory([escaped_directory_line], mod_root) == {}
+
+
+def test_reference_audio_path_rechecks_target_after_inventory_scan(monkeypatch, tmp_path):
+    mod_root = tmp_path / "mod"
+    audio_dir = mod_root / "voices"
+    audio_dir.mkdir(parents=True)
+    audio_path = audio_dir / "voice.wav"
+    audio_path.write_bytes(b"inside")
+    outside_audio = tmp_path / "outside.wav"
+    outside_audio.write_bytes(b"outside")
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "voice.wav").write_bytes(b"outside")
+    linked_dir = mod_root / "linked"
+    linked_dir.mkdir()
+    original_resolve = type(mod_root).resolve
+
+    def resolve_after_replacement(path, *args, **kwargs):
+        if path == audio_path:
+            return outside_audio
+        if path == linked_dir:
+            return outside_dir
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(mod_root), "resolve", resolve_after_replacement)
+
+    assert server.reference_audio_path_within_root(audio_path, original_resolve(mod_root)) is None
+    assert server.reference_audio_inventory([{"original_audio": "linked/voice.wav"}], mod_root) == {}
+
+
+def test_reference_audio_inventory_fails_closed_on_symlink_loop(monkeypatch, tmp_path):
+    mod_root = tmp_path / "mod"
+    mod_root.mkdir()
+    voices_dir = mod_root / "voices"
+    original_resolve = type(mod_root).resolve
+
+    def resolve_with_loop(path, *args, **kwargs):
+        if path in {voices_dir, voices_dir / "voice.wav"}:
+            raise RuntimeError("symlink loop")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(mod_root), "resolve", resolve_with_loop)
+
+    assert server.reference_audio_inventory([{"original_audio": "voices/voice.wav"}], mod_root) == {}
+    assert server.reference_audio_path_within_root(voices_dir / "voice.wav", mod_root) is None
+
+
+def test_reference_audio_inventory_fails_closed_on_nul_path(tmp_path):
+    mod_root = tmp_path / "mod"
+    mod_root.mkdir()
+
+    assert server.reference_audio_inventory([{"original_audio": "voices\x00/voice.wav"}], mod_root) == {}
 
 
 def test_reference_catalog_suggests_character_speech_for_trim_transcript(monkeypatch, tmp_path):
@@ -1589,3 +2224,61 @@ def test_voice_reference_rejects_path_traversal(monkeypatch, tmp_path):
     assert response.status_code == 400
     assert client.get("/api/voices/dakkon").json() == profile_before
     assert outside_audio.read_bytes() == b"not a reference"
+
+def test_voice_structure_filter_uses_updated_text_after_previous_query(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = server.LINES[0]
+
+    server.dialogues(speaker_id=line["speaker_id"], voice_structure="narrator", page=1, page_size=100)
+    server.update_translation(line["id"], {"text": 'Narrator mówi. "Postać odpowiada."'})
+
+    response = server.dialogues(speaker_id=line["speaker_id"], voice_structure="mixed", page=1, page_size=100)
+
+    assert line["id"] in {item["id"] for item in response["items"]}
+
+def test_dialogue_page_reuses_its_state_for_hybrid_records(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    observed_states = []
+    monkeypatch.setattr(server, "_hybrid_record_items", lambda state=None: observed_states.append(state) or {})
+
+    server.dialogues(page=1, page_size=1)
+
+    assert len(observed_states) == 1
+    assert observed_states[0] is not None
+
+def test_dialogue_page_reads_legacy_audio_marker_once_per_line(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "_hybrid_record_items", lambda state=None: {})
+    monkeypatch.setattr(server, "read_model_audio", lambda *_args, **_kwargs: ({}, None))
+    observed_line_ids = []
+    monkeypatch.setattr(
+        server,
+        "read_audio_marker",
+        lambda line, **_kwargs: observed_line_ids.append(line["id"]) or {},
+    )
+    expected_line = server.LINES[0]
+
+    server.dialogues(speaker_id=expected_line["speaker_id"], page=1, page_size=1)
+
+    assert observed_line_ids == [expected_line["id"]]
+
+def test_dialogue_page_resolves_model_audio_storage_root_once(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    root = tmp_path / "audio" / "_models"
+    root.mkdir(parents=True)
+    resolve_calls = []
+    original_resolver = server.model_audio_storage_root
+
+    def counted_resolver():
+        resolve_calls.append(True)
+        return original_resolver()
+
+    monkeypatch.setattr(server, "model_audio_storage_root", counted_resolver)
+    monkeypatch.setattr(server, "_hybrid_record_items", lambda state=None: {})
+    monkeypatch.setattr(server, "read_model_audio", lambda *_args, **_kwargs: ({}, None))
+    monkeypatch.setattr(server, "GENERATED_DIR", root.parent)
+
+    server.dialogues(page=1, page_size=3)
+
+    assert len(resolve_calls) == 1

@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import resample_poly
 
 
 AUDIO_FORMATS = {"wav", "flac", "ogg"}
@@ -47,6 +46,8 @@ def _target_sample_rate(source_rate: int, profile: dict[str, str]) -> int:
 def _resample_audio(audio: np.ndarray, source_rate: int, target_rate: int) -> np.ndarray:
     if source_rate == target_rate:
         return np.asarray(audio, dtype=np.float32)
+    from scipy.signal import resample_poly
+
     divisor = math.gcd(source_rate, target_rate)
     return np.asarray(
         resample_poly(audio, target_rate // divisor, source_rate // divisor, axis=0),

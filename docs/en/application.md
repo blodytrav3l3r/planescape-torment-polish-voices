@@ -121,7 +121,7 @@ Relative paths are resolved from the configuration file directory. `paths.models
    .\scripts\run_voice_studio.ps1
    ```
 
-   Optionally pass a starting port such as `-Port 8765`. The launcher checks that port and the next 99, builds the manifest and prints the actual local address.
+   Optionally pass a starting port such as `-Port 8765`. The launcher checks that port and the next 99, validates the manifest cache, rebuilds only when sources change or generated outputs fail integrity checks, and prints the actual local address. Force a rebuild with `python scripts/build_dialogue_manifest.py --force`.
 
 5. Open the printed address, normally http://127.0.0.1:8765.
 

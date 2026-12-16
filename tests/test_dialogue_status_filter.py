@@ -98,8 +98,12 @@ def test_audio_status_invalidation_does_not_wait_for_a_cold_scan(monkeypatch, tm
     errors = []
     line = server.LINES[0]
     state = server.state_snapshot()
-    audio_path = tmp_path / "generated-test-audio.wav"
+    audio_root = tmp_path / "generated"
+    audio_path = audio_root / line["group_id"] / line["speaker_id"] / f"{line['id']}.wav"
+    audio_path.parent.mkdir(parents=True)
     audio_path.write_bytes(b"audio")
+    monkeypatch.setattr(server, "GENERATED_DIR", audio_root)
+    monkeypatch.setattr(server, "generated_path", lambda _line: audio_path)
     monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
     monkeypatch.setattr(server, "profile_signature_snapshot", lambda _speakers, _state, progress_callback=None: {})
     monkeypatch.setattr(server, "line_voice_segments", lambda _line, _text: [])
@@ -121,10 +125,85 @@ def test_audio_status_invalidation_does_not_wait_for_a_cold_scan(monkeypatch, tm
     worker = Thread(target=scan)
     worker.start()
     assert scan_started.wait(timeout=2)
-    server.invalidate_project_audio_status_cache()
+    server.invalidate_project_audio_status_cache({line["id"]})
     allow_scan_to_finish.set()
     worker.join(timeout=2)
 
     assert not worker.is_alive()
     assert errors == []
     assert server.PROJECT_AUDIO_STATUS_CACHE is None
+
+
+def test_targeted_audio_invalidation_preserves_other_cached_statuses(monkeypatch, tmp_path):
+    lines = server.LINES[:2]
+    generated_root = tmp_path / "generated"
+    audio_paths = {
+        line["id"]: generated_root / line["id"] / f"{line['id']}.wav"
+        for line in lines
+    }
+    for path in audio_paths.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"audio")
+    state = {
+        **server.state_snapshot(),
+        "tts_engine": "voxcpm2",
+        "legacy_audio_engine": "voxcpm2",
+        "approved_ids": [],
+        "legacy_approved_ids": [],
+    }
+    current_checks = []
+    monkeypatch.setattr(server, "GENERATED_DIR", generated_root)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", server.PROJECT_AUDIO_STATUS_REVISION + 1)
+    monkeypatch.setattr(server, "selected_model_records_for_lines", lambda *_args: {})
+    monkeypatch.setattr(server, "line_voice_segments", lambda _line, _text: [])
+    monkeypatch.setattr(server, "profile_signature_snapshot", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(server, "read_audio_marker", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(server, "active_generated_path", lambda line, *_args, **_kwargs: audio_paths[line["id"]])
+    monkeypatch.setattr(server, "generated_path", lambda line: generated_root / line["id"] / f"{line['id']}.wav")
+    monkeypatch.setattr(server, "is_silent_strref", lambda *_args: False)
+
+    def check_current(line, *_args, **_kwargs):
+        current_checks.append(line["id"])
+        return False
+
+    monkeypatch.setattr(server, "generated_audio_is_current", check_current)
+
+    initial = server.project_audio_status_index(state, lines)
+    approved_state = {**state, "approved_ids": [lines[1]["id"]]}
+    updated_approval = server.project_audio_status_index(approved_state, [lines[1]])
+    cache_before_invalidation = server.PROJECT_AUDIO_STATUS_CACHE
+    assert cache_before_invalidation is not None
+    previous_revision = cache_before_invalidation[0]
+    audio_root = str(generated_root.resolve())
+    preserved_inventory = server.generated_audio_file_inventory(lines, allow_internal_symlinks=True)
+    original_audio_path = audio_paths[lines[0]["id"]]
+    updated_audio_path = audio_paths[lines[0]["id"]].with_name(
+        audio_paths[lines[0]["id"]].stem + ".variant-123456abcdef.wav"
+    )
+    updated_audio_path.write_bytes(b"new audio")
+    audio_paths[lines[0]["id"]] = updated_audio_path
+    monkeypatch.setattr(server, "AUDIO_LIBRARY_INVENTORY_CACHE", (previous_revision, audio_root, preserved_inventory))
+
+    server.invalidate_project_audio_status_cache({lines[0]["id"]})
+    cache_after_invalidation = server.PROJECT_AUDIO_STATUS_CACHE
+    assert cache_after_invalidation is not None
+    assert cache_after_invalidation[0] == previous_revision + 1
+    assert set(cache_after_invalidation[2]) == {lines[1]["id"]}
+    inventory_after_invalidation = server.AUDIO_LIBRARY_INVENTORY_CACHE
+    assert inventory_after_invalidation is not None
+    assert inventory_after_invalidation[:2] == (previous_revision + 1, audio_root)
+    changed_directory = audio_paths[lines[0]["id"]].parent
+    unaffected_directory = audio_paths[lines[1]["id"]].parent
+    assert set(inventory_after_invalidation[2][changed_directory]) == {
+        original_audio_path.name,
+        updated_audio_path.name,
+    }
+    assert inventory_after_invalidation[2][unaffected_directory] == preserved_inventory[unaffected_directory]
+    refreshed = server.project_audio_status_index(approved_state, lines)
+
+    assert initial[lines[0]["id"]]["approved"] is False
+    assert updated_approval[lines[1]["id"]]["approved"] is True
+    assert refreshed[lines[0]["id"]]["saved"] is True
+    assert refreshed[lines[1]["id"]]["approved"] is True
+    assert current_checks == [lines[0]["id"], lines[1]["id"], lines[1]["id"], lines[0]["id"]]

@@ -111,7 +111,8 @@ def test_omnivoice_transcript_suggestion_requires_explicit_confirmation(client, 
         def status(self):
             return {"ready": True}
 
-        def transcribe(self, audio):
+        def transcribe(self, audio, language="pl"):
+            assert language == "pl"
             assert audio.startswith(b"RIFF")
             return {"text": "Proponowany tekst", "words": []}
 

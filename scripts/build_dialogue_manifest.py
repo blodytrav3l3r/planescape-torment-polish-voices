@@ -8,6 +8,7 @@ import json
 import os
 import re
 import struct
+import tempfile
 import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -32,6 +33,7 @@ DISPLAY_NAMES = {
     "r_kchsr": "Rkchsr",
 }
 ENTRY_START = re.compile(r"@(\d+)\s*=\s*")
+CACHE_SCHEMA_VERSION = 1
 RESREF_AFTER_TEXT = re.compile(r"\s*\[([A-Za-z0-9_]{1,16})\]")
 LOAD_TRA = re.compile(r"\bLOAD_TRA\s+~([^~]+)~", re.IGNORECASE)
 COPY_AUDIO = re.compile(r"\bCOPY\s+~[^~]*?/audio/([^~/]+)~", re.IGNORECASE)
@@ -62,6 +64,213 @@ def configured_path(config: dict[str, Any], section: str, key: str, base: Path, 
     raw_path = config.get(section, {}).get(key, default)
     path = Path(raw_path)
     return (base / path).resolve() if not path.is_absolute() else path.resolve()
+
+
+def manifest_cache_path(output_path: Path) -> Path:
+    return output_path.with_name(output_path.name + ".cache.json")
+
+
+def write_text_atomically(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _selected_config_path(config_path: Path | None) -> Path:
+    if config_path is not None:
+        return config_path.expanduser().resolve()
+    environment_path = os.environ.get("PST_TEST_CONFIG_PATH")
+    return Path(environment_path).expanduser().resolve() if environment_path else CONFIG_PATHS[0].resolve()
+
+
+def _read_selected_config(config_path: Path | None) -> tuple[dict[str, Any], Path, Path]:
+    selected_path = _selected_config_path(config_path)
+    if config_path is None:
+        config, config_directory = load_config()
+        return config, config_directory, selected_path
+    with selected_path.open("rb") as handle:
+        return tomllib.load(handle), selected_path.parent, selected_path
+
+
+def _manifest_source_paths(
+    config: dict[str, Any], config_directory: Path, output_path: Path | None,
+) -> dict[str, Path | str]:
+    game_root = configured_path(config, "game", "root", config_directory, "../game")
+    language = config.get("game", {}).get("language", "pl_PL")
+    mod_parent = configured_path(config, "source_mod", "english_root", config_directory, "../EN")
+    mod_root = mod_parent / "PST_AI_Voices"
+    if output_path is None:
+        output_path = configured_path(config, "paths", "manifest", config_directory, "../manifests/generated/dialogues.json")
+    return {
+        "game_root": game_root,
+        "language": language,
+        "tlk": game_root / "lang" / language / "dialog.tlk",
+        "key": game_root / "chitin.key",
+        "tp2": mod_parent / "setup-PST_AI_Voices.tp2",
+        "tra_root": mod_root / "tra" / "en_US",
+        "audio_root": mod_root / "audio",
+        "output": output_path.resolve(),
+    }
+
+
+def _hash_structural_inputs(paths: dict[str, Path | str], config_path: Path) -> list[tuple[str, str]]:
+    inputs = [config_path, Path(paths["tlk"]), Path(paths["key"]), Path(paths["tp2"])]
+    inputs.extend(sorted(Path(paths["tra_root"]).glob("*_voices.tra")))
+    return [(str(path.resolve()), hashlib.sha256(path.read_bytes()).hexdigest()) for path in inputs]
+
+
+def _dialogue_biff_inventory(game_root: Path, key_path: Path) -> list[tuple[str, int | None, int | None]]:
+    key_data = key_path.read_bytes()
+    _, resource_count, bif_offset, resource_offset = struct.unpack_from("<IIII", key_data, 8)
+    resources_by_bif = index_dlg_resources(key_data, resource_count, resource_offset)
+    inventory = []
+    for bif_index in sorted(resources_by_bif):
+        bif_name = read_bif_name(key_data, bif_offset, bif_index)
+        bif_path = game_root / Path(bif_name)
+        if not bif_path.is_file():
+            bif_path = game_root / "data" / Path(bif_name).name
+        try:
+            metadata = bif_path.stat()
+            inventory.append((bif_name.casefold(), metadata.st_size, metadata.st_mtime_ns))
+        except OSError:
+            inventory.append((bif_name.casefold(), None, None))
+    return inventory
+
+
+def _referenced_audio_presence(tp2_path: Path, tra_root: Path, audio_root: Path) -> list[tuple[str, str, bool]]:
+    group_by_file = load_speaker_groups(tp2_path)
+    rows = []
+    wanted_by_group: dict[str, set[str]] = {}
+    for tra_path in sorted(tra_root.glob("*_voices.tra")):
+        group_id = group_by_file.get(tra_path.name.lower(), "unknown")
+        for row in parse_tra(tra_path):
+            resref = row["resref"]
+            if resref:
+                rows.append((group_id, resref))
+                wanted_by_group.setdefault(group_id, set()).add(f"{resref}.WAV")
+
+    existing_by_group = {}
+    for group_id, wanted_names in wanted_by_group.items():
+        existing_names = set()
+        normalized_wanted_names = {os.path.normcase(name) for name in wanted_names}
+        try:
+            with os.scandir(audio_root / group_id) as entries:
+                for entry in entries:
+                    normalized_name = os.path.normcase(entry.name)
+                    if normalized_name not in normalized_wanted_names:
+                        continue
+                    try:
+                        if entry.is_file(follow_symlinks=True):
+                            existing_names.add(normalized_name)
+                    except OSError:
+                        continue
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            existing_names = {
+                os.path.normcase(name)
+                for name in wanted_names
+                if (audio_root / group_id / name).is_file()
+            }
+        existing_by_group[group_id] = existing_names
+
+    return sorted(
+        (group_id, resref, os.path.normcase(f"{resref}.WAV") in existing_by_group.get(group_id, set()))
+        for group_id, resref in rows
+    )
+
+
+def manifest_input_fingerprint(config_path: Path | None = None, output_path: Path | None = None) -> str:
+    config, config_directory, selected_path = _read_selected_config(config_path)
+    paths = _manifest_source_paths(config, config_directory, output_path)
+
+    digest = hashlib.sha256()
+
+    def update(label: str, value: Any) -> None:
+        digest.update(label.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+        digest.update(b"\0")
+
+    update("cache_schema", CACHE_SCHEMA_VERSION)
+    update("config_path", str(selected_path))
+    update("output_path", str(paths["output"]))
+    update("builder_source", hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+    update("structural_files", _hash_structural_inputs(paths, selected_path))
+    update("dialogue_biffs", _dialogue_biff_inventory(Path(paths["game_root"]), Path(paths["key"])))
+    update("referenced_audio_presence", _referenced_audio_presence(
+        Path(paths["tp2"]), Path(paths["tra_root"]), Path(paths["audio_root"]),
+    ))
+    return digest.hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _manifest_cache_hit(cache_path: Path, output_path: Path, report_path: Path, fingerprint: str) -> dict[str, Any] | None:
+    try:
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        if cache.get("schema") != CACHE_SCHEMA_VERSION or cache.get("fingerprint") != fingerprint:
+            return None
+        if _sha256_file(output_path) != cache.get("manifest_sha256"):
+            return None
+        if _sha256_file(report_path) != cache.get("report_sha256"):
+            return None
+        return cache
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def build_manifest_if_needed(
+    config_path: Path | None = None,
+    output_path: Path | None = None,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    config, config_directory, selected_path = _read_selected_config(config_path)
+    resolved_output = output_path.expanduser().resolve() if output_path else configured_path(
+        config, "paths", "manifest", config_directory, "../manifests/generated/dialogues.json"
+    )
+    report_path = resolved_output.with_name("dialogues-report.json")
+    cache_path = manifest_cache_path(resolved_output)
+    fingerprint = manifest_input_fingerprint(selected_path, resolved_output)
+    cache = None if force else _manifest_cache_hit(cache_path, resolved_output, report_path, fingerprint)
+    if cache:
+        return {"cached": True, "summary": cache["summary"], "source": cache["source"], "report": str(report_path)}
+
+    manifest, report = build_manifest(selected_path, resolved_output)
+    manifest_content = json.dumps(manifest, ensure_ascii=False, indent=2)
+    report_content = json.dumps(report, ensure_ascii=False, indent=2)
+    cache_content = json.dumps(
+        {
+            "schema": CACHE_SCHEMA_VERSION,
+            "fingerprint": fingerprint,
+            "manifest_sha256": hashlib.sha256(manifest_content.encode("utf-8")).hexdigest(),
+            "report_sha256": hashlib.sha256(report_content.encode("utf-8")).hexdigest(),
+            "summary": manifest["summary"],
+            "source": manifest["source"],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    write_text_atomically(cache_path, cache_content)
+    return {"cached": False, "summary": manifest["summary"], "source": manifest["source"], "report": str(report_path)}
 
 
 def read_tlk(path: Path, encoding: str = "cp1250") -> list[str]:
@@ -110,14 +319,16 @@ def parse_tra(path: Path) -> list[dict[str, Any]]:
         index = start
         text_parts: list[str] = []
         while index < len(source):
-            if source[index] != "~":
-                text_parts.append(source[index])
-                index += 1
-                continue
-            if index + 1 < len(source) and source[index + 1] == "~":
+            delimiter = source.find("~", index)
+            if delimiter < 0:
+                index = len(source)
+                break
+            text_parts.append(source[index:delimiter])
+            if delimiter + 1 < len(source) and source[delimiter + 1] == "~":
                 text_parts.append("~")
-                index += 2
+                index = delimiter + 2
                 continue
+            index = delimiter
             break
 
         if index >= len(source):
@@ -401,8 +612,8 @@ def build_manifest(config_path: Path | None = None, output_path: Path | None = N
         output_path = configured_path(config, "paths", "manifest", config_dir, "../manifests/generated/dialogues.json")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     report_path = output_path.with_name("dialogues-report.json")
-    output_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text_atomically(output_path, json.dumps(manifest, ensure_ascii=False, indent=2))
+    write_text_atomically(report_path, json.dumps(report, ensure_ascii=False, indent=2))
     return manifest, report
 
 
@@ -410,9 +621,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Buduje lokalny manifest polskich dialogów i referencji audio.")
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--force", action="store_true", help="Wymuś przebudowę manifestu i raportu bez użycia cache.")
     args = parser.parse_args()
-    manifest, report = build_manifest(args.config, args.output)
-    print(json.dumps({"manifest": manifest["source"], "summary": report["summary"], "report": str((args.output or configured_path(load_config()[0], "paths", "manifest", load_config()[1], "../manifests/generated/dialogues.json")).with_name("dialogues-report.json"))}, ensure_ascii=False, indent=2))
+    result = build_manifest_if_needed(args.config, args.output, force=args.force)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ The API serves the local interface and development tools. Examples assume the se
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/summary` | Dialogue, character, audio, approval, selection, missing-text and group counts. |
+| `GET /api/summary` | Dialogue, character, audio, approval, selection, missing-text and group counts. `include_model_counts=false` skips the expensive model-version catalog; fetch full counts from `/api/audio/model-versions`. |
 | `GET /api/report` | Manifest report and StrRef/ResRef conflicts, when available. |
 | `GET /api/runtime` | Model, device, memory and generation statistics. |
 | `GET /api/local-models` | Read-only catalog of VoxCPM2, Reverb-TTS, OmniVoice, Drama 3 variants and Whisper, including model and cache roots. Does not load weights. |
@@ -57,6 +57,8 @@ The API serves the local interface and development tools. Examples assume the se
 | Method and path | Parameters / body | Purpose |
 | --- | --- | --- |
 | `GET /api/characters` | — | Characters with counts, voice profiles, samples and reference audits. |
+| `GET /api/characters/roster` | — | Lightweight roster with counts and a short reference status; omits profile details and samples for faster startup views. |
+| `GET /api/characters/roster/progress` | — | Streaming lightweight roster endpoint with progress while the audio status index is built. |
 | `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Paginated dialogues. Audio status is review or approved. Page size is 1–100, default 35. Returns items, total and pages. |
 | `PUT /api/dialogues/{line_id}/translation` | `{"text":"..."}` or `{"excluded":true}` | Saves text for the StrRef or excludes/restores it in the package. Text must be nonempty, not a placeholder, and at most 4000 characters. |
 | `PUT /api/dialogues/{line_id}/acting-direction` | `segment_index`, `intent`, `delivery`, optional `custom_instruction` | Saves performance direction for a dialogue segment. |

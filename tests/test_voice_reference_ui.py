@@ -61,6 +61,145 @@ def test_assigning_voice_reference_updates_only_the_selected_profile():
         browser.close()
 
 
+def test_roster_refresh_uses_compact_endpoint_without_loading_all_voice_profiles():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.route("**/*", serve_studio)
+        page.goto("http://studio.local/")
+        result = page.evaluate("""async () => {
+            const requests = [];
+            window.api = async (path) => {
+                requests.push(path);
+                if (path === '/api/characters/roster') return {
+                    characters:[{speaker_id:'dak',speaker_name:"Dak'kon",group_id:'companions',group_name:'Towarzysze',total:8,generated:0,reference_review:{status:'missing',message:'Brak audio.'}}],
+                    narrator_review:{status:'narrator_unassigned',message:'Narrator wymaga próbki.'}
+                };
+                if (path === '/api/characters') return [];
+                return {speaker_id:'narrator',voice_reference:null,reference_audit:{status:'narrator_unassigned'},voice_samples:[]};
+            };
+            window.apiWithProgressStream = async (path) => { requests.push(path); return window.api('/api/characters/roster'); };
+            renderCharacters = () => {};
+            renderVoiceProfile = () => {};
+            renderVoiceLibrary = () => {};
+            await refreshCharactersData();
+            return {requests,characterKeys:Object.keys(ui.characters[0] || {}),narratorLoaded:Boolean(ui.narratorProfile)};
+        }""")
+
+        assert result["requests"] == ["/api/characters/roster"]
+        assert "voice_samples" not in result["characterKeys"]
+        assert result["narratorLoaded"] is False
+        browser.close()
+
+
+def test_voice_settings_fetch_only_the_selected_character_detail():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.route("**/*", serve_studio)
+        page.goto("http://studio.local/")
+        result = page.evaluate("""async () => {
+            const requests = [];
+            ui.characters = [
+                {speaker_id:'dak',speaker_name:"Dak'kon",reference_review:{status:'missing'}},
+                {speaker_id:'ann',speaker_name:'Annah',reference_review:{status:'missing'}}
+            ];
+            ui.profileSpeakerId = 'dak';
+            window.api = async (path) => {
+                requests.push(path);
+                return {speaker_id:'dak',speaker_name:"Dak'kon",voice_reference:{kind:'mod'},reference_audit:{status:'clean_dialogue'},voice_samples:[]};
+            };
+            renderCharacters = () => {};
+            renderVoiceProfile = () => {};
+            renderVoiceLibrary = () => {};
+            await ensureVoiceProfile('dak');
+            return {requests:Object.freeze([...requests]),loaded:Object.keys(ui.voiceProfilesBySpeaker)};
+        }""")
+
+        assert result == {"requests": ["/api/voices/dak"], "loaded": ["dak"]}
+        browser.close()
+
+
+def test_roster_refresh_discards_profile_response_started_before_refresh():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.route("**/*", serve_studio)
+        page.goto("http://studio.local/")
+        result = page.evaluate("""async () => {
+            let resolveProfile;
+            ui.characters = [];
+            ui.voiceProfilesBySpeaker = {};
+            ui.profileSpeakerId = 'dak';
+            ui.activeTab = 'dialogues';
+            window.api = async (path) => path === '/api/voices/dak'
+                ? new Promise((resolve) => { resolveProfile = resolve; })
+                : {characters:[],narrator_review:{status:'narrator_unassigned',message:'Brak próbki.'}};
+            renderCharacters = () => {};
+            renderVoiceProfile = () => {};
+            renderVoiceLibrary = () => {};
+            const staleRequest = ensureVoiceProfile('dak');
+            await refreshCharactersData();
+            resolveProfile({speaker_id:'dak',voice_reference:{kind:'mod'}});
+            await staleRequest;
+            return Object.keys(ui.voiceProfilesBySpeaker);
+        }""")
+
+        assert result == []
+        browser.close()
+
+
+def test_roster_refresh_discards_stale_voice_library_response():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.route("**/*", serve_studio)
+        page.goto("http://studio.local/")
+        result = page.evaluate("""async () => {
+            let resolveCharacters;
+            ui.voiceLibraryCharacters = null;
+            ui.voiceLibraryNarrator = null;
+            ui.voiceLibraryLoadPromise = null;
+            ui.voiceLibraryGeneration = 0;
+            window.api = async (path) => path === '/api/characters'
+                ? new Promise((resolve) => { resolveCharacters = resolve; })
+                : {speaker_id:'narrator',voice_samples:[]};
+            renderVoiceLibrary = () => {};
+            const staleRequest = ensureVoiceLibraryData();
+            ui.voiceLibraryGeneration += 1;
+            resolveCharacters([{speaker_id:'stale-character'}]);
+            await staleRequest;
+            return ui.voiceLibraryCharacters;
+        }""")
+
+        assert result is None
+        browser.close()
+
+
 def test_reviewing_one_line_applies_targeted_updates_without_full_refresh():
     with playwright.sync_playwright() as runtime:
         try:

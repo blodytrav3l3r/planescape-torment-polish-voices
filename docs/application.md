@@ -125,7 +125,7 @@ manifest = "../manifests/generated/dialogues.json"
    .\scripts\run_voice_studio.ps1
    ```
 
-   Opcjonalnie wskaż port początkowy, np. `-Port 8765`. Launcher sprawdza wskazany port i kolejne 99 numerów; użyje pierwszego wolnego. Buduje manifest przed startem i wyświetla faktyczny adres lokalny.
+   Opcjonalnie wskaż port początkowy, np. `-Port 8765`. Launcher sprawdza wskazany port i kolejne 99 numerów; użyje pierwszego wolnego. Weryfikuje cache manifestu i przebudowuje go tylko po zmianie źródeł lub wykryciu uszkodzonych wyników. Ręczne odświeżenie wykonasz poleceniem `python scripts/build_dialogue_manifest.py --force`. Launcher wyświetla faktyczny adres lokalny.
 
 5. Otwórz adres wypisany przez launcher, domyślnie `http://127.0.0.1:8765`.
 

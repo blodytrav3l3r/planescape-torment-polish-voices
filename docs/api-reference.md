@@ -14,7 +14,7 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 
 | Metoda i ścieżka | Zastosowanie |
 | --- | --- |
-| `GET /api/summary` | Liczniki dialogów, postaci, audio, zatwierdzeń, zaznaczeń, braków tekstu i statystyki grup. |
+| `GET /api/summary` | Liczniki dialogów, postaci, audio, zatwierdzeń, zaznaczeń, braków tekstu i statystyki grup. `include_model_counts=false` pomija kosztowny katalog wersji audio; pełne liczniki zwraca `/api/audio/model-versions`. |
 | `GET /api/report` | Raport manifestu i konflikty StrRef/ResRef, jeśli raport jest dostępny. |
 | `GET /api/runtime` | Stan modelu, urządzenia, pamięci i statystyki generowania. |
 | `GET /api/local-models` | Zbiorczy, tylko odczytowy katalog VoxCPM2, Reverb-TTS, OmniVoice i Whisper wraz z `models_root` i `cache_root`; nie ładuje modeli. |
@@ -59,6 +59,8 @@ Katalog lokalny obejmuje także warianty Drama 3. Wybór silnika przyjmuje ident
 | Metoda i ścieżka | Parametry / treść | Zastosowanie |
 | --- | --- | --- |
 | `GET /api/characters` | — | Lista postaci z licznikami, profilem głosu, biblioteką próbek i audytem referencji. |
+| `GET /api/characters/roster` | — | Lekka obsada z licznikami i krótkim statusem próbki; pomija szczegóły profili i próbki, więc nadaje się do startowego widoku. |
+| `GET /api/characters/roster/progress` | — | Strumieniowa wersja lekkiej obsady z postępem budowania indeksu statusów audio. |
 | `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Stronicowana lista dialogów. `audio_status` to `review` albo `approved`; `page_size` 1–100 (domyślnie 35). Odpowiedź zawiera `items`, `total`, `pages` i bieżące parametry strony. |
 | `PUT /api/dialogues/{line_id}/translation` | `{"text":"..."}` lub `{"excluded":true}` | Zapisuje tekst roboczy dla StrRefu albo wyklucza/przywraca go w paczce. Tekst ma maksymalnie 4000 znaków i nie może być pusty ani placeholderem. |
 | `PUT /api/selection` | `{"ids":["..."],"selected":true}` lub `{"speaker_id":"dakkon","selected":true}` | Zaznacza/odznacza wskazane kwestie albo kwalifikujące się kwestie postaci. Zwraca liczbę zaznaczeń, pominięte pozycje i podsumowanie postaci. |
