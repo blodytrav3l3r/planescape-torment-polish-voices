@@ -11418,6 +11418,42 @@ def _w4a8_generation_requests(lines: list[dict[str, Any]], segments_by_line: dic
     return requests
 
 
+def persistGeneratedAudioFiles(line: dict[str, Any], combined: numpy.ndarray, sampleRate: int,
+                               generationState: dict[str, Any], engineId: str, jobId: str,
+                               cancelEvent: threading.Event) -> None:
+    outputProfile = normalize_audio_output_profile(
+        generationState.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE),
+    )
+    filename = audio_artifact_filename(line, outputProfile, variant=True)
+    destination = audio_artifact_path(line, filename)
+    if destination is None:
+        raise RuntimeError("Nie udało się przygotować bezpiecznej ścieżki wyjściowego nagrania.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.stem + ".tmp-" + uuid.uuid4().hex[:8] + destination.suffix)
+    marker = audio_text_marker_path(line)
+    markerTemporary = marker.with_name(marker.stem + ".tmp-" + uuid.uuid4().hex[:8] + ".json")
+    try:
+        write_audio_file(combined, sampleRate, temporary, outputProfile)
+        markerData = {
+            **update_audio_storage_marker(line, filename, outputProfile),
+            "generation_sha256": generation_signature(line, line["polish_text"], generationState),
+        }
+        markerTemporary.write_text(json.dumps(markerData, ensure_ascii=False), encoding="utf-8")
+        with JOB_LOCK:
+            if cancelEvent.is_set():
+                raise GenerationCancelled()
+            revision = archive_model_audio(
+                line, engineId, temporary, markerData["generation_sha256"], line["polish_text"], jobId,
+            )
+            temporary.replace(destination)
+            markerData = {**markerData, "model_audio": {"engine": engineId, "revision": revision}}
+            markerTemporary.write_text(json.dumps(markerData, ensure_ascii=False), encoding="utf-8")
+            markerTemporary.replace(marker)
+    finally:
+        temporary.unlink(missing_ok=True)
+        markerTemporary.unlink(missing_ok=True)
+
+
 def run_generation(
     job_id: str,
     lines: list[dict[str, Any]],
@@ -11501,33 +11537,109 @@ def run_generation(
             with JOB_LOCK:
                 JOBS[job_id] = {**JOBS[job_id], "total_tokens": sum(tokens_by_line.values())}
 
+            def persistGeneratedLine(index: int, line: dict[str, Any], combined: numpy.ndarray,
+                                     sampleRate: int, lineStartedAt: float) -> None:
+                if cancel_event.is_set():
+                    raise GenerationCancelled()
+                persistGeneratedAudioFiles(
+                    line, combined, sampleRate, generation_state, engine_id, job_id, cancel_event,
+                )
+                with JOB_LOCK:
+                    invalidate_project_audio_status_cache({line["id"]})
+                    update_state(lambda current: {
+                        **current, "approved_ids": [item for item in current["approved_ids"] if item != line["id"]],
+                    })
+                    LINE_JOB_STATUS[line["id"]] = "generated"
+                    updated_job = {
+                        **JOBS[job_id],
+                        "completed": max(JOBS[job_id]["completed"], index),
+                        "completed_tokens": JOBS[job_id]["completed_tokens"] + tokens_by_line[line["id"]],
+                    }
+                    JOBS[job_id] = updated_job
+                elapsed = perf_counter() - lineStartedAt
+                record_runtime_stats("dialogue", {
+                    "files": 1, "seconds": elapsed,
+                    "audio_seconds": len(combined) / sampleRate, "calls": 1,
+                }, engine_id)
+                job_elapsed = max(perf_counter() - job_started_at, 0.001)
+                LOGGER.info(
+                    "Generowanie %s: [%s/%s] STRREF %s · %s — gotowe, audio %.1f s, czas %.1f s, średnio %.3f kwestii/s.",
+                    job_id, index, len(lines), line.get("strref", line["id"]),
+                    line.get("speaker_name", "Nieznana postać"), len(combined) / sampleRate,
+                    elapsed, index / job_elapsed,
+                )
+
+            def recordLineError(index: int, line: dict[str, Any], error: Exception,
+                                lineStartedAt: float) -> None:
+                if cancel_event.is_set():
+                    raise GenerationCancelled()
+                with JOB_LOCK:
+                    LINE_JOB_STATUS[line["id"]] = "error"
+                    errors = [*JOBS[job_id]["errors"], {"line_id": line["id"], "message": str(error)}]
+                    JOBS[job_id] = {
+                        **JOBS[job_id],
+                        "failed": JOBS[job_id]["failed"] + 1,
+                        "completed": max(JOBS[job_id]["completed"], index),
+                        "errors": errors[-50:],
+                    }
+                elapsed = perf_counter() - lineStartedAt
+                record_runtime_stats("dialogue", {"seconds": elapsed, "calls": 1, "failures": 1}, engine_id)
+                LOGGER.exception(
+                    "Generowanie %s: [%s/%s] STRREF %s · %s — błąd: %s.",
+                    job_id, index, len(lines), line.get("strref", line["id"]),
+                    line.get("speaker_name", "Nieznana postać"), error,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+
             w4a8_audio = None
             if engine_id == W4A8_ENGINE_ID:
                 batch_requests = _w4a8_generation_requests(lines, segments_by_line, generation_state, model, game_reference)
-                for line in lines:
-                    LINE_JOB_STATUS[line["id"]] = "generating"
-                with JOB_LOCK:
-                    JOBS[job_id] = {**JOBS[job_id], "current": lines[0]["id"] if lines else None}
-                batch_started = perf_counter()
+                linesById = {line["id"]: line for line in lines}
+                indexesById = {line["id"]: index for index, line in enumerate(lines, start=1)}
+                lineStartedAt: dict[str, float] = {}
 
-                def update_w4a8_progress(completed: int, total: int) -> None:
+                def startW4a8Line(line_id: str, completed: int, total: int) -> None:
                     if cancel_event.is_set():
                         raise GenerationCancelled()
-                    current_index = min(max(0, completed - 1), max(0, len(lines) - 1))
-                    current_line = lines[current_index] if lines else None
                     with JOB_LOCK:
-                        JOBS[job_id] = {**JOBS[job_id], "current": current_line["id"] if current_line else None,
+                        lineStartedAt[line_id] = perf_counter()
+                        LINE_JOB_STATUS[line_id] = "generating"
+                        JOBS[job_id] = {**JOBS[job_id], "current": line_id,
+                                       "runtime_completed": completed, "runtime_total": total}
+
+                def saveW4a8Line(line_id: str, samples: numpy.ndarray) -> None:
+                    line = linesById[line_id]
+                    startedAt = lineStartedAt.get(line_id, perf_counter())
+                    try:
+                        combined = finish_generated_audio(samples, model.sample_rate)
+                        persistGeneratedLine(indexesById[line_id], line, combined, model.sample_rate, startedAt)
+                    except GenerationCancelled:
+                        raise
+                    except Exception as error:
+                        recordLineError(indexesById[line_id], line, error, startedAt)
+
+                def failW4a8Line(line_id: str, error: Exception) -> None:
+                    line = linesById[line_id]
+                    recordLineError(indexesById[line_id], line, error,
+                                    lineStartedAt.get(line_id, perf_counter()))
+
+                def updateW4a8Progress(completed: int, total: int) -> None:
+                    if cancel_event.is_set():
+                        raise GenerationCancelled()
+                    with JOB_LOCK:
+                        JOBS[job_id] = {**JOBS[job_id],
                                        "runtime_completed": completed, "runtime_total": total}
 
                 w4a8_audio = model.generate_batch(batch_requests, cancel_event=cancel_event,
-                                                  progress_callback=update_w4a8_progress)
+                                                  progress_callback=updateW4a8Progress,
+                                                  lineStartedCallback=startW4a8Line,
+                                                  resultCallback=saveW4a8Line,
+                                                  errorCallback=failW4a8Line)
                 set_model_status("loaded", engine_id=W4A8_ENGINE_ID, device="PyTorch CUDA · ComfyUI · model rezydentny", last_error=None)
-                elapsed = perf_counter() - batch_started
-                audio_seconds = sum(len(audio) / model.sample_rate for audio in w4a8_audio.values())
-                record_runtime_stats("dialogue", {"seconds": elapsed, "audio_seconds": audio_seconds,
-                                                   "calls": len(batch_requests)}, engine_id)
 
             for index, line in enumerate(lines, start=1):
+                if w4a8_audio is not None:
+                    continue
                 if cancel_event.is_set():
                     break
                 line_started_at = perf_counter()
@@ -11539,112 +11651,27 @@ def run_generation(
                     JOBS[job_id] = {**JOBS[job_id], "current": line["id"]}
                     LINE_JOB_STATUS[line["id"]] = "generating"
                 LOGGER.info("Generowanie %s: [%s/%s] STRREF %s · %s — rozpoczęto.", job_id, index, len(lines), strref, speaker_name)
-                temporary = None
-                marker_temporary = None
                 try:
-                    if w4a8_audio is not None:
-                        if line["id"] not in w4a8_audio:
-                            raise RuntimeError("W4A8 nie zwrócił audio dla tej kwestii.")
-                        combined = finish_generated_audio(w4a8_audio[line["id"]], model.sample_rate)
-                        sample_rate = model.sample_rate
-                    else:
-                        rendered_line = render_dialogue_line(
-                            line, segments_by_line[line["id"]], model, engine_id, generation_state,
-                            job_id, cancel_event, synthesis_dependencies,
-                        )
-                        combined = rendered_line.audio
-                        sample_rate = rendered_line.sample_rate
-                    if cancel_event.is_set():
-                        raise GenerationCancelled()
-                    output_profile = normalize_audio_output_profile(generation_state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
-                    filename = audio_artifact_filename(line, output_profile, variant=True)
-                    destination = audio_artifact_path(line, filename)
-                    if destination is None:
-                        raise RuntimeError("Nie udało się przygotować bezpiecznej ścieżki wyjściowego nagrania.")
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    temporary = destination.with_name(destination.stem + ".tmp-" + uuid.uuid4().hex[:8] + destination.suffix)
-                    write_audio_file(combined, sample_rate, temporary, output_profile)
-                    marker = audio_text_marker_path(line)
-                    marker_temporary = marker.with_name(marker.stem + ".tmp-" + uuid.uuid4().hex[:8] + ".json")
-                    marker_data = update_audio_storage_marker(line, filename, output_profile)
-                    marker_data["generation_sha256"] = generation_signature(line, line["polish_text"], generation_state)
-                    marker_temporary.write_text(json.dumps(marker_data, ensure_ascii=False), encoding="utf-8")
-                    with JOB_LOCK:
-                        if cancel_event.is_set():
-                            was_cancelled = True
-                        else:
-                            revision = archive_model_audio(line, engine_id, temporary, marker_data["generation_sha256"], line["polish_text"], job_id)
-                            temporary.replace(destination)
-                            marker_data["model_audio"] = {"engine": engine_id, "revision": revision}
-                            marker_temporary.write_text(json.dumps(marker_data, ensure_ascii=False), encoding="utf-8")
-                            marker_temporary.replace(marker)
-                            invalidate_project_audio_status_cache({line["id"]})
-                            update_state(lambda current: {
-                                **current, "approved_ids": [item for item in current["approved_ids"] if item != line["id"]],
-                            })
-                            was_cancelled = False
-                            LINE_JOB_STATUS[line["id"]] = "generated"
-                            updated_job = {
-                                **JOBS[job_id],
-                                "completed": index,
-                                "completed_tokens": JOBS[job_id]["completed_tokens"] + tokens_by_line[line["id"]],
-                            }
-                            if index == len(lines):
-                                final_state = "completed_with_errors" if updated_job["failed"] else "completed"
-                                updated_job = {**updated_job, "state": final_state, "current": None, "finished_at": time()}
-                            JOBS[job_id] = updated_job
-                    if was_cancelled:
-                        temporary.unlink(missing_ok=True)
-                        marker_temporary.unlink(missing_ok=True)
-                        raise GenerationCancelled()
-                    record_runtime_stats("dialogue", {"files": 1}, engine_id)
-                    job_elapsed = max(perf_counter() - job_started_at, 0.001)
-                    average_items_per_second = index / job_elapsed
-                    LOGGER.info(
-                        "Generowanie %s: [%s/%s] STRREF %s · %s — gotowe, audio %.1f s, czas %.1f s, średnio %.3f kwestii/s.",
-                        job_id, index, len(lines), strref, speaker_name, len(combined) / sample_rate,
-                        perf_counter() - line_started_at, average_items_per_second,
+                    rendered_line = render_dialogue_line(
+                        line, segments_by_line[line["id"]], model, engine_id, generation_state,
+                        job_id, cancel_event, synthesis_dependencies,
                     )
+                    persistGeneratedLine(index, line, rendered_line.audio,
+                                         rendered_line.sample_rate, line_started_at)
                 except GenerationCancelled:
-                    for temporary_path in (temporary, marker_temporary):
-                        if temporary_path is not None:
-                            temporary_path.unlink(missing_ok=True)
                     with JOB_LOCK:
                         LINE_JOB_STATUS[line["id"]] = "cancelled"
                         JOBS[job_id] = {**JOBS[job_id], "current": None}
                     LOGGER.info("Generowanie %s: przerwano STRREF %s; niedokończone audio odrzucono.", job_id, strref)
                     break
                 except Exception as error:
-                    for temporary_path in (temporary, marker_temporary):
-                        if temporary_path is not None:
-                            temporary_path.unlink(missing_ok=True)
-                    with JOB_LOCK:
-                        if cancel_event.is_set():
+                    if cancel_event.is_set():
+                        with JOB_LOCK:
                             LINE_JOB_STATUS[line["id"]] = "cancelled"
                             JOBS[job_id] = {**JOBS[job_id], "current": None}
-                            was_cancelled = True
-                        else:
-                            was_cancelled = False
-                            LINE_JOB_STATUS[line["id"]] = "error"
-                            errors = [*JOBS[job_id]["errors"], {"line_id": line["id"], "message": str(error)}]
-                            updated_job = {
-                                **JOBS[job_id],
-                                "failed": JOBS[job_id]["failed"] + 1,
-                                "completed": index,
-                                "errors": errors[-50:],
-                            }
-                            if index == len(lines):
-                                updated_job = {**updated_job, "state": "completed_with_errors", "current": None, "finished_at": time()}
-                            JOBS[job_id] = updated_job
-                    if was_cancelled:
                         LOGGER.info("Generowanie %s: przerwano STRREF %s; wynik kwestii odrzucono.", job_id, strref)
                         break
-                    job_elapsed = max(perf_counter() - job_started_at, 0.001)
-                    average_items_per_second = index / job_elapsed
-                    LOGGER.exception(
-                        "Generowanie %s: [%s/%s] STRREF %s · %s — błąd: %s; średnio %.3f kwestii/s.",
-                        job_id, index, len(lines), strref, speaker_name, error, average_items_per_second,
-                    )
+                    recordLineError(index, line, error, line_started_at)
         with JOB_LOCK:
             state = (
                 "cancelled" if cancel_event.is_set()
@@ -11676,15 +11703,30 @@ def run_generation(
         with JOB_LOCK:
             finished_at = time()
             cancelled = cancel_event.is_set()
+            previous_job = JOBS[job_id]
+            pending_lines = []
             for line in lines:
                 if LINE_JOB_STATUS.get(line["id"]) in {"queued", "generating"}:
                     LINE_JOB_STATUS[line["id"]] = "cancelled" if cancelled else "error"
+                    pending_lines.append(line)
+            previous_errors = previous_job["errors"]
+            errors = previous_errors if cancelled else [
+                *previous_errors,
+                {"message": str(error), "line_ids": [line["id"] for line in pending_lines]},
+            ]
+            completed = previous_job["completed"]
+            failed = previous_job["failed"]
+            if not cancelled:
+                completed = max(completed, previous_job["completed"] + len(pending_lines))
+                failed += len(pending_lines)
             JOBS[job_id] = {
-                **JOBS[job_id],
+                **previous_job,
                 "state": "cancelled" if cancelled else "failed",
                 "current": None,
                 "finished_at": finished_at,
-                "errors": [] if cancelled else [{"message": str(error)}],
+                "completed": completed,
+                "failed": failed,
+                "errors": errors[-50:],
             }
             task_seconds = max(0, finished_at - JOBS[job_id]["started_at"])
         if cancelled:

@@ -3,6 +3,7 @@ import threading
 from pathlib import Path
 
 import numpy
+import pytest
 from fastapi.testclient import TestClient
 
 from app import server
@@ -21,6 +22,62 @@ def _wait_for_move_job(client, job_id):
             return job
         time.sleep(0.02)
     raise AssertionError(f"Timed out waiting for model move job: {job_id}")
+
+
+def _startW4a8Job(monkeypatch, tmp_path, model, line_ids):
+    lines = [server.LINE_BY_ID[line_id] for line_id in line_ids]
+    reference = tmp_path / "reference.wav"
+    reference.write_bytes(b"reference")
+    profile = {"kind": "upload", "transcript": "Potwierdzona próbka głosu."}
+    for name, value in {
+        "MODEL_ROOT": tmp_path / "models",
+        "GENERATED_DIR": tmp_path / "generated",
+        "STATE_PATH": tmp_path / "state.json",
+        "LINES": lines,
+        "LINE_BY_ID": {line["id"]: line for line in lines},
+        "STATE": {**server.state_snapshot(), "tts_engine": "drama3-w4a8",
+                  "approved_ids": [], "selected_ids": line_ids},
+        "profile_reference": lambda *_args: (profile, reference, profile["transcript"]),
+        "drama3_reference": lambda *_args: (None, None),
+        "hifi_prompt_reference": lambda *_args: (None, None),
+        "load_selected_engine": lambda: model,
+        "synthesis_reference": lambda *_args: _yield_reference(reference),
+    }.items():
+        monkeypatch.setattr(server, name, value)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+    response = client.post("/api/generation", json={"ids": line_ids})
+    assert response.status_code == 200, response.text
+    return client, response.json()["job_id"]
+
+
+def _partialW4a8Model(outcome, first_saved, continue_generation):
+    class Model:
+        engine_id = "drama3-w4a8"
+        sample_rate = 44100
+
+        def count_tokens(self, text):
+            return max(1, len(text) // 4)
+
+        def generate_batch(self, requests, cancel_event=None, progress_callback=None,
+                           lineStartedCallback=None, resultCallback=None, errorCallback=None):
+            first = requests[0]
+            if lineStartedCallback:
+                lineStartedCallback(first["line_id"], 0, len(requests))
+            samples = numpy.full(4410, 0.1, dtype=numpy.float32)
+            resultCallback(first["line_id"], samples)
+            progress_callback(1, len(requests))
+            first_saved.set()
+            assert continue_generation.wait(3)
+            if outcome == "cancel":
+                raise server.GenerationCancelled()
+            second = requests[1]
+            if lineStartedCallback:
+                lineStartedCallback(second["line_id"], 1, len(requests))
+            errorCallback(second["line_id"], RuntimeError("Awaria drugiej kwestii"))
+            progress_callback(2, len(requests))
+            return {first["line_id"]: samples}
+
+    return Model()
 
 
 def test_w4a8_can_be_selected_as_a_model(monkeypatch):
@@ -49,27 +106,22 @@ def test_w4a8_generates_selected_lines_in_one_runtime_call_and_archives_by_engin
         def count_tokens(self, text):
             return max(1, len(text) // 4)
 
-        def generate_batch(self, requests, cancel_event=None, progress_callback=None):
+        def generate_batch(self, requests, cancel_event=None, progress_callback=None,
+                           lineStartedCallback=None, resultCallback=None, errorCallback=None):
             batch_calls.append(tuple(request["line_id"] for request in requests))
-            return {request["line_id"]: numpy.full(4410, 0.1, dtype=numpy.float32) for request in requests}
+            audio = {}
+            for index, request in enumerate(requests, start=1):
+                samples = numpy.full(4410, 0.1, dtype=numpy.float32)
+                if lineStartedCallback:
+                    lineStartedCallback(request["line_id"], index - 1, len(requests))
+                audio[request["line_id"]] = samples
+                if resultCallback:
+                    resultCallback(request["line_id"], samples)
+                if progress_callback:
+                    progress_callback(index, len(requests))
+            return audio
 
-    monkeypatch.setattr(server, "MODEL_ROOT", tmp_path / "models")
-    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "generated")
-    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
-    monkeypatch.setattr(server, "LINES", lines)
-    monkeypatch.setattr(server, "LINE_BY_ID", {line["id"]: line for line in lines})
-    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "tts_engine": "drama3-w4a8", "approved_ids": [], "selected_ids": line_ids})
-    monkeypatch.setattr(server, "profile_reference", lambda *_args: (profile, reference, profile["transcript"]))
-    monkeypatch.setattr(server, "drama3_reference", lambda *_args: (None, None))
-    monkeypatch.setattr(server, "hifi_prompt_reference", lambda *_args: (None, None))
-    monkeypatch.setattr(server, "load_selected_engine", lambda: Model())
-    monkeypatch.setattr(server, "synthesis_reference", lambda *_args: _yield_reference(reference))
-
-    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
-    started = client.post("/api/generation", json={"ids": line_ids})
-
-    assert started.status_code == 200, started.text
-    job_id = started.json()["job_id"]
+    client, job_id = _startW4a8Job(monkeypatch, tmp_path, Model(), line_ids)
     for _ in range(250):
         job = client.get(f"/api/generation/{job_id}").json()
         if job["state"] in server.TERMINAL_GENERATION_STATES:
@@ -81,6 +133,44 @@ def test_w4a8_generates_selected_lines_in_one_runtime_call_and_archives_by_engin
     for line_id in line_ids:
         recordings = client.get(f"/api/dialogues/{line_id}/model-audio").json()["recordings"]
         assert [record["engine"] for record in recordings] == ["drama3-w4a8"]
+
+
+@pytest.mark.parametrize("outcome", ["error", "cancel"])
+def test_w4a8_saves_and_counts_each_result_before_the_next_line_finishes(monkeypatch, tmp_path, outcome):
+    line_ids = ["dakkon-audio", "circlez-audio"]
+    first_saved = threading.Event()
+    continue_generation = threading.Event()
+    model = _partialW4a8Model(outcome, first_saved, continue_generation)
+    client, job_id = _startW4a8Job(monkeypatch, tmp_path, model, line_ids)
+    try:
+        assert first_saved.wait(3)
+        running = client.get(f"/api/generation/{job_id}").json()
+        first_recordings = client.get(f"/api/dialogues/{line_ids[0]}/model-audio").json()["recordings"]
+        second_recordings = client.get(f"/api/dialogues/{line_ids[1]}/model-audio").json()["recordings"]
+
+        assert running["state"] == "running"
+        assert running["completed"] == 1
+        assert running["runtime_completed"] == 1
+        assert [record["engine"] for record in first_recordings] == ["drama3-w4a8"]
+        assert second_recordings == []
+        if outcome == "cancel":
+            cancelled = client.post(f"/api/generation/{job_id}/cancel")
+            assert cancelled.status_code == 200
+    finally:
+        continue_generation.set()
+
+    for _ in range(250):
+        finished = client.get(f"/api/generation/{job_id}").json()
+        if finished["state"] in server.TERMINAL_GENERATION_STATES:
+            break
+        time.sleep(0.02)
+
+    assert finished["state"] == ("cancelled" if outcome == "cancel" else "completed_with_errors"), finished
+    assert finished["completed"] == (1 if outcome == "cancel" else 2)
+    assert finished["failed"] == (0 if outcome == "cancel" else 1)
+    assert [record["engine"] for record in client.get(
+        f"/api/dialogues/{line_ids[0]}/model-audio").json()["recordings"]] == ["drama3-w4a8"]
+    assert client.get(f"/api/dialogues/{line_ids[1]}/model-audio").json()["recordings"] == []
 
 
 class _yield_reference:
@@ -121,7 +211,7 @@ def test_w4a8_prompt_shares_loader_codec_and_reference_between_lines(tmp_path, m
     segment = {"speaker_id": "deion", "text": "Tekst testowy.", "reference_audio": str(reference),
                "reference_text": "Próbka testowa."}
 
-    prompt, save_nodes = adapter._build_prompt([
+    prompt, save_nodes, output_prefixes = adapter._build_prompt([
         {"line_id": "line-1", "segments": [segment]},
         {"line_id": "line-2", "segments": [segment]},
     ])
@@ -132,6 +222,21 @@ def test_w4a8_prompt_shares_loader_codec_and_reference_between_lines(tmp_path, m
     assert sum(node["class_type"] == "Drama3Generate" for node in prompt.values()) == 2
     assert sum(node["class_type"] == "SaveAudio" for node in prompt.values()) == 2
     assert set(save_nodes) == {"line-1", "line-2"}
+    assert set(output_prefixes) == {"line-1", "line-2"}
+
+
+def test_w4a8_rejects_drive_relative_output_subfolders(tmp_path, monkeypatch):
+    comfy = tmp_path / "ComfyUI"
+    (comfy / "output").mkdir(parents=True)
+    adapter = Drama3W4A8Adapter(tmp_path)
+    monkeypatch.setattr(adapter, "paths", {"comfy": comfy})
+
+    try:
+        adapter._managed_output_path({"type": "output", "filename": "clip.wav", "subfolder": "D:relative"})
+    except RuntimeError as error:
+        assert "niebezpieczny katalog" in str(error)
+    else:
+        raise AssertionError("Drive-relative output subfolder must be rejected")
 
 
 def test_w4a8_runtime_rejects_redirected_parent_directories(tmp_path, monkeypatch):

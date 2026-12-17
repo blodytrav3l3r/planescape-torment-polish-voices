@@ -30,7 +30,7 @@ W4A8_MODEL_SIZE = 24_603_575_736
 W4A8_CODEC_SIZE = 1_565_647_484
 REFERENCE_AUDIO_MAX_BYTES = 128 * 1024**2
 W4A8_ENGINE_ID = "drama3-w4a8"
-MAX_PROMPT_LINES = 32
+MAX_PROMPT_LINES = 1
 LOGGER = logging.getLogger(__name__)
 
 
@@ -472,7 +472,8 @@ class Drama3W4A8Adapter:
         raise RuntimeError(f"ComfyUI nie uruchomił się w czasie {self.startup_timeout_seconds}s. Log: {log_path}")
 
     def generate_batch(self, requests: list[dict[str, Any]], cancel_event: threading.Event | None = None,
-                       progress_callback: Any = None) -> dict[str, numpy.ndarray]:
+                       progress_callback: Any = None, lineStartedCallback: Any = None,
+                       resultCallback: Any = None, errorCallback: Any = None) -> dict[str, numpy.ndarray]:
         if not requests:
             return {}
         with self._lock:
@@ -482,19 +483,38 @@ class Drama3W4A8Adapter:
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("Generowanie Drama 3 W4A8 anulowano.")
                 batch = requests[offset:offset + MAX_PROMPT_LINES]
-                prompt, save_nodes = self._build_prompt(batch)
-                queued = self._request("/prompt", {"prompt": prompt, "client_id": "planescape-w4a8"})
-                prompt_id = queued.get("prompt_id")
-                if not isinstance(prompt_id, str):
-                    raise RuntimeError("ComfyUI nie zwrócił identyfikatora zadania.")
-                record = self._wait_for_prompt(prompt_id, cancel_event)
-                audio.update(self._read_outputs(record, save_nodes))
+                line_id = str(batch[0]["line_id"])
+                if lineStartedCallback:
+                    lineStartedCallback(line_id, offset, len(requests))
+                prompt, save_nodes, output_prefixes = self._build_prompt(batch)
+                try:
+                    queued = self._request("/prompt", {"prompt": prompt, "client_id": "planescape-w4a8"})
+                    prompt_id = queued.get("prompt_id")
+                    if not isinstance(prompt_id, str):
+                        raise RuntimeError("ComfyUI nie zwrócił identyfikatora zadania.")
+                    record = self._wait_for_prompt(prompt_id, cancel_event)
+                    completed_audio = self._read_outputs(record, save_nodes)
+                except Exception as error:
+                    self.cleanupOutputs(output_prefixes.values())
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise
+                    if errorCallback is None:
+                        raise
+                    errorCallback(line_id, error)
+                    if progress_callback:
+                        progress_callback(offset + len(batch), len(requests))
+                    continue
+                if resultCallback is None:
+                    audio.update(completed_audio)
+                if resultCallback:
+                    for completed_line_id, samples in completed_audio.items():
+                        resultCallback(completed_line_id, samples)
                 self.model_warmed = True
                 if progress_callback:
                     progress_callback(min(offset + len(batch), len(requests)), len(requests))
             return audio
 
-    def _build_prompt(self, requests: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, str]]:
+    def _build_prompt(self, requests: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
         prompt: dict[str, Any] = {
             "1": {"class_type": "Drama3Loader", "inputs": {
                 "model_name": W4A8_MODEL_NAME, "experts": "in RAM", "expert_cache_gb": 12.0,
@@ -505,6 +525,7 @@ class Drama3W4A8Adapter:
         voice_cache: dict[str, str] = {}
         next_node = 10
         save_nodes: dict[str, str] = {}
+        output_prefixes: dict[str, str] = {}
         for request in requests:
             line_id = str(request["line_id"])
             segments = request["segments"]
@@ -540,16 +561,35 @@ class Drama3W4A8Adapter:
                 generation_inputs[f"voices.voice{slot}"] = [voice_node, 0]
             generate_id, decode_id, save_id = str(next_node), str(next_node + 1), str(next_node + 2)
             next_node += 3
+            output_prefix = f"planescape_w4a8/{uuid.uuid4().hex}_{hashlib.sha256(line_id.encode('utf-8')).hexdigest()[:16]}"
             prompt[generate_id] = {"class_type": "Drama3Generate", "inputs": generation_inputs}
             prompt[decode_id] = {"class_type": "Drama3Decode", "inputs": {
                 "codec": ["2", 0], "codes": [generate_id, 0], "shorten_long_pauses": True,
             }}
             prompt[save_id] = {"class_type": "SaveAudio", "inputs": {
                 "audio": [decode_id, 0],
-                "filename_prefix": f"planescape_w4a8/{uuid.uuid4().hex}_{hashlib.sha256(line_id.encode('utf-8')).hexdigest()[:16]}",
+                "filename_prefix": output_prefix,
             }}
             save_nodes[line_id] = save_id
-        return prompt, save_nodes
+            output_prefixes[line_id] = output_prefix
+        return prompt, save_nodes, output_prefixes
+
+    def cleanupOutputs(self, output_prefixes: Any) -> None:
+        output_root = (self.paths["comfy"] / "output" / "planescape_w4a8").absolute()
+        if not output_root.exists() or not _path_chain_is_safe(self.paths["comfy"], output_root):
+            return
+        resolved_root = output_root.resolve()
+        for prefix in output_prefixes:
+            filename_prefix = Path(str(prefix)).name + "_"
+            for path in output_root.glob(filename_prefix + "*"):
+                try:
+                    if not path.is_file() or _has_redirect(path):
+                        continue
+                    resolved_path = path.resolve(strict=True)
+                    if resolved_path.is_relative_to(resolved_root):
+                        resolved_path.unlink(missing_ok=True)
+                except OSError:
+                    LOGGER.warning("Nie udało się usunąć częściowego pliku ComfyUI: %s", path, exc_info=True)
 
     def _voice_key(self, segment: dict[str, Any]) -> str:
         path = Path(segment["reference_audio"])
@@ -626,21 +666,28 @@ class Drama3W4A8Adapter:
         if metadata.get("type") != "output":
             raise RuntimeError("ComfyUI zwrócił plik poza katalogiem wyjściowym.")
         output_root = self.paths["comfy"] / "output"
-        if _has_redirect(output_root):
+        if not _path_chain_is_safe(self.paths["comfy"], output_root):
             raise RuntimeError("Katalog wyjściowy ComfyUI jest dowiązaniem lub punktem przekierowania.")
         filename = str(metadata.get("filename") or "")
         subfolder = str(metadata.get("subfolder") or "")
         if not filename or Path(filename).name != filename or "\\" in filename or "/" in filename:
             raise RuntimeError("ComfyUI zwrócił niebezpieczną ścieżkę audio.")
         relative_folder = Path(subfolder)
-        if relative_folder.is_absolute() or any(part in {"..", ""} for part in relative_folder.parts):
+        if (relative_folder.is_absolute() or relative_folder.drive or ":" in subfolder
+                or any(part in {"..", ""} for part in relative_folder.parts)):
             raise RuntimeError("ComfyUI zwrócił niebezpieczny katalog audio.")
-        target = output_root / relative_folder / filename
         lexical_root = output_root.absolute()
+        target = (lexical_root / relative_folder / filename).absolute()
+        try:
+            target.relative_to(lexical_root)
+        except ValueError as error:
+            raise RuntimeError("ComfyUI zwrócił ścieżkę poza katalogiem wyjściowym.") from error
         cursor = target
         while cursor != lexical_root:
             if _has_redirect(cursor):
                 raise RuntimeError("ComfyUI zwrócił plik audio przez dowiązanie lub punkt przekierowania.")
+            if cursor.parent == cursor:
+                raise RuntimeError("ComfyUI zwrócił niebezpieczną ścieżkę audio.")
             cursor = cursor.parent
         resolved_root, resolved_target = lexical_root.resolve(), target.resolve(strict=True)
         if not resolved_target.is_relative_to(resolved_root) or not resolved_target.is_file():

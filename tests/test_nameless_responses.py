@@ -38,6 +38,7 @@ def test_nameless_summary_counts_active_engine_versions(monkeypatch):
             "omnivoice": {"generated": 0, "approved": 0},
             "drama3-q3": {"generated": 1, "approved": 1},
             "drama3-q4": {"generated": 1, "approved": 0},
+            "drama3-w4a8": {"generated": 0, "approved": 0},
         },
         "active_engine": "drama3-q3",
     }
