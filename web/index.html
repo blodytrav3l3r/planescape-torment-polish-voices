@@ -74,6 +74,13 @@
         <button type="button" class="metric card-surface metric-filter" data-audio-filter="approved" aria-pressed="false" title="Pokaż zatwierdzone polskie nagrania"><span class="metric-icon icon-review">✓</span><span class="metric-copy"><span class="label">ZATWIERDZONE</span><strong id="metricApproved">—</strong><small>zaakceptowane ręcznie</small></span></button>
       </section>
 
+      <section class="metrics nameless-overview-metrics" id="namelessOverviewMetrics" aria-label="Podsumowanie odpowiedzi Bezimiennego" hidden>
+        <article class="metric card-surface"><span class="metric-icon icon-lines">↳</span><div><span class="label">ODPOWIEDZI BEZIMIENNEGO</span><strong id="namelessMetricTotal">—</strong><small>wybory dialogowe w grze</small></div></article>
+        <article class="metric card-surface"><span class="metric-icon icon-ready">♫</span><div><span class="label">WYGENEROWANE · AKTYWNY MODEL</span><strong id="namelessMetricGenerated">—</strong><small>odpowiedzi z audio</small></div></article>
+        <article class="metric card-surface"><span class="metric-icon icon-voices">◷</span><div><span class="label">DO ODSŁUCHU</span><strong id="namelessMetricReview">—</strong><small>wygenerowane, niezatwierdzone</small></div></article>
+        <article class="metric card-surface"><span class="metric-icon icon-review">✓</span><div><span class="label">ZATWIERDZONE</span><strong id="namelessMetricApproved">—</strong><small>dla aktywnego modelu</small></div></article>
+      </section>
+
       <section class="runtime-panel card-surface" aria-label="Stan modelu i statystyki pracy">
         <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option><option value="omnivoice">OmniVoice · lokalnie</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
         <div class="runtime-load-progress" id="runtimeLoadProgress" hidden>
@@ -164,6 +171,10 @@
         </aside>
 
         <section class="dialogue-area" id="dialogueArea">
+          <section class="nameless-entry-section card-surface" aria-labelledby="namelessEntryHeading">
+            <div><span class="label">POSTAĆ GRACZA · ODPOWIEDZI</span><h2 id="namelessEntryHeading">Odpowiedzi Bezimiennego</h2><p>Osobny zbiór kwestii gracza. Przeglądaj, generuj i odsłuchuj je niezależnie od dialogów postaci niezależnych.</p></div>
+            <button type="button" class="button button-quiet" id="openNamelessSection">Otwórz odpowiedzi</button>
+          </section>
           <div class="toolbar card-surface">
             <div class="toolbar-title"><div><span class="label" id="activeGroupLabel">WSZYSTKIE GRUPY</span><h2 id="activeTitle">Wszystkie kwestie</h2></div><span class="results-count" id="resultCount">—</span></div>
             <div class="toolbar-controls">
@@ -190,6 +201,12 @@
                 </select>
                 <button id="clearFiltersButton" class="button button-quiet filter-reset" hidden>Wyczyść filtry</button>
               </div>
+              <div id="originalDubbingBulkActions" class="toolbar-bulk-dubbing-group" aria-label="Zarządzanie oryginalnym dubbingiem">
+                <span class="toolbar-group-label">ORYGINALNY DUBBING</span>
+                <button id="allowOriginalDubbingOverrideButton" class="button button-quiet">Zezwól AI w wynikach</button>
+                <button id="protectOriginalDubbingButton" class="button button-quiet">Chroń oryginał w wynikach</button>
+                <small>Zmiana obejmuje wszystkie kwestie pasujące do filtrów, nie tylko bieżącą stronę.</small>
+              </div>
               <div class="toolbar-selection-group" aria-label="Zaznaczanie kwestii">
                 <span class="toolbar-group-label">ZAZNACZ</span>
                 <button id="selectPageButton" class="button button-quiet">Zaznacz stronę</button>
@@ -210,7 +227,7 @@
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony"><label for="dialoguePageInput">Idź do</label><input id="dialoguePageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony dialogów"><button type="button" class="button button-quiet" id="dialoguePageGo">Idź</button></div><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
         </section>
         <section class="card-surface nameless-view" id="namelessView" hidden aria-labelledby="namelessTitle">
-          <header><span class="label">POSTAĆ GRACZA · ODPOWIEDZI</span><h2 id="namelessTitle">Bezimienny</h2><p>Przeglądaj wybory dialogowe i przygotuj głos postaci.</p><p id="namelessSummary" role="status"></p></header>
+          <header class="nameless-view-heading"><div><span class="label">POSTAĆ GRACZA · ODPOWIEDZI</span><h2 id="namelessTitle">Bezimienny</h2><p>Przeglądaj wybory dialogowe i przygotuj głos postaci.</p><p id="namelessSummary" role="status"></p></div><button type="button" class="button button-quiet" id="namelessBackToDialogues">← Wróć do kwestii</button></header>
           <section class="nameless-voices">
             <header class="nameless-voice-heading"><span class="label">PRÓBKA REFERENCYJNA</span><h3>Głos Bezimiennego</h3><p>Wybierz głos używany do generowania odpowiedzi.</p></header>
             <div class="nameless-active-voice">
@@ -225,7 +242,8 @@
           <div class="nameless-filters"><label>Szukaj<input id="namelessSearch" type="search" placeholder="Tekst lub StrRef"></label><label>Rozmówca<input id="namelessSpeaker" placeholder="Nazwa postaci"></label><label>Status<select id="namelessStatus"><option value="all">Wszystkie</option><option value="missing">Bez audio</option><option value="review">Do odsłuchu</option><option value="approved">Zatwierdzone</option><option value="uncertain">Wymagające kontroli</option></select></label><button type="button" class="button button-quiet" id="namelessReset">Wyczyść filtry</button></div>
           <label class="nameless-dialogue-filter">Dialog DLG<input id="namelessDialogue" placeholder="Kod dialogu"></label>
           <p id="namelessCount" role="status"></p>
-          <div class="nameless-actions"><button type="button" class="button button-quiet" id="namelessSelectPage">Zaznacz stronę</button><button type="button" class="button button-quiet" id="namelessClearSelection">Odznacz</button><button type="button" class="button button-primary" id="namelessGenerateSelected" disabled>Generuj zaznaczone</button></div>
+          <div class="nameless-actions"><button type="button" class="button button-quiet" id="namelessSelectPage">Zaznacz stronę</button><button type="button" class="button button-quiet" id="namelessSelectAll">Zaznacz wszystkie do generowania</button><button type="button" class="button button-quiet" id="namelessClearSelection">Odznacz</button><button type="button" class="button button-primary" id="namelessGenerateSelected" disabled>Generuj zaznaczone</button></div>
+          <div class="nameless-file-actions" aria-label="Zarządzanie wygenerowanymi plikami audio"><strong>Pliki audio</strong><span id="namelessFileSelectionCount" role="status">0 zaznaczonych plików audio</span><small>Usuwanie obejmuje wygenerowane wersje; źródłowe nagrania z gry pozostają bez zmian.</small><small id="namelessFileManagementStatus" role="status" aria-live="polite" hidden></small><button type="button" class="button button-quiet" id="namelessSelectFilesPage">Zaznacz pliki na stronie</button><button type="button" class="button button-quiet" id="namelessClearFiles">Wyczyść wybór plików</button><button type="button" class="button button-danger" id="namelessDeleteSelected" disabled>Usuń zaznaczone pliki</button></div>
           <div id="namelessList" class="nameless-list"></div>
           <nav class="pagination"><button class="button button-quiet" id="namelessPrev">← Wstecz</button><span id="namelessPage"></span><button class="button button-quiet" id="namelessNext">Dalej →</button></nav>
           <section class="nameless-export"><h3>Eksport do moda</h3><label>Silnik<select id="namelessExportEngine"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 Q3</option><option value="drama3-q4">Drama 3 Q4</option></select></label><a class="button button-quiet" id="namelessExport" href="/api/nameless/export">Pobierz komponent WeiDU</a><p>Eksport obejmuje zatwierdzone odpowiedzi wybranego silnika. Instalacja w grze wymaga weryfikacji odsłuchu.</p></section>
@@ -373,6 +391,7 @@
               <small class="voice-reference-hint" id="voiceReferenceHint"></small>
               <section class="voice-reference-audit" id="voiceReferenceAudit" aria-live="polite">
                 <div><strong id="voiceReferenceAuditTitle">Ocena próbki</strong><p id="voiceReferenceAuditMessage"></p><small id="voiceReferenceAuditSource"></small></div>
+                <button type="button" class="button button-primary" id="confirmVoiceReference" hidden>Potwierdź próbkę po odsłuchu</button>
                 <button type="button" class="button button-quiet" id="showReferenceOptions">Przeglądaj nagrania z moda</button>
               </section>
               <section class="voice-trim-panel" id="voiceTrimPanel" aria-labelledby="voiceTrimTitle" hidden>
@@ -657,7 +676,7 @@
             <div id="localModelDetailActions" class="local-model-detail-actions"></div>
             <section id="drama3SettingsPanel" class="local-model-download-info" hidden>
               <header><div><span class="label">SYNTEZA · DRAMA 3</span><h4>Ustawienia syntezy</h4></div></header>
-              <p>Ustawienia wspólne dla Q3 i Q4. Zmiana oznaczy wcześniejsze wyniki jako nieaktualne.</p>
+              <p>Ustawienia startowe dla RTX 4090. Warstwy ekspertów są dobierane osobno do Q3 i Q4. Zmiana parametrów oznaczy wcześniejsze wyniki jako nieaktualne.</p>
               <div class="drama3-presets" aria-label="Profile ustawień Drama 3">
                 <button type="button" class="button button-quiet" data-drama3-preset="preview">Szybki podgląd</button>
                 <button type="button" class="button button-quiet" data-drama3-preset="standard">Standard</button>
@@ -665,7 +684,8 @@
               </div>
               <small>Profil uzupełnia pola. Zapisz ustawienia, aby go zastosować. Długie kwestie są dzielone przy granicach zdań i członów.</small>
               <form id="drama3SettingsForm" class="omnivoice-adapter-import">
-                <label><span class="label">WARSTWY EKSPERTÓW W RAM</span><input name="cpu_expert_layers" type="number" min="0" max="40" required></label>
+                <label><span class="label">WARSTWY CPU · Q3</span><input name="cpu_expert_layers_q3" type="number" min="0" max="40" required></label>
+                <label><span class="label">WARSTWY CPU · Q4</span><input name="cpu_expert_layers_q4" type="number" min="0" max="40" required></label>
                 <label><span class="label">KONTEKST</span><input name="context_length" type="number" min="512" max="8192" required></label>
                 <label><span class="label">LIMIT RAMEK</span><input name="max_tokens" type="number" min="64" max="4096" required></label>
                 <label><span class="label">TEMPERATURA</span><input name="temperature" type="number" min="0" max="2" step="0.05" required></label>

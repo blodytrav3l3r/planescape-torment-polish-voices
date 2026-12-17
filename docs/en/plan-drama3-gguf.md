@@ -4,6 +4,14 @@
 
 Check whether Q3_K_S and Q4_K_S improve Polish pronunciation, acting, and voice similarity compared with approved VoxCPM2 audio. Synthesis and analysis run locally. Existing audio, TLK text, and original dubbing remain unchanged. Drama 3 starts as a pilot and becomes an optional engine after listening review.
 
+## Current runtime behavior
+
+Generation starts the app-owned audio.cpp server on first use. The weights load once and stay in VRAM across dialogue requests. Each line is sent as a separate request to the same server. After five minutes without work, the server releases VRAM. Switching models or settings, cancellation, and app shutdown also release only the process owned by the app.
+
+## Local verification
+
+On 17 December 2026, a technical Q4_K_S smoke test ran on an RTX 4090 with the short line “Ty, cóż cię tutaj sprowadza?” and the STRREF 706 Hi-Fi reference. The server loaded the model in 17.64 seconds. Two synthesis requests took 3.89 and 2.07 seconds for 2.79 seconds of audio; the server PID stayed the same. Peak GPU memory was 23,293 of 24,564 MiB, and the Windows process peak working set was 25,289 MiB. This confirms process reuse on this machine, leaves about 1.2 GiB of VRAM headroom, and does not assess speech quality. A timer test confirmed unload after five idle minutes. The test audio stayed outside the project.
+
 ## Documentation findings
 
 - The [GGUF model card](https://huggingface.co/Jmica/Drama-3-GGUF) lists 18.93 GiB for Q3_K_S and 22.91 GiB for Q4_K_S. Expert banks are quantized, other backbone matrices use Q8_0, and the codec uses FP16. V2 is the default revision with checkpoint 78e5ab7. V1 and V2 use identical filenames, so pin the full repository revision and file SHA-256.
@@ -19,7 +27,7 @@ Check whether Q3_K_S and Q4_K_S improve Polish pronunciation, acting, and voice 
 
 ## 2. Local integration
 
-- Add a Drama 3 adapter behind the common synthesis interface. Run audio.cpp in a separate process, communicating only over loopback. Do not download during generation. Pin backend version, files, and configuration.
+- Keep the Drama 3 adapter behind the common synthesis interface. Run the pinned `audiocpp_server` in one app-owned process, communicating only over loopback. Reuse its resident model across requests. Do not download during generation. Pin backend version, files, and configuration.
 - Store models under `models/tts/drama3-gguf` in separate revision and quantization directories. In Local models, show paths, status, size, download progress and cancellation, checksum verification, and confirmed deletion. Do not delete the active model.
 - Run one TTS session at a time. Release the previous session and GPU memory before switching. Measure actual peak VRAM/RAM, loading time, and generation time. Q4 may require moving some experts to RAM. Q3 also needs space for context, codec, and buffers. A 22.91 GiB file is not guaranteed to fit in 24 GB of VRAM.
 - Check process health, timeouts, cancellation, errors, and crash cleanup. Never accept file paths from clients. Expose references in a controlled working directory.

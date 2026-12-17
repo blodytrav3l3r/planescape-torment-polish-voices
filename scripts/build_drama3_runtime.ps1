@@ -17,10 +17,14 @@ if (Test-Path $source) {
 }
 & git -C $source -c submodule.external/audio.cpp-server-frontends.url=https://github.com/0xShug0/audio.cpp-server-frontends.git submodule update --init --recursive
 if ($LASTEXITCODE -ne 0) { throw 'Submodule initialization failed.' }
+& python (Join-Path $PSScriptRoot 'patch_audio_cpp_drama3_cache.py')
+if ($LASTEXITCODE -ne 0) { throw 'Drama 3 reference-cache patch failed.' }
 Push-Location $source
 try {
-    & ./scripts/build_windows.ps1 -Preset windows-cuda-release -ModelSet custom -Models fish_drama3 -Target audiocpp_cli -Jobs $Jobs
-    if ($LASTEXITCODE -ne 0) { throw 'audio.cpp build failed.' }
+    foreach ($target in @('audiocpp_server')) {
+        & ./scripts/build_windows.ps1 -Preset windows-cuda-release -ModelSet custom -Models fish_drama3 -Target $target -Jobs $Jobs
+        if ($LASTEXITCODE -ne 0) { throw "audio.cpp build failed for $target." }
+    }
 } finally {
     Pop-Location
 }

@@ -2,12 +2,16 @@
 
 ## Uruchomienie pilotażu w aplikacji
 
-1. Na Windows przygotuj Git, CMake, narzędzia C++ Visual Studio i CUDA Toolkit zgodne z wymaganiami [audio.cpp](https://github.com/JarodMica/audio.cpp). Uruchom `powershell -File scripts/build_drama3_runtime.ps1` w katalogu projektu. Skrypt pobiera przypięty kod i buduje `audiocpp_cli` w `.tools/audio-cpp`.
+1. Na Windows przygotuj Git, CMake, narzędzia C++ Visual Studio i CUDA Toolkit zgodne z wymaganiami [audio.cpp](https://github.com/JarodMica/audio.cpp). Uruchom `powershell -File scripts/build_drama3_runtime.ps1` w katalogu projektu. Skrypt buduje przypięty `audiocpp_server` w `.tools/audio-cpp`.
 2. W zakładce **Modele lokalne** wybierz Drama 3 Q3 lub Q4 i pobierz wagi. Pobieranie pokazuje postęp i sprawdza SHA-256. Wagi zajmują około 19 lub 23 GiB, bez plików kompilacji.
 3. Wybierz silnik Drama 3, ustaw potwierdzoną próbkę głosu i jej transkrypcję. Przy kwestii wybierz **Porównaj warianty audio**. Odsłuchaj wyniki, opcjonalnie sprawdź je lokalnym Whisperem. Zatwierdzenie istniejącego audio pozostaje bez zmian do jawnego wyboru kandydata.
-4. Pilotaż uruchamia osobny proces dla każdego fragmentu. Można go anulować. Generowanie wsadowe Drama 3 pozostaje wyłączone do czasu oceny sprzętowej i odsłuchu.
+4. Generowanie uruchamia własny serwer audio.cpp przy pierwszej potrzebie. Wagi są ładowane raz i pozostają w VRAM między kolejnymi kwestiami; każda kwestia trafia do istniejącego serwera jako osobne żądanie. Po 5 minutach bezczynności serwer zwalnia VRAM. Zmiana modelu lub ustawień, anulowanie i zamknięcie aplikacji również zwalniają wyłącznie proces uruchomiony przez aplikację.
 
-Kompilacja i inferencja CUDA wymagają weryfikacji na docelowym komputerze. Testy z atrapą procesu nie potwierdzają jakości wymowy ani zużycia pamięci. Raportowanie szczytowej pamięci i ślepa ocena całego zestawu pozostają etapami pilotażu opisanymi poniżej.
+## Weryfikacja lokalna
+
+17 grudnia 2026 wykonano techniczny smoke test Q4_K_S na RTX 4090, na krótkiej kwestii „Ty, cóż cię tutaj sprowadza?” i referencji Hi‑Fi STRREF 706. Serwer załadował model w 17,64 s. Dwa żądania syntezy wykonały się w 3,89 s i 2,07 s dla audio trwającego 2,79 s; PID serwera pozostał ten sam. Szczyt zajętości GPU podczas pomiaru wyniósł 23 293 z 24 564 MiB, a szczytowy working set procesu Windows 25 289 MiB. To potwierdza ponowne użycie procesu na tej maszynie, ale zostawia około 1,2 GiB zapasu VRAM i nie stanowi oceny jakości mowy. Test timerem potwierdził wyładowanie po pięciu minutach bezczynności; plik testowy pozostał poza projektem.
+
+Kompilacja i inferencja CUDA wymagają weryfikacji na docelowym komputerze. Testy API nie potwierdzają jakości wymowy ani zużycia pamięci. Raportowanie szczytowej pamięci i ślepa ocena całego zestawu pozostają etapami pilotażu opisanymi poniżej.
 
 ## Cel i granice
 

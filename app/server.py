@@ -70,7 +70,8 @@ from app.omnivoice_model import LORA_ARCHIVE_MAX_BYTES, OMNIVOICE_REPOSITORY, OM
 from app.omnivoice_runtime import OmniVoiceAdapter, OmniVoiceWorker
 from app.drama3_runtime import (
     DRAMA3_ENGINES, DRAMA3_REPOSITORY, DRAMA3_REVISION, DRAMA3_RUNTIME_REVISION, DRAMA3_VARIANTS,
-    Drama3Adapter, drama3_executable, drama3_model_path, drama3_options, verify_drama3_file,
+    Drama3Adapter, drama3_server_executable, drama3_session_settings,
+    drama3_model_path, drama3_options, verify_drama3_file,
     drama3_status as inspect_drama3_status, mark_drama3_verified,
     install_drama3_weights, verify_manually_installed_drama3,
     normalize_drama3_settings,
@@ -463,6 +464,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         and profile.get("kind") in ("mod", "upload", "missing", "game_pl")
         and (profile["kind"] != "game_pl" or isinstance(profile.get("game_resref"), str))
         and ("trim_accepted_by_user" not in profile or isinstance(profile["trim_accepted_by_user"], bool))
+        and ("reference_confirmed_by_user" not in profile or isinstance(profile["reference_confirmed_by_user"], bool))
         and ("uses_default_reference" not in profile or isinstance(profile["uses_default_reference"], bool))
         and ("reference_language" not in profile or (isinstance(profile["reference_language"], str) and profile["reference_language"] in {"en", "pl", "de", "fr", "es", "it", "pt"}))
         and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id", "source_sample_id", "source_sample_speaker_id") if key in profile)
@@ -1209,7 +1211,7 @@ def engine_generation_options(
         # Drama accepts one reference, so prefer an explicitly selected, confirmed Hi-Fi sample.
         reference = prompt_path or reference_path
         transcript = prompt_transcript if prompt_path else str(profile.get("transcript", ""))
-        options = drama3_options(text, reference, transcript or "", profile.get("drama3_settings"))
+        options = drama3_options(text, reference, transcript or "", profile.get("drama3_settings"), engine_id)
         return {**options, "options": {**options["options"], "reference_tuning": profile.get("drama3_reference_tuning", {})}}
     if engine_id == "omnivoice":
         speech_text = clean_omnivoice_text(text)
@@ -4228,6 +4230,12 @@ def resume_hybrid_dubbing_queue() -> None:
     _start_hybrid_batch_worker()
 
 
+@app.on_event("shutdown")
+def release_persistent_tts_processes() -> None:
+    if isinstance(TTS_MODEL, Drama3Adapter):
+        release_tts_model()
+
+
 @app.get("/api/config/game")
 def get_game_location() -> dict[str, Any]:
     with JOB_LOCK:
@@ -5381,6 +5389,29 @@ def characters() -> list[dict[str, Any]]:
     return _characters_data()
 
 
+@app.get("/api/characters/localized-names")
+def character_localized_names() -> dict[str, dict[str, str]]:
+    try:
+        assignments = game_voice_mapping.assignments(GAME_ROOT_AT_START, list(CHARACTER_BY_ID.values()))
+    except (OSError, ValueError, struct.error) as error:
+        LOGGER.warning("Nie udało się odczytać polskich nazw postaci z danych gry: %s", error)
+        return {"names": {}}
+    names_by_speaker: dict[str, set[str]] = {}
+    for assignment in assignments.values():
+        speaker_id = assignment.get("speaker_id")
+        localized_name = assignment.get("speaker_name")
+        if speaker_id not in CHARACTER_BY_ID or not isinstance(localized_name, str) or not localized_name.strip():
+            continue
+        names_by_speaker.setdefault(speaker_id, set()).add(" ".join(localized_name.split()))
+    localized_names = {
+        speaker_id: next(iter(names))
+        for speaker_id, names in names_by_speaker.items()
+        if len(names) == 1
+        and next(iter(names)).casefold() != str(CHARACTER_BY_ID[speaker_id].get("speaker_name", "")).casefold()
+    }
+    return {"names": localized_names}
+
+
 @app.get("/api/characters/roster")
 def character_roster() -> dict[str, Any]:
     return _characters_roster_data()
@@ -5447,12 +5478,14 @@ def _characters_roster_data(progress_callback: Callable[[int, int], None] | None
 
 
 def voice_reference_review_summary(speaker_id: str, profile: dict[str, Any] | None, path: Path | None) -> dict[str, str]:
-    if profile and profile.get("kind") == "game_pl":
-        status = "game_pl" if path else "missing"
-        return {"status": status, "message": "Polskie nagranie z gry wymaga odsłuchu." if path else "Brak polskiego archiwum voice.bif."}
     if not profile or not path:
         status = "narrator_unassigned" if speaker_id == NARRATOR_PROFILE_ID else "missing"
         return {"status": status, "message": "Brak dostępnej próbki audio."}
+    if profile.get("reference_confirmed_by_user") is True:
+        return {"status": "user_confirmed", "message": "Próbka została odsłuchana i potwierdzona przez użytkownika."}
+    if profile and profile.get("kind") == "game_pl":
+        status = "game_pl" if path else "missing"
+        return {"status": status, "message": "Polskie nagranie z gry wymaga odsłuchu." if path else "Brak polskiego archiwum voice.bif."}
     if speaker_id == NARRATOR_PROFILE_ID:
         if profile.get("kind") == "mod":
             return {"status": "narrator_mod_reference", "message": "Głos narratora używa nagrania z moda; sprawdź jego dopasowanie."}
@@ -6551,19 +6584,7 @@ def dialogues(
         raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
     if voice_structure not in {None, "", "mixed", "narrator", "character"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
-    query_dependencies = DialogueQueryDependencies(
-        lines=LINES,
-        lines_by_character=LINES_BY_CHARACTER,
-        lines_by_group=LINES_BY_GROUP,
-        original_sounds=ORIGINAL_SOUNDS,
-        search_index=DIALOGUE_SEARCH_INDEX,
-        project_audio_status_index=project_audio_status_index,
-        is_silent_strref=is_silent_strref,
-        line_voice_structure=line_voice_structure,
-        effective_polish_text=effective_polish_text,
-        has_polish_text=has_polish_text,
-        dialogue_search_matches=dialogue_search_matches,
-    )
+    query_dependencies = _dialogue_query_dependencies()
     result = query_dialogues(
         speaker_id=speaker_id,
         group_id=group_id,
@@ -6596,6 +6617,123 @@ def dialogues(
         "total": result.total,
         "pages": result.pages,
     }
+
+
+def _dialogue_query_dependencies() -> DialogueQueryDependencies:
+    return DialogueQueryDependencies(
+        lines=LINES,
+        lines_by_character=LINES_BY_CHARACTER,
+        lines_by_group=LINES_BY_GROUP,
+        original_sounds=ORIGINAL_SOUNDS,
+        search_index=DIALOGUE_SEARCH_INDEX,
+        project_audio_status_index=project_audio_status_index,
+        is_silent_strref=is_silent_strref,
+        line_voice_structure=line_voice_structure,
+        effective_polish_text=effective_polish_text,
+        has_polish_text=has_polish_text,
+        dialogue_search_matches=dialogue_search_matches,
+    )
+
+
+@app.put("/api/dialogues/dubbing-protection")
+def set_dialogue_dubbing_protection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    filters = _validated_dubbing_bulk_filters(payload)
+    replacing = filters["replace_original"]
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Nie można zmienić ochrony dubbingu podczas aktywnego zadania.")
+        state = dialogue_state_snapshot()
+        replacement_strrefs = {int(value) for value in state.get("replace_original_strrefs", [])}
+        target_lines = _filtered_dubbing_bulk_lines(filters, state, replacement_strrefs)
+        target_strrefs = {line["strref"] for line in target_lines}
+        changed_strrefs = {
+            strref for strref in target_strrefs
+            if (strref in replacement_strrefs) != replacing
+        }
+        affected_ids = {line["id"] for line in LINES if line["strref"] in changed_strrefs}
+
+        def transform(current: dict[str, Any]) -> dict[str, Any]:
+            replacements = {int(value) for value in current.get("replace_original_strrefs", [])}
+            if replacing:
+                replacements.update(changed_strrefs)
+            else:
+                replacements.difference_update(changed_strrefs)
+            return {
+                **current,
+                "replace_original_strrefs": sorted(replacements),
+                "selected_ids": [line_id for line_id in current["selected_ids"] if line_id not in affected_ids],
+                "approved_ids": [line_id for line_id in current["approved_ids"] if line_id not in affected_ids],
+            }
+
+        updated_state = update_state(transform)
+    return {
+        "updated": len(changed_strrefs),
+        "matched": len(target_lines),
+        "replace_original": replacing,
+        "selected": len(updated_state["selected_ids"]),
+    }
+
+
+def _validated_dubbing_bulk_filters(payload: dict[str, Any]) -> dict[str, Any]:
+    filters = {
+        "replace_original": payload.get("replace_original"),
+        "speaker_id": payload.get("speaker_id", ""),
+        "group_id": payload.get("group_id", ""),
+        "query": payload.get("q", ""),
+        "missing_only": payload.get("missing_only", False),
+        "hide_polish_audio": payload.get("hide_polish_audio", False),
+        "long_resref_only": payload.get("long_resref_only", False),
+        "audio_status": payload.get("audio_status", ""),
+        "dubbing": payload.get("dubbing", ""),
+        "voice_structure": payload.get("voice_structure", ""),
+    }
+    if not isinstance(filters["replace_original"], bool):
+        raise HTTPException(status_code=400, detail="Nieprawidłowe ustawienie zastępowania oryginalnego dubbingu.")
+    if not isinstance(filters["speaker_id"], str) or not isinstance(filters["group_id"], str):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy zakres aktualizacji dubbingu.")
+    if filters["speaker_id"] and filters["speaker_id"] not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    if filters["group_id"] and filters["group_id"] not in {"companions", "key_npcs", "side_npcs", "minor_npcs", "silent"}:
+        raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
+    if not isinstance(filters["query"], str) or len(filters["query"]) > 500:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy tekst wyszukiwania.")
+    boolean_filters = ("missing_only", "hide_polish_audio", "long_resref_only")
+    if any(not isinstance(filters[key], bool) for key in boolean_filters):
+        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry aktualizacji dubbingu.")
+    string_filters = ("audio_status", "dubbing", "voice_structure")
+    if any(filters[key] is not None and not isinstance(filters[key], str) for key in string_filters):
+        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry aktualizacji dubbingu.")
+    filters = {**filters, **{key: filters[key] or None for key in string_filters}}
+    if filters["audio_status"] not in {None, "review", "approved"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
+    if filters["dubbing"] not in {None, "original", "protected", "override", "none"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
+    if filters["voice_structure"] not in {None, "mixed", "narrator", "character"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
+    return filters
+
+
+def _filtered_dubbing_bulk_lines(
+    filters: dict[str, Any], state: dict[str, Any], replacement_strrefs: set[int],
+) -> list[dict[str, Any]]:
+    result = query_dialogues(
+        speaker_id=filters["speaker_id"] or None,
+        group_id=filters["group_id"] or None,
+        query=filters["query"].strip().casefold(),
+        missing_only=filters["missing_only"],
+        dubbing=filters["dubbing"],
+        hide_polish_audio=filters["hide_polish_audio"],
+        long_resref_only=filters["long_resref_only"],
+        audio_status=filters["audio_status"],
+        voice_structure=filters["voice_structure"],
+        page=1,
+        page_size=max(1, len(LINES)),
+        state=state,
+        replacement_strrefs=replacement_strrefs,
+        excluded_strrefs=excluded_strrefs(state, replacement_strrefs),
+        dependencies=_dialogue_query_dependencies(),
+    )
+    return [line for line in result.items if line["strref"] in ORIGINAL_SOUNDS]
 
 
 @app.put("/api/dialogues/{line_id}/translation")
@@ -6918,6 +7056,7 @@ def activate_game_voice(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
             "kind": "game_pl", "source": "game_pl", "game_resref": key, "label": key,
             "reference_language": "pl", "transcript": transcript.strip(),
             **{name: current[name] for name in ("hifi_prompt_sample_id", "pronunciation_enabled") if name in current},
+            **({"reference_confirmed_by_user": True} if current.get("reference_confirmed_by_user") and current.get("kind") == "game_pl" and current.get("game_resref") == key else {}),
             "controls": voice_controls_for_speaker(speaker_id, current.get("controls")),
         }
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
@@ -6972,6 +7111,9 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
     if not (speaker_id == NARRATOR_PROFILE_ID and profile.get("kind") == "missing"):
         current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
         profile["controls"] = voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, current_profile.get("controls")))
+        reference_keys = ("kind", "game_resref", "line_id", "filename", "source_line_id")
+        if current_profile.get("reference_confirmed_by_user") and all(profile.get(key) == current_profile.get(key) for key in reference_keys):
+            profile["reference_confirmed_by_user"] = True
 
     def transform(state: dict[str, Any]) -> dict[str, Any]:
         return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
@@ -6986,6 +7128,28 @@ def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) ->
                     raise HTTPException(status_code=400, detail="Nie znaleziono wgranego pliku próbki.")
         update_state(transform)
     return voice_profile_view(speaker_id, include_audio_counts=True)
+
+
+@app.post("/api/voices/{speaker_id}/reference/confirm")
+def confirm_voice_reference(speaker_id: str) -> dict[str, Any]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono profilu głosu.")
+    state = state_snapshot()
+    profile, path, _ = profile_reference(speaker_id, state)
+    if not profile or profile.get("kind") == "missing" or not path:
+        raise HTTPException(status_code=409, detail="Najpierw wybierz dostępną próbkę głosu i odsłuchaj ją.")
+    identity_keys = ("kind", "game_resref", "line_id", "filename", "source_line_id", "source_start_seconds", "source_end_seconds")
+    identity = tuple(profile.get(key) for key in identity_keys)
+
+    def transform(current: dict[str, Any]) -> dict[str, Any]:
+        profiles = current.get("voice_profiles", {})
+        latest = profiles.get(speaker_id) or default_reference(speaker_id, current) or {}
+        if tuple(latest.get(key) for key in identity_keys) != identity:
+            raise HTTPException(status_code=409, detail="Próbka zmieniła się. Odsłuchaj i potwierdź aktualną próbkę.")
+        return {**current, "voice_profiles": {**profiles, speaker_id: {**latest, "reference_confirmed_by_user": True}}}
+
+    update_state(transform)
+    return voice_profile_view(speaker_id)
 
 
 @app.delete("/api/voices/{speaker_id}/reference")
@@ -7726,12 +7890,16 @@ def voice_profile_view(speaker_id: str, include_audio_counts: bool = False) -> d
     if speaker_id == NARRATOR_PROFILE_ID and not profile:
         profile = {"kind": "missing", "transcript": "", "controls": project_default_voice_controls(speaker_id)}
     profile_view = {**profile, "controls": voice_controls_for_speaker(speaker_id, profile.get("controls"))} if profile else None
+    audit = reference_audit(speaker_id, profile, path)
+    audit["confirmed_by_user"] = bool(profile and profile.get("reference_confirmed_by_user"))
+    if audit["confirmed_by_user"]:
+        audit["message"] = "Próbka została odsłuchana i potwierdzona. " + str(audit.get("message", ""))
     result = {
         "speaker_id": speaker_id,
         "speaker_name": "Narrator" if speaker_id == NARRATOR_PROFILE_ID else "Bezimienny" if speaker_id == NAMELESS_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"],
         "voice_reference": profile_view,
         "drama3_reference_tuning": normalize_reference_tuning(state.get("drama3_reference_tuning", {}).get(speaker_id, {})),
-        "reference_audit": reference_audit(speaker_id, profile, path),
+        "reference_audit": audit,
         "transcript": transcript or "",
         "reference_language": profile.get("reference_language", "en") if profile else "en",
         "profile_is_custom": bool(profile and not profile.get("uses_default_reference")),
@@ -7787,6 +7955,11 @@ def nameless_direction(state: dict, strref: int) -> dict:
 def list_nameless_responses(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", offset: int = 0, limit: int = 50) -> dict:
     if offset < 0 or not 1 <= limit <= 100 or status not in {"all", "missing", "review", "approved", "uncertain"}:
         raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
+    filtered = filtered_nameless_responses(query, speaker, dialogue, status)
+    return {"total": len(filtered), "items": filtered[offset:offset + limit]}
+
+
+def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status: str) -> list[dict]:
     rows = nameless_rows()
     snapshot = state_snapshot()
     records = snapshot.get("nameless_responses", {})
@@ -7807,7 +7980,16 @@ def list_nameless_responses(query: str = "", speaker: str = "", dialogue: str = 
             continue
         filtered.append({**row, "status": state, "direction": nameless_direction(snapshot, ref), "versions": [{**v, "audio_url": f"/api/nameless/audio/{ref}/{v['id']}"} for v in versions]})
     filtered.sort(key=lambda row: row["strref"])
-    return {"total": len(filtered), "items": filtered[offset:offset + limit]}
+    return filtered
+
+
+@app.get("/api/nameless/selectable-refs")
+def list_selectable_nameless_refs(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all") -> dict:
+    if status not in {"all", "missing", "review", "approved", "uncertain"}:
+        raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
+    rows = filtered_nameless_responses(query, speaker, dialogue, status)
+    refs = [row["strref"] for row in rows if not row["shared_with_npc"] and not row["has_tokens"] and not row.get("uncertain_context")]
+    return {"total": len(rows), "selectable_total": len(refs), "refs": refs}
 
 
 @app.get("/api/nameless/samples")
@@ -7839,6 +8021,82 @@ def play_nameless_audio(strref: int, version: str, request: Request):
     if not record:
         raise HTTPException(404, "Nie znaleziono wersji odpowiedzi.")
     return audio_response(nameless_record_path(strref, version), "audio/wav", request)
+
+
+@app.delete("/api/nameless/audio")
+def delete_nameless_audio(payload: dict = Body(...)) -> dict:
+    targets = validated_nameless_delete_targets(payload.get("items"))
+    if project_jobs_active():
+        raise HTTPException(409, "Nie można usuwać nagrań podczas aktywnego zadania.")
+    delete_nameless_records(targets)
+    return {"deleted": len(targets)}
+
+
+def validated_nameless_delete_targets(items: Any) -> list[tuple[int, str]]:
+    if not isinstance(items, list) or not 1 <= len(items) <= 250:
+        raise HTTPException(400, "Wybierz od 1 do 250 nagrań.")
+    targets = []
+    for item in items:
+        if (not isinstance(item, dict) or type(item.get("strref")) is not int or item["strref"] < 0
+                or not isinstance(item.get("version"), str) or not re.fullmatch(r"[a-f0-9]{32}", item["version"])):
+            raise HTTPException(400, "Lista zawiera nieprawidłowe nagranie.")
+        target = (item["strref"], item["version"])
+        if target not in targets:
+            targets.append(target)
+    return targets
+
+
+def delete_nameless_records(targets: list[tuple[int, str]]) -> None:
+    root = (STATE_PATH.parent / "nameless-audio").resolve()
+    staged: list[tuple[Path, Path]] = []
+    with JOB_LOCK:
+        if any(job.get("state") in {"queued", "running", "cancelling"} for job in JOBS.values()):
+            raise HTTPException(409, "Nie można usuwać nagrań podczas aktywnego zadania.")
+        with STATE_LOCK:
+            records = STATE.get("nameless_responses", {})
+            paths = []
+            for strref, version in targets:
+                record = next((v for v in records.get(str(strref), []) if v.get("id") == version), None)
+                path = nameless_record_path(strref, version)
+                if not record or path.is_symlink() or not path.resolve().is_relative_to(root):
+                    raise HTTPException(404, f"Nie znaleziono nagrania STRREF {strref}.")
+                paths.append((strref, version, path if path.is_file() else None))
+            staging_root = root / ".deleting"
+            staging_root.mkdir(parents=True, exist_ok=True)
+            if staging_root.is_symlink() or staging_root.resolve().parent != root:
+                raise HTTPException(500, "Katalog tymczasowy usuwania nie jest bezpieczny.")
+            staging = staging_root / uuid.uuid4().hex
+            try:
+                staging.mkdir(exist_ok=False)
+                for index, (_, _, path) in enumerate(paths):
+                    if path is None:
+                        continue
+                    staged_path = staging / f"{index}.wav"
+                    os.replace(path, staged_path)
+                    staged.append((path, staged_path))
+                update_state(lambda current: remove_nameless_versions(current, targets))
+            except Exception as error:
+                for original, staged_path in reversed(staged):
+                    if staged_path.exists():
+                        os.replace(staged_path, original)
+                if isinstance(error, HTTPException):
+                    raise
+                if isinstance(error, OSError):
+                    raise HTTPException(500, "Nie udało się bezpiecznie usunąć nagrań.") from error
+                raise
+            try:
+                shutil.rmtree(staging)
+                staging.parent.rmdir()
+            except OSError as error:
+                raise HTTPException(500, "Nagrania usunięto z biblioteki, ale nie udało się posprzątać plików tymczasowych.") from error
+
+
+def remove_nameless_versions(current: dict, targets: list[tuple[int, str]]) -> dict:
+    removed = {(str(strref), version) for strref, version in targets}
+    records = current.get("nameless_responses", {})
+    updated = {ref: remaining for ref, versions in records.items()
+               if (remaining := [v for v in versions if (ref, v.get("id")) not in removed])}
+    return {**current, "nameless_responses": updated}
 
 
 @app.put("/api/nameless/review/{strref}/{version}")
@@ -7909,8 +8167,8 @@ def generate_nameless_version(strref: int, cancel_event: threading.Event | None 
 @app.post("/api/nameless/generate")
 def start_nameless_generation(payload: dict = Body(...)) -> dict:
     refs = payload.get("strrefs")
-    if not isinstance(refs, list) or not refs or len(refs) > 250 or any(type(ref) is not int or ref < 0 for ref in refs):
-        raise HTTPException(400, "Wybierz od 1 do 250 odpowiedzi.")
+    if not isinstance(refs, list) or not refs or len(refs) > 50000 or any(type(ref) is not int or ref < 0 for ref in refs):
+        raise HTTPException(400, "Wybierz od 1 do 50 000 odpowiedzi.")
     refs = list(dict.fromkeys(refs))
     rows = nameless_rows()
     if any(ref not in rows or rows[ref]["shared_with_npc"] or rows[ref]["has_tokens"] or rows[ref].get("uncertain_context") for ref in refs):
@@ -9862,6 +10120,12 @@ def update_drama3_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any
         if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()) or not GENERATION_LOCK.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="Poczekaj na zakończenie syntezy.")
         try:
+            previous = normalize_drama3_settings(state_snapshot().get("drama3_settings", {}))
+            if settings != previous and isinstance(TTS_MODEL, Drama3Adapter):
+                current_engine = TTS_MODEL.engine_id
+                set_model_status("unloading", engine_id=current_engine)
+                release_tts_model()
+                set_model_status("unloaded", engine_id=current_engine, loaded_at=None, device=None, last_error=None)
             update_state(lambda current: {**current, "drama3_settings": settings})
         finally:
             GENERATION_LOCK.release()
@@ -10543,6 +10807,8 @@ def release_tts_model() -> None:
         if isinstance(old_model, OmniVoiceAdapter):
             old_model.unload()
             OMNIVOICE_WORKER = None
+        elif isinstance(old_model, Drama3Adapter):
+            old_model.unload()
         del old_model
         gc.collect()
         if TORCH_MODULE is not None and TORCH_MODULE.cuda.is_available():
@@ -10772,22 +11038,46 @@ def load_selected_engine():
     return load_voxcpm()
 
 
+def _drama3_idle_unloaded(adapter: Drama3Adapter) -> None:
+    with MODEL_LOCK:
+        if TTS_MODEL is adapter and not adapter.is_running():
+            set_model_status("unloaded", engine_id=adapter.engine_id, loaded_at=None,
+                             device=None, last_error=None)
+
+
 def load_drama3(engine_id: str) -> Drama3Adapter:
     global TTS_MODEL
     with MODEL_LOCK:
         if isinstance(TTS_MODEL, Drama3Adapter) and TTS_MODEL.engine_id == engine_id:
+            TTS_MODEL.start(
+                drama3_session_settings(engine_id, state_snapshot().get("drama3_settings", {})),
+                progress=lambda percent, message: model_loading_stage(percent, message),
+            )
+            set_model_status("loaded", engine_id=engine_id, loaded_at=MODEL_STATUS.get("loaded_at") or time(),
+                             device="audio.cpp · model rezydentny", last_error=None)
+            TTS_MODEL.schedule_idle_unload()
             return TTS_MODEL
         variant = engine_id.rsplit("-", 1)[1]
         model_loading_stage(20, "Sprawdzanie programu audio.cpp")
         path = drama3_model_path(MODEL_ROOT, variant)
-        if not drama3_executable(ROOT).is_file():
-            raise RuntimeError("Brak audio.cpp Drama 3. Zbuduj runtime według docs/plan-drama3-gguf.md.")
+        if not drama3_server_executable(ROOT).is_file():
+            raise RuntimeError("Brak audiocpp_server.exe Drama 3. Zbuduj runtime według docs/plan-drama3-gguf.md.")
         model_loading_stage(40, "Sprawdzanie sumy kontrolnej wag")
         if inspect_drama3_status(MODEL_ROOT, ROOT, variant)["state"] != "ready":
             raise RuntimeError("Wagi Drama 3 są niekompletne lub mają nieprawidłową sumę SHA-256.")
         model_loading_stage(85, "Przygotowanie silnika Drama 3")
-        TTS_MODEL = Drama3Adapter(ROOT, path, engine_id)
-        set_model_status("loaded", engine_id=engine_id, loaded_at=time(), device="audio.cpp · uruchamiany na żądanie", last_error=None)
+        adapter = Drama3Adapter(ROOT, path, engine_id, on_idle_unload=_drama3_idle_unloaded)
+        try:
+            adapter.start(
+                drama3_session_settings(engine_id, state_snapshot().get("drama3_settings", {})),
+                progress=lambda percent, message: model_loading_stage(percent, message),
+            )
+        except Exception:
+            adapter.unload()
+            raise
+        TTS_MODEL = adapter
+        set_model_status("loaded", engine_id=engine_id, loaded_at=time(), device="audio.cpp · model rezydentny", last_error=None)
+        TTS_MODEL.schedule_idle_unload()
         return TTS_MODEL
 
 

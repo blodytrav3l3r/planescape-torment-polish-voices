@@ -52,6 +52,57 @@ def test_reject_invalid_or_busy_override(api, monkeypatch):
     assert api.put(EDIT, json={"replace_original": True}).status_code == 409
 
 
+def test_bulk_override_updates_all_matching_original_dialogue_and_clears_review_state(api):
+    server.save_state({**server.STATE, "selected_ids": ["dakkon-audio"], "approved_ids": ["dakkon-audio"]})
+
+    response = api.put("/api/dialogues/dubbing-protection", json={
+        "replace_original": True,
+        "speaker_id": "dakkon",
+        "group_id": "companions",
+        "q": "clearly",
+        "dubbing": "protected",
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"updated": 1, "matched": 1, "replace_original": True, "selected": 0}
+    assert server.read_state()["replace_original_strrefs"] == [4001]
+    assert server.read_state()["selected_ids"] == []
+    assert server.read_state()["approved_ids"] == []
+    assert api.get("/api/dialogues?dubbing=override").json()["total"] == 1
+
+
+def test_bulk_override_can_reverse_current_filtered_matches_and_reject_bad_requests(api, monkeypatch):
+    api.put(EDIT, json={"replace_original": True})
+
+    response = api.put("/api/dialogues/dubbing-protection", json={
+        "replace_original": False,
+        "dubbing": "override",
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"updated": 1, "matched": 1, "replace_original": False, "selected": 0}
+    assert server.read_state()["replace_original_strrefs"] == []
+    assert api.put("/api/dialogues/dubbing-protection", json={"replace_original": "false"}).status_code == 400
+    assert api.put("/api/dialogues/dubbing-protection", json={"replace_original": True, "dubbing": {}}).status_code == 400
+    monkeypatch.setattr(server, "project_jobs_active", lambda: True)
+    assert api.put("/api/dialogues/dubbing-protection", json={"replace_original": True}).status_code == 409
+
+
+def test_bulk_override_preserves_review_and_selection_when_matching_dialogue_is_unchanged(api):
+    api.put(EDIT, json={"replace_original": True})
+    server.save_state({**server.STATE, "selected_ids": ["dakkon-audio"], "approved_ids": ["dakkon-audio"]})
+
+    response = api.put("/api/dialogues/dubbing-protection", json={
+        "replace_original": True,
+        "dubbing": "override",
+    })
+
+    assert response.status_code == 200
+    assert response.json()["updated"] == 0
+    assert server.read_state()["selected_ids"] == ["dakkon-audio"]
+    assert server.read_state()["approved_ids"] == ["dakkon-audio"]
+
+
 def test_old_selection_and_manual_exclusion(api):
     server.save_state({**server.STATE, "selected_ids": ["dakkon-audio"], "included_strrefs": [4001]})
     assert server.read_state()["selected_ids"] == []

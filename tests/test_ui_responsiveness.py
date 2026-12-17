@@ -288,6 +288,40 @@ def test_character_roster_renders_in_chunks_and_searches_the_full_roster():
         browser.close()
 
 
+def test_character_roster_shows_and_searches_polish_names_in_both_locales():
+    with playwright.sync_playwright() as runtime:
+        browser, page = open_studio(runtime)
+        result = page.evaluate("""() => {
+            ui.characters = [{
+                speaker_id:'trans', speaker_name:'Trans', polish_name:'Istota Wiekuista',
+                group_id:'companions', group_name:'Towarzysze', total:1,
+                generated:0, approved:0, reference_review:{ status:'clean_dialogue' }
+            }];
+            ui.groupId = '';
+            ui.characterSearch = '';
+            ui.referenceReviewOnly = false;
+            window.StudioI18n.setLocale('pl');
+            renderCharacters();
+            const polishName = document.querySelector('#characterList [data-speaker="trans"] .character-name')?.textContent;
+            const modName = document.querySelector('#characterList [data-speaker="trans"] .character-localized-name')?.textContent;
+            ui.characterSearch = 'istota';
+            renderCharacters();
+            const aliasSearchCount = document.querySelectorAll('#characterList [data-speaker]').length;
+            window.StudioI18n.setLocale('en');
+            const englishName = document.querySelector('#characterList [data-speaker="trans"] .character-name')?.textContent;
+            const polishAlias = document.querySelector('#characterList [data-speaker="trans"] .character-localized-name')?.textContent;
+            return { polishName, modName, aliasSearchCount, englishName, polishAlias };
+        }""")
+        assert result == {
+            "polishName": "Istota Wiekuista",
+            "modName": "Nazwa z moda: Trans",
+            "aliasSearchCount": 1,
+            "englishName": "Trans",
+            "polishAlias": "Polish name: Istota Wiekuista",
+        }
+        browser.close()
+
+
 def test_initial_interface_is_usable_while_character_roster_loads_in_background():
     with playwright.sync_playwright() as runtime:
         browser, page = open_studio(runtime)

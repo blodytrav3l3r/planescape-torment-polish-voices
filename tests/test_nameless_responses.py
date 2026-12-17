@@ -12,6 +12,37 @@ from app import server
 from app.player_responses import dialogue_choices
 
 
+def test_nameless_summary_counts_active_engine_versions(monkeypatch):
+    state = {
+        "tts_engine": "drama3-q3",
+        "nameless_responses": {
+            "42": [
+                {"engine": "drama3-q3", "approved": True},
+                {"engine": "voxcpm2", "approved": False},
+            ],
+            "43": [{"engine": "drama3-q4", "approved": False}],
+        },
+    }
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "nameless_rows", lambda: {42: {}, 43: {}, 44: {}})
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/nameless/summary")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "total": 3,
+        "models": {
+            "voxcpm2": {"generated": 1, "approved": 0},
+            "reverb": {"generated": 0, "approved": 0},
+            "omnivoice": {"generated": 0, "approved": 0},
+            "drama3-q3": {"generated": 1, "approved": 1},
+            "drama3-q4": {"generated": 1, "approved": 0},
+        },
+        "active_engine": "drama3-q3",
+    }
+
+
 def test_nameless_review_and_export_only_approved_selected_engine(monkeypatch, tmp_path):
     ref = 123
     version = "a" * 32

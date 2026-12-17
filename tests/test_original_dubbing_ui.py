@@ -24,6 +24,8 @@ def studio_route(route):
         return route.fulfill(json={"items": [item], "total": 1, "pages": 1})
     if path == "/api/package/readiness":
         return route.fulfill(json={"protected_originals": 112, "blockers": [], "ready": False})
+    if path == "/api/dialogues/dubbing-protection":
+        return route.fulfill(json={"updated": 1, "matched": 1, "replace_original": True, "selected": 0})
     return route.fulfill(json={"ok": True})
 
 
@@ -73,7 +75,7 @@ def test_original_filter_preview_and_override(width):
         assert selection.value.post_data_json["voice_structure"] == "mixed"
         page.wait_for_function("() => byId('operationProgress').hidden")
         page.evaluate("dialogueRefreshCalls = 0")
-        assert page.evaluate("""() => ['.toolbar-filter-group','.original-dubbing'].every(selector => {
+        assert page.evaluate("""() => ['.toolbar-filter-group','#originalDubbingBulkActions','.original-dubbing'].every(selector => {
             const node = document.querySelector(selector);
             return node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth;
         })""")
@@ -125,4 +127,70 @@ def test_original_filter_preview_and_override(width):
         page.click("#clearFiltersButton")
         assert page.input_value("#dubbingFilter") == ""
         assert page.input_value("#voiceStructureFilter") == ""
+        browser.close()
+
+
+def test_override_cards_highlight_immediately_and_bulk_action_uses_active_filters():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.set_default_timeout(3000)
+        page.route("**/*", studio_route)
+        page.goto("http://studio.local/")
+        page.evaluate("""() => {
+            byId('interfaceLoading').hidden = true;
+            refreshCharacters = async () => {};
+            refreshSummary = async () => {};
+            refreshPackageReadiness = async () => {};
+            refreshDialogues = async () => {};
+            showToast = () => {};
+            ui.jobId = null;
+            ui.total = 1;
+            ui.items = [{
+                id:'test', speaker_id:'deion', speaker_name:'Deion', group_name:'NPC', strref:42,
+                original_dubbing:'DEI042', dubbing_protected:false, excluded:false, manually_excluded:false,
+                replace_original:false, voice_segments:[], polish_text:'Tekst', source_polish_text:'Tekst',
+                english_text:'Line', polish_text_missing:false, status:'waiting', selected:false
+            }];
+            renderDialogues();
+        }""")
+        card = page.locator("[data-line=test]")
+        assert "has-original-dubbing-override" not in card.get_attribute("class")
+        page.evaluate("""() => {
+            const checkbox = document.querySelector('[data-line=test] [data-replace-original]');
+            checkbox.checked = true;
+            checkbox.dispatchEvent(new Event('change', { bubbles:true }));
+        }""")
+        assert "has-original-dubbing-override" in card.get_attribute("class")
+        with page.expect_request("**/api/dialogues/dubbing-protection") as request:
+            page.evaluate("""() => {
+                ui.speakerId = 'deion';
+                ui.groupId = 'companions';
+                ui.search = 'deion';
+                byId('dialogueSearch').value = 'deion';
+                ui.missingOnly = true;
+                ui.hidePolishAudio = true;
+                ui.longResrefOnly = true;
+                ui.audioStatus = 'review';
+                byId('voiceStructureFilter').value = 'mixed';
+                byId('dubbingFilter').value = 'protected';
+                byId('allowOriginalDubbingOverrideButton').click();
+            }""")
+        assert request.value.post_data_json == {
+            "replace_original": True,
+            "speaker_id": "deion",
+            "group_id": "companions",
+            "q": "deion",
+            "missing_only": True,
+            "hide_polish_audio": True,
+            "long_resref_only": True,
+            "audio_status": "review",
+            "dubbing": "protected",
+            "voice_structure": "mixed",
+        }
         browser.close()

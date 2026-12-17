@@ -81,6 +81,7 @@ def test_roster_refresh_uses_compact_endpoint_without_loading_all_voice_profiles
                     characters:[{speaker_id:'dak',speaker_name:"Dak'kon",group_id:'companions',group_name:'Towarzysze',total:8,generated:0,reference_review:{status:'missing',message:'Brak audio.'}}],
                     narrator_review:{status:'narrator_unassigned',message:'Narrator wymaga próbki.'}
                 };
+                if (path === '/api/characters/localized-names') return {};
                 if (path === '/api/characters') return [];
                 return {speaker_id:'narrator',voice_reference:null,reference_audit:{status:'narrator_unassigned'},voice_samples:[]};
             };
@@ -92,7 +93,7 @@ def test_roster_refresh_uses_compact_endpoint_without_loading_all_voice_profiles
             return {requests,characterKeys:Object.keys(ui.characters[0] || {}),narratorLoaded:Boolean(ui.narratorProfile)};
         }""")
 
-        assert result["requests"] == ["/api/characters/roster"]
+        assert result["requests"] == ["/api/characters/roster", "/api/characters/localized-names"]
         assert "voice_samples" not in result["characterKeys"]
         assert result["narratorLoaded"] is False
         browser.close()
