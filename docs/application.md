@@ -99,6 +99,8 @@ manifest = "../manifests/generated/dialogues.json"
 
 Ścieżki względne są rozwiązywane względem katalogu pliku konfiguracyjnego. `paths.models` wskazuje wspólny katalog modeli; można podać ścieżkę bezwzględną, np. na osobnym dysku. W tym katalogu VoxCPM2 i Reverb zachowują własny układ cache Hugging Face w `cache/huggingface`, a OmniVoice i Whisper mają swoje podkatalogi. Osobne środowisko Pythona OmniVoice pozostaje w `.tools/venvs/omnivoice/`. Konfiguracja obsługuje też lokalizację gry, źródeł moda, manifestu, wygenerowanego audio i lokalnego modelu transkrypcji. Stan pracowni, importowane referencje oraz próbki pozostają domyślnie pod katalogami projektu wskazanymi w tabeli danych. Nie dodawaj `config/local.toml` do Git.
 
+Lokalizację wspólnego katalogu można zmienić w zakładce **Modele lokalne** przyciskiem **Zmień lokalizację**. Aplikacja sprawdza, czy wskazany istniejący folder jest zapisywalny, zapisuje go w `config/local.toml` i wymaga ponownego uruchomienia przez launcher. Stary katalog pozostaje nienaruszony. Launcher kopiuje znane zasoby z domyślnych katalogów projektu, jeśli są dostępne; inne niestandardowe lokalizacje trzeba skopiować ręcznie lub pobrać ponownie. Runtime i wagi Drama 3 W4A8 pozostają w `.tools/drama3-pytorch-bench/ComfyUI` i nie są przenoszone przez tę opcję.
+
 ## Instalacja i uruchomienie
 
 1. Utwórz i aktywuj środowisko projektu. Przy instalacji w tym repozytorium użyj `.venv-voices`:

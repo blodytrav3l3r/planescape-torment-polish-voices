@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 
-MODEL_ORDER = ("voxcpm2", "reverb", "omnivoice", "whisper", "drama3-q3", "drama3-q4")
+MODEL_ORDER = ("voxcpm2", "reverb", "omnivoice", "whisper", "drama3-q3", "drama3-q4", "drama3-w4a8")
 VOXCPM2_REVISION = "7936080b41163874f38610f46f438e2c0757f9fd"
 REVERB_REVISION = "v1.0.0"
 REVERB_CODEC_REPOSITORY = "eustlb/higgs-audio-v2-tokenizer"
@@ -16,6 +16,7 @@ REVERB_CODEC_REVISION = "0e3a9177c2991016b8e5e17d23aa474ee665bef2"
 MODEL_NAMES = {
     "drama3-q3": ("Drama 3 · Q3_K_S", "TTS", "Jmica/Drama-3-GGUF"),
     "drama3-q4": ("Drama 3 · Q4_K_S", "TTS", "Jmica/Drama-3-GGUF"),
+    "drama3-w4a8": ("Drama 3 · W4A8 · PyTorch", "TTS", "fishaudio/drama-3"),
     "voxcpm2": ("VoxCPM2", "TTS", "openbmb/VoxCPM2"),
     "reverb": ("Reverb-TTS", "TTS", "software-mansion/Reverb-TTS"),
     "omnivoice": ("OmniVoice", "TTS", "k2-fsa/OmniVoice"),
@@ -30,6 +31,7 @@ def build_model_catalog(
     whisper: dict[str, Any],
     cached_models: dict[str, dict[str, Any]],
     drama3: dict[str, dict[str, Any]] | None = None,
+    w4a8: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Normalize existing engine-specific status into four lightweight cards."""
     runtime_model = runtime.get("model") or {}
@@ -48,6 +50,8 @@ def build_model_catalog(
         _whisper_model(whisper),
         *[_drama3_model(key, runtime.get("selected_engine"), runtime_model, (drama3 or {}).get(key, {}))
           for key in ("drama3-q3", "drama3-q4") if drama3 is not None],
+        *([_drama3_model("drama3-w4a8", runtime.get("selected_engine"), runtime_model, w4a8 or {})]
+          if w4a8 is not None else []),
     ]
 
 
@@ -57,9 +61,12 @@ def _drama3_model(key: str, selected: str | None, runtime: dict[str, Any], statu
     return {"id": key, "name": name, "kind": kind, "repository": repository,
             "state": "loaded" if loaded else status.get("state", "missing"),
             "selected": selected == key, "loaded": loaded, "path": status.get("path", ""),
+            "codec_path": status.get("codec_path", ""), "model_root": status.get("model_root", ""),
             "size_bytes": status.get("size_bytes", 0), "revision": status.get("revision", ""),
-            "runtime_ready": status.get("runtime_ready", False),
-            "capabilities": ["install", "cancel_install", "validate", "load", "unload", "delete"]}
+            "runtime_ready": status.get("runtime_ready", False), "files_ready": status.get("files_ready", False),
+            "error": status.get("error", ""),
+            "capabilities": (["validate", "load", "unload"] if key == "drama3-w4a8" else
+                             ["install", "cancel_install", "validate", "load", "unload", "delete"])}
 
 
 def inspect_hub_model(cache_root: Path, repository: str, expected_revision: str | None = None) -> dict[str, Any]:

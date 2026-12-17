@@ -155,6 +155,8 @@ const GENERATION_COMPLETION_SOUND_STORAGE_KEY = "planescape-generation-completio
 const ORIGINAL_DUBBING_COLLAPSED_STORAGE_KEY = "planescape-original-dubbing-collapsed";
 let validatedGameLocation = "";
 let gameLocationTasksActive = false;
+let validatedModelsLocation = "";
+let modelsLocationTasksActive = false;
 let generationCompletionAudioContext = null;
 const localizedText = (value) => window.StudioI18n?.t(value) ?? value;
 const audioVersionSelectionKey = (lineId, filename) => JSON.stringify([lineId, filename]);
@@ -982,6 +984,106 @@ async function saveGameLocation() {
     button.disabled = false;
   } finally {
     byId("validateGameLocation").disabled = false;
+    input.disabled = false;
+  }
+}
+
+async function openModelsLocationDialog() {
+  const dialog = byId("modelsLocationDialog");
+  const input = byId("modelsLocationPath");
+  validatedModelsLocation = "";
+  byId("saveModelsLocation").disabled = true;
+  setModelsLocationStatus("Wczytuję lokalną konfigurację…");
+  dialog.showModal();
+  try {
+    const config = await api("/api/config/models");
+    modelsLocationTasksActive = config.tasks_active;
+    input.value = config.models_root;
+    setModelsLocationStatus(config.tasks_active
+      ? "Trwa zadanie. Możesz sprawdzić folder, ale zapis będzie dostępny po zakończeniu."
+      : config.restart_required
+        ? "W konfiguracji jest już zapisana zmiana. Uruchom pracownię ponownie, aby ją zastosować."
+        : "Folder modeli można zmienić bez przenoszenia aplikacji.");
+    input.focus();
+    input.select();
+  } catch (error) {
+    setModelsLocationStatus(error.message || "Nie można odczytać lokalizacji modeli.", "error");
+  }
+}
+
+function setModelsLocationStatus(message, state = "") {
+  const status = byId("modelsLocationStatus");
+  status.textContent = localizedText(message);
+  status.classList.remove("is-success", "is-error", "is-pending");
+  if (state) status.classList.add("is-" + state);
+}
+
+async function validateModelsLocation() {
+  const input = byId("modelsLocationPath");
+  const requestedPath = input.value.trim();
+  validatedModelsLocation = "";
+  byId("saveModelsLocation").disabled = true;
+  if (!requestedPath) {
+    setModelsLocationStatus("Podaj pełną ścieżkę do istniejącego folderu.", "error");
+    input.focus();
+    return;
+  }
+  const button = byId("validateModelsLocation");
+  button.disabled = true;
+  input.disabled = true;
+  setModelsLocationStatus("Sprawdzam folder i uprawnienia zapisu…", "pending");
+  try {
+    const result = await api("/api/config/models/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ models_root: requestedPath }),
+    });
+    validatedModelsLocation = result.models_root;
+    input.value = result.models_root;
+    byId("saveModelsLocation").disabled = modelsLocationTasksActive;
+    setModelsLocationStatus(modelsLocationTasksActive
+      ? "Folder jest dostępny. Zapis będzie możliwy po zakończeniu bieżącego zadania."
+      : "Folder istnieje i jest zapisywalny. Możesz zapisać lokalizację.", "success");
+  } catch (error) {
+    setModelsLocationStatus(error.message || "Nie można użyć tego folderu.", "error");
+  } finally {
+    button.disabled = false;
+    input.disabled = false;
+  }
+}
+
+async function saveModelsLocation() {
+  const input = byId("modelsLocationPath");
+  if (!validatedModelsLocation || input.value.trim() !== validatedModelsLocation) {
+    setModelsLocationStatus("Najpierw sprawdź folder przed zapisaniem.", "error");
+    byId("saveModelsLocation").disabled = true;
+    return;
+  }
+  const saveButton = byId("saveModelsLocation");
+  saveButton.disabled = true;
+  byId("validateModelsLocation").disabled = true;
+  input.disabled = true;
+  setModelsLocationStatus("Zapisuję lokalną konfigurację…", "pending");
+  try {
+    const result = await api("/api/config/models", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ models_root: validatedModelsLocation }),
+    });
+    input.value = result.models_root;
+    validatedModelsLocation = "";
+    byId("localModelRootPending").hidden = !result.restart_required;
+    byId("localModelRootPending").textContent = result.restart_required
+      ? `${localizedText("Nowa lokalizacja po restarcie:")} ${result.models_root}`
+      : "";
+    setModelsLocationStatus(result.restart_required
+      ? "Lokalizacja zapisana. Zakończ pracownię i uruchom ją ponownie launcherem."
+      : "Ta lokalizacja jest już aktywna.", "success");
+  } catch (error) {
+    setModelsLocationStatus(error.message || "Nie można zapisać lokalizacji modeli.", "error");
+    saveButton.disabled = false;
+  } finally {
+    byId("validateModelsLocation").disabled = false;
     input.disabled = false;
   }
 }
@@ -1880,6 +1982,7 @@ function selectedEngineName(engineId) {
 }
 
 const LOCAL_MODEL_PURPOSES = Object.freeze({
+  "drama3-w4a8": "Pełny silnik Drama 3 w izolowanym ComfyUI/PyTorch. Wiele kwestii korzysta ze wspólnego modelu i kodeka w jednym workflow.",
   "drama3-q3": "Eksperymentalna synteza i klonowanie głosu przez lokalny audio.cpp. Q3 zużywa mniej miejsca.",
   "drama3-q4": "Eksperymentalna synteza i klonowanie głosu przez lokalny audio.cpp. Q4 wymaga więcej pamięci.",
   voxcpm2: "Generuje polskie kwestie i próbki głosu; obsługuje projektowanie głosu oraz sterowanie wykonaniem.",
@@ -1889,6 +1992,11 @@ const LOCAL_MODEL_PURPOSES = Object.freeze({
 });
 
 const LOCAL_MODEL_GUIDANCE = Object.freeze({
+  "drama3-w4a8": {
+    summary: "W4A8 używa osobnego środowiska ComfyUI/PyTorch, współdzielonego modelu i kodeka. Wagi zajmują około 24,6 GB; eksperci modelu są ładowani raz dla zbiorczego workflow.",
+    steps: ["Wymagany katalog runtime: .tools/drama3-pytorch-bench/ComfyUI z przypiętym ComfyUI i węzłem Drama3.", "Wymagane pliki: models/diffusion_models/drama3_w4a8experts_bf16.safetensors oraz models/vae/drama3_codec.safetensors.", "Wybierz próbki z dokładną transkrypcją. Zaznaczone kwestie trafiają razem do jednego workflow; zapis audio jest przypisany do Drama 3 W4A8."],
+    links: [["Wagi Drama 3", "https://huggingface.co/fishaudio/drama-3"], ["Runtime ComfyUI-Drama3", "https://github.com/PedroMarinhoDev/ComfyUI-Drama3"]],
+  },
   "drama3-q3": {
     summary: "Pobierz wagi Q3 i przygotuj natywny runtime audio.cpp. Polska wymowa wymaga odsłuchu.",
     steps: ["Zbuduj audiocpp_server zgodnie z docs/plan-drama3-gguf.md.", "Pobierz wagi przyciskiem instalacji lub umieść plik w podanej ścieżce i sprawdź SHA-256.", "Wybierz potwierdzoną próbkę głosu i jej transkrypcję. Serwer ładuje model raz i obsługuje kolejne kwestie."],
@@ -1934,11 +2042,15 @@ function moveLocalModelPanels() {
 
 async function refreshLocalModels() {
   const requestId = ++ui.localModelsRequestId;
-  const response = await api("/api/local-models");
+  const [response, modelLocation] = await Promise.all([api("/api/local-models"), api("/api/config/models")]);
   if (requestId !== ui.localModelsRequestId) return;
   ui.localModels = response.models || [];
   ui.localModelInstallJob = response.installation || null;
   byId("localModelRootPath").textContent = response.models_root || localizedText("Nie ustalono ścieżki");
+  byId("localModelRootPending").hidden = !modelLocation.restart_required;
+  byId("localModelRootPending").textContent = modelLocation.restart_required
+    ? `${localizedText("Nowa lokalizacja po restarcie:")} ${modelLocation.models_root}`
+    : "";
   renderLocalModelCards();
   renderLocalModelDetail();
   scheduleLocalModelInstallRefresh();
@@ -1985,13 +2097,17 @@ function renderLocalModelCards() {
 function renderLocalModelDetail() {
   const model = ui.localModels.find((item) => item.id === ui.localModelId);
   if (!model) return;
-  byId("drama3SettingsPanel").hidden = !model.id.startsWith("drama3-");
-  if (model.id.startsWith("drama3-")) refreshDrama3Settings().catch((error) => showToast(error.message, true));
+  byId("drama3SettingsPanel").hidden = !["drama3-q3", "drama3-q4"].includes(model.id);
+  if (["drama3-q3", "drama3-q4"].includes(model.id)) refreshDrama3Settings().catch((error) => showToast(error.message, true));
   byId("localModelDetailKind").textContent = model.kind === "ASR" ? "MODEL ASR · ROZPOZNAWANIE" : "MODEL TTS · SYNTEZA";
   byId("localModelDetailHeading").textContent = model.name;
   byId("localModelDetailSummary").textContent = `${model.repository} · ${localizedText(model.loaded ? "Wczytany do pamięci" : LOCAL_MODEL_STATE_LABELS[model.state] || "Sprawdzam…")}`;
+  if (model.error) byId("localModelDetailSummary").textContent += ` · ${model.error}`;
   if (model.id.startsWith("drama3-") && !model.runtime_ready) {
     byId("localModelDetailSummary").textContent += " · Brak runtime audio.cpp";
+  }
+  if (model.id === "drama3-w4a8" && !model.runtime_ready) {
+    byId("localModelDetailSummary").textContent = `${model.repository} · Brak przypiętego runtime ComfyUI/Drama3`;
   }
   byId("localModelDetailPurpose").textContent = localizedText(LOCAL_MODEL_PURPOSES[model.id]);
   byId("localModelDetailState").textContent = localizedText(model.loaded ? "Wczytany do pamięci" : LOCAL_MODEL_STATE_LABELS[model.state] || "Sprawdzam…");
@@ -2018,6 +2134,7 @@ function renderLocalModelDetail() {
   const actions = byId("localModelDetailActions");
   actions.replaceChildren();
   addLocalModelCopyPathAction(actions, model);
+  if (model.id === "drama3-w4a8" && model.files_ready) addW4a8MoveAction(actions, model);
   byId("hybridModelSection").hidden = true;
   byId("omnivoiceManager").hidden = model.id !== "omnivoice";
   byId("voxcpm2Adapters").hidden = model.id !== "voxcpm2";
@@ -2031,7 +2148,7 @@ function renderLocalModelDetail() {
   const activeInstallation = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(ui.localModelInstallJob?.status) ? ui.localModelInstallJob : null;
   const installation = activeInstallation || model.installation;
   const installing = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(installation?.status);
-    const needsInstall = ["missing", "incomplete", "error", "cancelled"].includes(model.state) || (model.id === "omnivoice" && !model.runtime_ready);
+    const needsInstall = model.id !== "drama3-w4a8" && (["missing", "incomplete", "error", "cancelled"].includes(model.state) || (model.id === "omnivoice" && !model.runtime_ready));
   if (needsInstall && !installing && model.state !== "unsafe") {
     const install = document.createElement("button");
     install.type = "button";
@@ -2247,6 +2364,126 @@ function addLocalModelCopyPathAction(actions, model) {
     }
   });
   actions.append(copy);
+}
+
+function addW4a8MoveAction(actions, model) {
+  const move = document.createElement("button");
+  move.type = "button";
+  move.className = "button button-quiet";
+  move.textContent = localizedText("Przenieś model na inny dysk");
+  move.disabled = model.loaded || ["loading", "unloading"].includes(model.state);
+  move.addEventListener("click", () => {
+    byId("w4a8MovePath").value = "";
+    byId("w4a8MoveStatus").textContent = localizedText("Runtime PyTorch zostanie na dysku aplikacji; przeniesione będą tylko wagi i kodek.");
+    byId("w4a8MoveProgress").hidden = true;
+    byId("w4a8MoveProgress").dataset.state = "queued";
+    byId("w4a8MoveProgressBar").value = 0;
+    byId("w4a8MovePercent").textContent = "0%";
+    byId("w4a8MoveFile").textContent = "";
+    byId("w4a8MoveBytes").textContent = "";
+    byId("w4a8MoveDialog").showModal();
+    byId("w4a8MovePath").focus();
+  });
+  actions.append(move);
+}
+
+async function moveW4a8Model() {
+  const input = byId("w4a8MovePath");
+  const destination = input.value.trim();
+  if (!destination) {
+    byId("w4a8MoveStatus").textContent = localizedText("Wpisz ścieżkę istniejącego folderu docelowego.");
+    input.focus();
+    return;
+  }
+  const model = ui.localModels.find((item) => item.id === "drama3-w4a8");
+  const confirmed = window.confirm(
+    `${localizedText("Przenieść model i kodek Drama 3 W4A8?")}\n\n${localizedText("Obecna ścieżka:")} ${model?.path || "—"}\n${localizedText("Folder docelowy:")} ${destination}\n\n${localizedText("Wymagane 26,2 GB wolnego miejsca. Źródło zostanie usunięte dopiero po weryfikacji kopii.")}`,
+  );
+  if (!confirmed) return;
+  const button = byId("confirmW4a8Move");
+  button.disabled = true;
+  byId("w4a8MovePath").disabled = true;
+  byId("cancelW4a8Move").disabled = true;
+  byId("closeW4a8Move").disabled = true;
+  byId("w4a8MoveProgress").hidden = false;
+  byId("w4a8MoveProgress").dataset.state = "queued";
+  byId("w4a8MoveStage").textContent = localizedText("Rozpoczynam przenoszenie…");
+  byId("w4a8MoveStatus").textContent = localizedText("Pasek pokaże weryfikację, kopiowanie i zapis nowej lokalizacji.");
+  ui.w4a8MoveJobId = "pending";
+  try {
+    const response = await api("/api/local-models/drama3-w4a8/move", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ destination_root: destination }),
+    });
+    ui.w4a8MoveJobId = response.job.id;
+    await pollW4a8MoveJob(response.job.id);
+  } catch (error) {
+    ui.w4a8MoveJobId = null;
+    byId("w4a8MoveProgress").hidden = true;
+    byId("w4a8MoveStatus").textContent = error.message;
+    resetW4a8MoveControls();
+  }
+}
+
+function renderW4a8MoveProgress(job) {
+  const stageLabels = {
+    queued: "Oczekuję na rozpoczęcie przenoszenia…",
+    verifying: "Weryfikuję pliki źródłowe",
+    copying: "Kopiuję i sprawdzam wagi oraz kodek",
+    configuring: "Zapisuję nową lokalizację i porządkuję pliki źródłowe",
+    completed: "Przenoszenie zakończone",
+    failed: "Przenoszenie nie powiodło się",
+  };
+  const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+  const total = Number(job.total_bytes) || 0;
+  const processed = Number(job.processed_bytes) || 0;
+  byId("w4a8MoveProgress").hidden = false;
+  byId("w4a8MoveProgress").dataset.state = job.state;
+  byId("w4a8MoveStage").textContent = localizedText(stageLabels[job.stage] || job.message || "Przenoszę model i kodek.");
+  byId("w4a8MoveProgressBar").value = progress;
+  byId("w4a8MovePercent").textContent = `${progress}%`;
+  byId("w4a8MoveFile").textContent = job.current_file || "";
+  byId("w4a8MoveBytes").textContent = total > 0
+    ? `${formatInstallBytes(processed)} / ${formatInstallBytes(total)}`
+    : "";
+  if (job.state === "failed") byId("w4a8MoveStatus").textContent = job.error || job.message;
+}
+
+async function pollW4a8MoveJob(jobId) {
+  try {
+    const job = await api(`/api/local-models/drama3-w4a8/move/${encodeURIComponent(jobId)}`);
+    renderW4a8MoveProgress(job);
+    if (job.state === "completed") {
+      ui.w4a8MoveJobId = null;
+      byId("w4a8MoveStatus").textContent = localizedText(job.message);
+      byId("w4a8MoveDialog").close();
+      resetW4a8MoveControls();
+      await refreshLocalModels();
+      const result = job.result || {};
+      const cleanupNote = result.source_cleanup_errors?.length
+        ? ` ${localizedText("Kopia jest aktywna, ale nie udało się usunąć wszystkich plików źródłowych.")}`
+        : "";
+      showToast(`${localizedText("Model i kodek przeniesiono. Nowa ścieżka:")} ${result.path}.${cleanupNote}`);
+      return;
+    }
+    if (job.state === "failed") {
+      ui.w4a8MoveJobId = null;
+      resetW4a8MoveControls();
+      return;
+    }
+    ui.w4a8MovePollTimer = window.setTimeout(() => pollW4a8MoveJob(jobId), 500);
+  } catch (error) {
+    byId("w4a8MoveStatus").textContent = error.message;
+    ui.w4a8MovePollTimer = window.setTimeout(() => pollW4a8MoveJob(jobId), 1500);
+  }
+}
+
+function resetW4a8MoveControls() {
+  byId("confirmW4a8Move").disabled = false;
+  byId("w4a8MovePath").disabled = false;
+  byId("cancelW4a8Move").disabled = false;
+  byId("closeW4a8Move").disabled = false;
 }
 
 function addLocalModelDeleteAction(actions, model) {
@@ -3007,7 +3244,7 @@ function dramaReferenceValues() {
 
 function renderDramaReferenceTuning(character) {
   const panel = byId("dramaReferencePanel");
-  panel.hidden = !ui.engineId.startsWith("drama3-");
+  panel.hidden = !["drama3-q3", "drama3-q4"].includes(ui.engineId);
   if (dramaReferenceSpeaker === character.speaker_id) return;
   dramaReferenceSpeaker = character.speaker_id;
   cancelDramaReferencePreview();
@@ -6901,6 +7138,27 @@ byId("serverLogPreview").addEventListener("toggle", (event) => {
   }
 });
 byId("refreshServerLogs").addEventListener("click", () => refreshServerLogs());
+byId("localModelRootChange").addEventListener("click", openModelsLocationDialog);
+byId("closeModelsLocation").addEventListener("click", () => byId("modelsLocationDialog").close());
+byId("closeW4a8Move").addEventListener("click", () => byId("w4a8MoveDialog").close());
+byId("cancelW4a8Move").addEventListener("click", () => byId("w4a8MoveDialog").close());
+byId("confirmW4a8Move").addEventListener("click", moveW4a8Model);
+byId("w4a8MoveDialog").addEventListener("click", (event) => {
+  if (event.target === byId("w4a8MoveDialog") && !ui.w4a8MoveJobId) byId("w4a8MoveDialog").close();
+});
+byId("w4a8MoveDialog").addEventListener("cancel", (event) => {
+  if (ui.w4a8MoveJobId) event.preventDefault();
+});
+byId("validateModelsLocation").addEventListener("click", validateModelsLocation);
+byId("saveModelsLocation").addEventListener("click", saveModelsLocation);
+byId("modelsLocationPath").addEventListener("input", () => {
+  validatedModelsLocation = "";
+  byId("saveModelsLocation").disabled = true;
+  setModelsLocationStatus("Zmień ścieżkę, a następnie sprawdź folder przed zapisaniem.");
+});
+byId("modelsLocationDialog").addEventListener("click", (event) => {
+  if (event.target === byId("modelsLocationDialog")) byId("modelsLocationDialog").close();
+});
 byId("openGameLocation").addEventListener("click", openGameLocationDialog);
 byId("closeGameLocation").addEventListener("click", () => byId("gameLocationDialog").close());
 byId("validateGameLocation").addEventListener("click", validateGameLocation);

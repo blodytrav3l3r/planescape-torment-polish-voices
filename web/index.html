@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/static/original-dubbing.css?v=2">
   <link rel="stylesheet" href="/static/hybrid-studio.css?v=3">
   <link rel="stylesheet" href="/static/omnivoice.css?v=3">
-  <link rel="stylesheet" href="/static/local-models.css?v=7">
+  <link rel="stylesheet" href="/static/local-models.css?v=8">
   <link rel="stylesheet" href="/static/acting-direction.css?v=3">
 </head>
 <body>
@@ -82,7 +82,7 @@
       </section>
 
       <section class="runtime-panel card-surface" aria-label="Stan modelu i statystyki pracy">
-        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option><option value="omnivoice">OmniVoice · lokalnie</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
+        <div class="runtime-heading"><div><span class="label" id="runtimeEngineLabel">SILNIK AUDIO · VOXCPM2</span><strong id="modelStateDetail">Odczytuję stan modelu…</strong></div><div class="runtime-summary" id="runtimeSummary" hidden aria-label="Podstawowe statystyki"><span title="Pamięć GPU zajęta przez proces modelu"><small>VRAM GPU</small><strong id="runtimeSummaryVram">—</strong></span><span title="Liczba plików wygenerowanych przez silnik"><small>PLIKI · DIALOG / PRÓBKI</small><strong id="runtimeSummaryFiles">—</strong></span><span title="Łączny czas obliczeń modelu"><small>CZAS OBLICZEŃ</small><strong id="runtimeSummaryCompute">—</strong></span><span title="Czas obliczeń względem długości wygenerowanego audio"><small>RTF</small><strong id="runtimeSummaryRtf">—</strong></span><span title="Nieudane syntezy"><small>BŁĘDY</small><strong id="runtimeSummaryFailures">—</strong></span></div><div class="runtime-controls" id="runtimeControls"><label class="runtime-engine-choice"><span class="label">SILNIK DO SYNTEZY</span><select id="engineSelector"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS · FP16</option><option value="omnivoice">OmniVoice · lokalnie</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option><option value="drama3-w4a8">Drama 3 · W4A8 · PyTorch</option></select><small id="engineSelectorHint">Zmiana jest dostępna po wyłączeniu modelu.</small></label><div class="runtime-actions"><button id="loadModelButton" class="button button-quiet">Włącz model</button><button id="unloadModelButton" class="button button-quiet" hidden>Wyłącz model · zwolnij GPU</button></div></div><button type="button" class="button button-quiet runtime-collapse-button" id="runtimeCollapseButton" aria-expanded="true" aria-controls="runtimeDetails runtimeControls runtimeSummary" aria-label="Zwiń statystyki" title="Zwiń statystyki"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 12.5 5.5-5 5.5 5" /></svg></button></div>
         <div class="runtime-load-progress" id="runtimeLoadProgress" hidden>
           <div class="runtime-load-heading"><span id="runtimeLoadStage">Przygotowanie modelu</span><strong id="runtimeLoadPercent">0%</strong></div>
           <progress id="runtimeLoadBar" max="100" value="0" aria-label="Postęp ładowania modelu"></progress>
@@ -246,7 +246,7 @@
           <div class="nameless-file-actions" aria-label="Zarządzanie wygenerowanymi plikami audio"><strong>Pliki audio</strong><span id="namelessFileSelectionCount" role="status">0 zaznaczonych plików audio</span><small>Usuwanie obejmuje wygenerowane wersje; źródłowe nagrania z gry pozostają bez zmian.</small><small id="namelessFileManagementStatus" role="status" aria-live="polite" hidden></small><button type="button" class="button button-quiet" id="namelessSelectFilesPage">Zaznacz pliki na stronie</button><button type="button" class="button button-quiet" id="namelessClearFiles">Wyczyść wybór plików</button><button type="button" class="button button-danger" id="namelessDeleteSelected" disabled>Usuń zaznaczone pliki</button></div>
           <div id="namelessList" class="nameless-list"></div>
           <nav class="pagination"><button class="button button-quiet" id="namelessPrev">← Wstecz</button><span id="namelessPage"></span><button class="button button-quiet" id="namelessNext">Dalej →</button></nav>
-          <section class="nameless-export"><h3>Eksport do moda</h3><label>Silnik<select id="namelessExportEngine"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 Q3</option><option value="drama3-q4">Drama 3 Q4</option></select></label><a class="button button-quiet" id="namelessExport" href="/api/nameless/export">Pobierz komponent WeiDU</a><p>Eksport obejmuje zatwierdzone odpowiedzi wybranego silnika. Instalacja w grze wymaga weryfikacji odsłuchu.</p></section>
+          <section class="nameless-export"><h3>Eksport do moda</h3><label>Silnik<select id="namelessExportEngine"><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 Q3</option><option value="drama3-q4">Drama 3 Q4</option><option value="drama3-w4a8">Drama 3 W4A8</option></select></label><a class="button button-quiet" id="namelessExport" href="/api/nameless/export">Pobierz komponent WeiDU</a><p>Eksport obejmuje zatwierdzone odpowiedzi wybranego silnika. Instalacja w grze wymaga weryfikacji odsłuchu.</p></section>
         </section>
         <section class="hybrid-studio card-surface" id="hybridDubbingView" aria-labelledby="hybridStudioHeading" hidden>
           <header class="hybrid-studio-header">
@@ -324,7 +324,7 @@
             <div class="mod-release-fields">
               <label><span class="label">WERSJA MODA</span><input id="packageVersion" type="text" inputmode="numeric" maxlength="32" value="0.1.0" placeholder="1.2.3"></label>
               <label><span class="label">RODZAJ WYDANIA</span><select id="packageReleaseType"><option value="full">Pełne wydanie</option><option value="update">Aktualizacja z wcześniejszej wersji</option></select></label>
-              <label><span class="label">ŹRÓDŁO NAGRAŃ</span><select id="packageAudioSource" aria-describedby="packageAudioSourceHint"><option value="active">Aktywne nagrania</option><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option></select></label>
+              <label><span class="label">ŹRÓDŁO NAGRAŃ</span><select id="packageAudioSource" aria-describedby="packageAudioSourceHint"><option value="active">Aktywne nagrania</option><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option><option value="drama3-w4a8">Drama 3 · W4A8</option></select></label>
               <label id="packageBaseReleaseField" hidden><span class="label">WERSJA BAZOWA</span><select id="packageBaseRelease"><option value="">Wybierz zapisane wydanie</option></select></label>
               <label class="wide package-preview-option"><span><input id="packageNamelessPreview" type="checkbox"> Głośniczki odpowiedzi Bezimiennego w grze</span><small>Eksperymentalna modyfikacja menu PST:EE. Pozwala odsłuchać zatwierdzone odpowiedzi przed wyborem. Wymaga zgodnego UI.MENU.</small></label>
               <label class="wide"><span class="label">OPIS ZMIAN · OPCJONALNIE</span><textarea id="packageReleaseNotes" rows="3" maxlength="4000" placeholder="Opisz zmiany w tym wydaniu"></textarea></label>
@@ -667,7 +667,7 @@
         </section>
         <section class="local-models-view card-surface" id="localModelsView" aria-labelledby="localModelsHeading" hidden>
           <header class="local-models-header"><div><span class="label">ZARZĄDZANIE · LOKALNE WAGI · ZASOBY</span><h2 id="localModelsHeading">Modele lokalne</h2><p>Statusy modeli, ich lokalizacje i dostępne operacje. Otwarcie tej zakładki nie ładuje modeli do pamięci.</p></div><button type="button" class="button button-quiet" id="localModelsRefresh">Odśwież status</button></header>
-          <div class="local-model-root"><span class="label">WSPÓLNY KATALOG MODELI</span><code id="localModelRootPath">Ustalanie ścieżki…</code><button type="button" class="button button-quiet" id="localModelRootCopy">Kopiuj ścieżkę</button></div>
+          <div class="local-model-root"><span class="label">WSPÓLNY KATALOG MODELI</span><code id="localModelRootPath">Ustalanie ścieżki…</code><button type="button" class="button button-quiet" id="localModelRootCopy">Kopiuj ścieżkę</button><button type="button" class="button button-quiet" id="localModelRootChange">Zmień lokalizację</button><small id="localModelRootPending" hidden></small></div>
           <div id="localModelCards" class="local-model-cards" role="group" aria-label="Modele lokalne" aria-live="polite"></div>
           <section id="localModelDetail" class="local-model-detail" aria-labelledby="localModelDetailHeading">
           <header><div><span class="label" id="localModelDetailKind">MODEL</span><h3 id="localModelDetailHeading">Wybierz model</h3><p id="localModelDetailSummary">Wybierz kartę modelu, aby zobaczyć jego stan i dostępne działania.</p><p id="localModelDetailPurpose" class="local-model-detail-purpose"></p></div><span class="local-model-state" id="localModelDetailState" role="status">—</span></header>
@@ -736,6 +736,33 @@
         <footer><button type="button" class="button button-quiet" id="validateGameLocation">Sprawdź katalog</button><button type="button" class="button button-primary" id="saveGameLocation" disabled>Zapisz ścieżkę</button></footer>
       </form>
     </dialog>
+    <dialog class="game-location-dialog" id="modelsLocationDialog" aria-labelledby="modelsLocationTitle">
+      <form class="game-location-card" id="modelsLocationForm" method="dialog">
+        <header><span class="label">USTAWIENIA LOKALNE</span><button type="button" class="button button-quiet game-location-close" id="closeModelsLocation" aria-label="Zamknij">×</button></header>
+        <h2 id="modelsLocationTitle">Lokalizacja modeli</h2>
+        <p>Wskaż istniejący, zapisywalny folder, także na innym dysku. Zmiana zacznie działać po ponownym uruchomieniu pracowni.</p>
+        <label class="game-location-field" for="modelsLocationPath"><span class="label">KATALOG MODELI</span><input id="modelsLocationPath" type="text" autocomplete="off" spellcheck="false" placeholder="np. D:/PST-Models"></label>
+        <small class="game-location-expected">Oryginalny folder nie zostanie usunięty. Launcher może skopiować do nowej lokalizacji znane modele z domyślnego katalogu; pozostałe pliki można skopiować ręcznie lub pobrać ponownie. W4A8 pozostaje w osobnym katalogu runtime’u.</small>
+        <div class="game-location-status" id="modelsLocationStatus" role="status" aria-live="polite">Ustawienie jest zapisywane lokalnie w config/local.toml.</div>
+        <footer><button type="button" class="button button-quiet" id="validateModelsLocation">Sprawdź folder</button><button type="button" class="button button-primary" id="saveModelsLocation" disabled>Zapisz lokalizację</button></footer>
+      </form>
+    </dialog>
+    <dialog class="game-location-dialog" id="w4a8MoveDialog" aria-labelledby="w4a8MoveTitle">
+      <form class="game-location-card" id="w4a8MoveForm" method="dialog">
+        <header><span class="label">DRAMA 3 · W4A8 · LOKALIZACJA WAG</span><button type="button" class="button button-quiet game-location-close" id="closeW4a8Move" aria-label="Zamknij">×</button></header>
+        <h2 id="w4a8MoveTitle">Przenieś model i kodek</h2>
+        <p>Wskaż istniejący folder na dowolnym dysku. Wagi i kodek zostaną skopiowane do podfolderów ComfyUI, zweryfikowane, a potem usunięte z obecnej lokalizacji. Runtime PyTorch pozostanie na dysku aplikacji.</p>
+        <label class="game-location-field" for="w4a8MovePath"><span class="label">FOLDER DOCELOWY</span><input id="w4a8MovePath" type="text" autocomplete="off" spellcheck="false" placeholder="np. D:/Modele/Drama3"></label>
+        <small class="game-location-expected">Wymagane co najmniej 26,2 GB wolnego miejsca. Pliki docelowe nie zostaną nadpisane. Zamknij inne procesy ComfyUI korzystające z tych wag.</small>
+        <section class="w4a8-move-progress" id="w4a8MoveProgress" hidden aria-live="polite">
+          <div class="w4a8-move-progress-heading"><span id="w4a8MoveStage">Przygotowuję przenoszenie…</span><strong id="w4a8MovePercent">0%</strong></div>
+          <progress id="w4a8MoveProgressBar" max="100" value="0" aria-label="Postęp przenoszenia modelu"></progress>
+          <div class="w4a8-move-progress-meta"><span id="w4a8MoveFile"></span><span id="w4a8MoveBytes"></span></div>
+        </section>
+        <div class="game-location-status" id="w4a8MoveStatus" role="status" aria-live="polite">Pliki zostaną przeniesione dopiero po weryfikacji kopii.</div>
+        <footer><button type="button" class="button button-quiet" id="cancelW4a8Move">Anuluj</button><button type="button" class="button button-primary" id="confirmW4a8Move">Przenieś model i kodek</button></footer>
+      </form>
+    </dialog>
     <dialog class="voice-sample-import-dialog" id="gameHifiDialog" aria-labelledby="gameHifiTitle">
       <form class="voice-sample-import-card" id="gameHifiForm">
         <header><span class="label">POLSKI DUBBING · HI‑FI</span><button type="button" class="button button-quiet" id="closeGameHifi" aria-label="Zamknij">×</button></header>
@@ -781,6 +808,6 @@
   <script src="/static/drama-reference-live.js?v=1" defer></script>
   <script src="/static/drama-reference-presets.js?v=1" defer></script>
   <script src="/static/startup-task-policy.js?v=1" defer></script>
-  <script src="/static/app.js?v=108" defer></script>
+  <script src="/static/app.js?v=109" defer></script>
 </body>
 </html>

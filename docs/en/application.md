@@ -96,6 +96,8 @@ manifest = "../manifests/generated/dialogues.json"
 
 Relative paths are resolved from the configuration file directory. `paths.models` can point to an absolute path on another drive. VoxCPM2 and Reverb keep their Hugging Face cache under `cache/huggingface`. OmniVoice and Whisper have separate subdirectories. The OmniVoice Python environment remains in `.tools/venvs/omnivoice/`. Configuration also supports the game, mod sources, manifest, generated audio and transcription model locations. Studio state, imported references and samples remain in the project directories listed below. Keep `config/local.toml` out of Git.
 
+Change the shared model directory from **Local models** with **Change location**. The app checks that the existing folder is writable, saves it in `config/local.toml`, and requires a restart through the launcher. The old directory is left untouched. On startup, the launcher copies recognized assets from the project's default model directories when available; other custom locations must be copied manually or downloaded again. The Drama 3 W4A8 runtime and weights remain under `.tools/drama3-pytorch-bench/ComfyUI` and are not moved by this option.
+
 ## Installation and startup
 
 1. Create the project environment:

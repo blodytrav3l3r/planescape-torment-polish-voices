@@ -381,7 +381,7 @@ def test_local_models_endpoint_reads_existing_status_without_loading_models(monk
     response = client.get("/api/local-models")
 
     assert response.status_code == 200
-    assert [model["id"] for model in response.json()["models"]] == ["voxcpm2", "reverb", "omnivoice", "whisper", "drama3-q3", "drama3-q4"]
+    assert [model["id"] for model in response.json()["models"]] == ["voxcpm2", "reverb", "omnivoice", "whisper", "drama3-q3", "drama3-q4", "drama3-w4a8"]
     assert all(not model["loaded"] for model in response.json()["models"])
     assert response.json()["models_root"] == str((tmp_path / "models").resolve())
 

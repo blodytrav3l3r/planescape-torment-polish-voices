@@ -23,6 +23,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import tomllib
 import unicodedata
 import uuid
 import zipfile
@@ -37,10 +38,11 @@ from typing import Any, Callable, Collection, Iterator
 from urllib.parse import urlsplit
 
 from scripts.build_dialogue_manifest import CONFIG_PATHS, ROOT, build_manifest, configured_path, has_polish_text, load_config, read_tlk
-from app.model_storage import huggingface_cache_directory, huggingface_home, migrate_huggingface_repositories, resolve_models_root
+from app.model_storage import huggingface_cache_directory, huggingface_home, migrate_huggingface_repositories, resolve_models_root, validate_models_root_directory
 
 CONFIG, CONFIG_DIR = load_config()
 MODEL_ROOT = resolve_models_root(ROOT, CONFIG, CONFIG_DIR)
+PENDING_MODELS_ROOT = MODEL_ROOT
 HF_HOME_PATH = Path(os.environ.get("HF_HOME") or huggingface_home(MODEL_ROOT)).expanduser().resolve()
 os.environ.setdefault("HF_HOME", str(HF_HOME_PATH))
 
@@ -76,6 +78,7 @@ from app.drama3_runtime import (
     install_drama3_weights, verify_manually_installed_drama3,
     normalize_drama3_settings,
 )
+from app.drama3_w4a8_runtime import Drama3W4A8Adapter, W4A8_ENGINE_ID, inspect_w4a8, move_w4a8_models
 from app.voxcpm2_lora import VOXCPM2_LORA_MAX_BYTES, import_voxcpm2_lora_archive, inspect_voxcpm2_lora_adapter, remove_voxcpm2_lora_adapter, remove_voxcpm2_lora_adapter_store, validate_voxcpm2_adapter_store
 from app.local_models import REVERB_CODEC_REPOSITORY, REVERB_CODEC_REVISION, REVERB_REVISION, VOXCPM2_REVISION, build_model_catalog, inspect_hub_model, remove_hub_model_revisions, resolve_hub_revision, validate_hub_cache_root
 from app.local_model_installation import ACTIVE_INSTALL_STATES, LocalModelInstallManager
@@ -132,7 +135,9 @@ LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
 DEFAULT_VOICE_CONTROLS = {"mode": "controlled", "accent": "polish", "pitch": "natural", "timbre": "", "style": "", "inference_steps": 30, "cfg_value": 2.0, "normalize": False, "retry_badcase": True, "retry_badcase_max_times": 3, "retry_badcase_ratio_threshold": 6.0, "reverb_steps": 8, "reverb_speed": 1.0, "reverb_remasking": True}
 DEFAULT_GLOBAL_INFERENCE_STEPS = 30
 VOICE_QUALITY_VERSION = 7
-TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS", "omnivoice": "OmniVoice", **DRAMA3_ENGINES}
+DRAMA3_ENGINE_IDS = frozenset((*DRAMA3_ENGINES, W4A8_ENGINE_ID))
+TTS_ENGINES = {"voxcpm2": "VoxCPM2", "reverb": "Reverb-TTS", "omnivoice": "OmniVoice", **DRAMA3_ENGINES,
+               W4A8_ENGINE_ID: "Drama 3 · W4A8 · PyTorch"}
 MAX_SAMPLE_TEXT = 1200
 MAX_VOICE_DESCRIPTION = 500
 MAX_PREVIEW_TEXT = 240
@@ -736,6 +741,10 @@ DRAMA3_PILOT_ACTIVE = False
 AUDIO_QUALITY_LOCK = threading.Lock()
 MODEL_TRANSITION_LOCK = threading.Lock()
 LOCAL_MODEL_OPERATION_LOCK = threading.RLock()
+W4A8_MOVE_JOBS_LOCK = threading.RLock()
+W4A8_MOVE_JOBS: dict[str, dict[str, Any]] = {}
+W4A8_MOVE_JOB_HISTORY_LIMIT = 100
+W4A8_MOVE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="w4a8-model-move")
 RUNTIME_STATS_LOCK = threading.Lock()
 GPU_STATS_LOCK = threading.Lock()
 GPU_STATS_CACHE: dict[str, Any] = {"available": None, "name": None, "total_bytes": None, "free_bytes": None, "allocated_bytes": None, "reserved_bytes": None, "error": None}
@@ -1213,6 +1222,11 @@ def engine_generation_options(
         transcript = prompt_transcript if prompt_path else str(profile.get("transcript", ""))
         options = drama3_options(text, reference, transcript or "", profile.get("drama3_settings"), engine_id)
         return {**options, "options": {**options["options"], "reference_tuning": profile.get("drama3_reference_tuning", {})}}
+    if engine_id == W4A8_ENGINE_ID:
+        reference = prompt_path or reference_path
+        transcript = prompt_transcript if prompt_path else str(profile.get("transcript", ""))
+        options = drama3_options(text, reference, transcript or "", profile.get("drama3_settings"), "drama3-q4")
+        return {**options, "options": {"temperature": 1.0, "top_p": 0.9}}
     if engine_id == "omnivoice":
         speech_text = clean_omnivoice_text(text)
         transcript = str(profile.get("transcript", "")).strip()
@@ -1249,7 +1263,7 @@ def engine_generation_options(
 
 
 def segment_token_text(engine_id: str, model: Any, segment: dict[str, Any], state: dict[str, Any]) -> str:
-    if engine_id in DRAMA3_ENGINES:
+    if engine_id in DRAMA3_ENGINE_IDS:
         return clean_target_tts_text(segment["text"])
     if engine_id == "reverb":
         if segment.get("inline_style"):
@@ -2408,9 +2422,9 @@ def line_synthesis_segments(line: dict[str, Any], text: str, engine_id: str) -> 
     for segment in segments:
         for span in parse_inline_voice_styles(segment["text"]):
             inline_style = span["style"]
-            if inline_style and engine_id != "voxcpm2" and not (engine_id in DRAMA3_ENGINES and inline_style == "rozbawienie"):
+            if inline_style and engine_id != "voxcpm2" and not (engine_id in DRAMA3_ENGINE_IDS and inline_style == "rozbawienie"):
                 raise RuntimeError("Znaczniki ekspresji fragmentu wymagają silnika VoxCPM2.")
-            if engine_id in DRAMA3_ENGINES:
+            if engine_id in DRAMA3_ENGINE_IDS:
                 # Preserve sentence boundaries; audio.cpp can split each request further.
                 chunks = split_text_for_synthesis(span["text"], max_chars=360)
             else:
@@ -2860,7 +2874,7 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
         "transcript": profile.get("transcript", ""),
         "controls": normalized_voice_controls({}, profile.get("controls")),
     }
-    if state.get("tts_engine") in DRAMA3_ENGINES:
+    if state.get("tts_engine") in DRAMA3_ENGINE_IDS:
         signature["drama3_reference_tuning"] = normalize_reference_tuning(state.get("drama3_reference_tuning", {}).get(speaker_id, {}))
     if profile.get("pronunciation_enabled", True) is False:
         signature["pronunciation_enabled"] = False
@@ -2927,12 +2941,12 @@ def generation_signature(
         "profiles": profiles,
     }
     engine_id = state.get("tts_engine", "voxcpm2")
-    if engine_id in DRAMA3_ENGINES:
+    if engine_id in DRAMA3_ENGINE_IDS:
         payload["drama3"] = {
-            "engine": engine_id, "revision": DRAMA3_REVISION,
-            "weights_sha256": DRAMA3_VARIANTS[engine_id.rsplit("-", 1)[1]]["sha256"],
+            "engine": engine_id, "revision": DRAMA3_REVISION if engine_id in DRAMA3_ENGINES else "W4A8",
+            "weights_sha256": DRAMA3_VARIANTS[engine_id.rsplit("-", 1)[1]]["sha256"] if engine_id in DRAMA3_ENGINES else None,
             "sampling_version": 1,
-            "settings": normalize_drama3_settings(state.get("drama3_settings", {})),
+            "settings": normalize_drama3_settings(state.get("drama3_settings", {})) if engine_id in DRAMA3_ENGINES else {"temperature": 1.0, "top_p": 0.9},
         }
     if state.get("pronunciation_rules"):
         speech_text = [
@@ -4063,6 +4077,58 @@ def write_local_game_root(game_root: Path) -> None:
         raise HTTPException(status_code=500, detail="Nie udało się bezpiecznie zapisać lokalnej konfiguracji gry.") from error
 
 
+def replace_models_root_in_config(config_text: str, models_root: Path) -> str:
+    lines = config_text.splitlines(keepends=True)
+    paths_section = next((index for index, line in enumerate(lines) if re.match(r"^\s*\[paths\]\s*(?:#.*)?(?:\r?\n)?$", line)), None)
+    root_line = f"models = {json.dumps(models_root.as_posix(), ensure_ascii=False)}\n"
+    if paths_section is None:
+        separator = "" if not config_text or config_text.endswith(("\n", "\r")) else "\n"
+        return f"{config_text}{separator}\n[paths]\n{root_line}"
+    section_end = next(
+        (index for index in range(paths_section + 1, len(lines)) if re.match(r"^\s*\[", lines[index])),
+        len(lines),
+    )
+    root_index = next(
+        (index for index in range(paths_section + 1, section_end) if re.match(r"^\s*models\s*=", lines[index])),
+        None,
+    )
+    if root_index is not None:
+        line_ending = "\r\n" if lines[root_index].endswith("\r\n") else "\n"
+        lines[root_index] = root_line.rstrip("\n") + line_ending
+    else:
+        lines.insert(paths_section + 1, root_line)
+    return "".join(lines)
+
+
+def write_local_models_root(models_root: Path) -> None:
+    if not CONFIG_PATH.is_file():
+        raise HTTPException(status_code=409, detail="Brakuje lokalnej konfiguracji config/local.toml.")
+    try:
+        updated_text = replace_models_root_in_config(CONFIG_PATH.read_text(encoding="utf-8"), models_root)
+        tomllib.loads(updated_text)
+        backup_directory = Path(tempfile.gettempdir()) / "planescape-voice-studio" / hashlib.sha256(str(ROOT).encode("utf-8")).hexdigest()[:12]
+        backup_directory.mkdir(parents=True, exist_ok=True)
+        backup_path = backup_directory / "local-models.toml.bak"
+        temporary_path: Path | None = None
+        try:
+            shutil.copy2(CONFIG_PATH, backup_path)
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=CONFIG_PATH.parent, prefix=".local-models-", suffix=".toml.tmp", delete=False) as handle:
+                temporary_path = Path(handle.name)
+                handle.write(updated_text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary_path, CONFIG_PATH)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+    except tomllib.TOMLDecodeError as error:
+        raise HTTPException(status_code=409, detail="Lokalna konfiguracja jest nieprawidłowym TOML; lokalizacja modeli nie została zapisana.") from error
+    except HTTPException:
+        raise
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="Nie udało się bezpiecznie zapisać lokalizacji modeli.") from error
+
+
 def project_jobs_active(include_hybrid_batch: bool = True) -> bool:
     with AUDIO_CONVERSION_LOCK:
         conversion_active = any(job["state"] in ACTIVE_GENERATION_STATES for job in AUDIO_CONVERSION_JOBS.values())
@@ -4232,7 +4298,7 @@ def resume_hybrid_dubbing_queue() -> None:
 
 @app.on_event("shutdown")
 def release_persistent_tts_processes() -> None:
-    if isinstance(TTS_MODEL, Drama3Adapter):
+    if isinstance(TTS_MODEL, (Drama3Adapter, Drama3W4A8Adapter)):
         release_tts_model()
 
 
@@ -4282,6 +4348,54 @@ def save_game_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
             "game_root": str(PENDING_GAME_ROOT),
             "active_root": str(GAME_ROOT_AT_START),
             "restart_required": PENDING_GAME_ROOT != GAME_ROOT_AT_START,
+        }
+
+
+@app.get("/api/config/models")
+def get_models_location() -> dict[str, Any]:
+    with JOB_LOCK:
+        tasks_active = project_jobs_active()
+    return {
+        "active_root": str(MODEL_ROOT.resolve()),
+        "models_root": str(PENDING_MODELS_ROOT.resolve()),
+        "restart_required": PENDING_MODELS_ROOT.resolve() != MODEL_ROOT.resolve(),
+        "tasks_active": tasks_active,
+    }
+
+
+@app.post("/api/config/models/validate")
+def validate_models_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Sprawdź lokalizację po zakończeniu bieżących zadań.")
+    try:
+        models_root = validate_models_root_directory(payload.get("models_root"), ROOT)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"models_root": str(models_root), "writable": True}
+
+
+@app.put("/api/config/models")
+def save_models_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    global PENDING_MODELS_ROOT
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Zapisz lokalizację po zakończeniu bieżących zadań.")
+        if LOCAL_MODEL_INSTALL_MANAGER.snapshot().get("status") in ACTIVE_INSTALL_STATES:
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji modelu.")
+    try:
+        models_root = validate_models_root_directory(payload.get("models_root"), ROOT)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    with JOB_LOCK:
+        if project_jobs_active():
+            raise HTTPException(status_code=409, detail="Zapisz lokalizację po zakończeniu bieżących zadań.")
+        write_local_models_root(models_root)
+        PENDING_MODELS_ROOT = models_root
+        return {
+            "active_root": str(MODEL_ROOT.resolve()),
+            "models_root": str(PENDING_MODELS_ROOT),
+            "restart_required": PENDING_MODELS_ROOT.resolve() != MODEL_ROOT.resolve(),
         }
 
 
@@ -6023,7 +6137,7 @@ def _run_hybrid_composition(job_id: str, line_id: str, cancel_event: threading.E
                 if not profile or not reference_path:
                     raise RuntimeError("Brakuje aktywnego głosu dla: " + ("narratora" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(speaker_id, {}).get("speaker_name", speaker_id)))
                 prompt_path, prompt_transcript = (drama3_reference(speaker_id, profile, state)
-                                                  if engine_id in DRAMA3_ENGINES
+                                                  if engine_id in DRAMA3_ENGINE_IDS
                                                   else hifi_prompt_reference(speaker_id, profile, state))
                 with synthesis_reference(profile, reference_path) as local_reference:
                     options = engine_generation_options(engine_id, model, speech_text_for_speaker(segment["text"], speaker_id, state), {**profile, "drama3_settings": state.get("drama3_settings", {})}, local_reference, prompt_path=prompt_path, prompt_transcript=prompt_transcript)
@@ -8138,7 +8252,7 @@ def generate_nameless_version(strref: int, cancel_event: threading.Event | None 
         try:
             model = load_selected_engine()
             with synthesis_reference(profile, reference) as wav_path:
-                prompt, transcript = (drama3_reference(NAMELESS_PROFILE_ID, profile, state) if engine in DRAMA3_ENGINES
+                prompt, transcript = (drama3_reference(NAMELESS_PROFILE_ID, profile, state) if engine in DRAMA3_ENGINE_IDS
                                       else hifi_prompt_reference(NAMELESS_PROFILE_ID, profile, state))
                 text = speech_text_for_speaker(row["polish"], NAMELESS_PROFILE_ID, state)
                 direction = nameless_direction(state, strref)
@@ -8424,7 +8538,7 @@ def create_audio_candidates(line_id: str, payload: dict[str, Any] = Body(...)) -
     line = LINE_BY_ID.get(line_id)
     if not line:
         raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
-    if state_snapshot().get("tts_engine") in DRAMA3_ENGINES:
+    if state_snapshot().get("tts_engine") in DRAMA3_ENGINE_IDS:
         return create_drama3_candidates(line, payload)
     variants = payload.get("variants")
     if not isinstance(variants, list) or not 2 <= len(variants) <= 3:
@@ -8585,7 +8699,7 @@ def render_drama3_pilot(line: dict[str, Any], state: dict[str, Any], model: Dram
         if not profile or not reference:
             raise ValueError(f"Brak próbki dla {speaker}.")
         prompt, transcript = (drama3_reference(speaker, profile, state)
-                              if model.engine_id in DRAMA3_ENGINES
+                              if model.engine_id in DRAMA3_ENGINE_IDS
                               else hifi_prompt_reference(speaker, profile, state))
         if references is not None:
             source = prompt or reference
@@ -8811,7 +8925,7 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
             current_profile = {**profile, "controls": controls, "drama3_settings": state_snapshot().get("drama3_settings", {})}
             with synthesis_reference(current_profile, reference_path) as wav_path:
                 prompt_path, prompt_transcript = (drama3_reference(speaker_id, current_profile, state_snapshot())
-                                                  if model.engine_id in DRAMA3_ENGINES
+                                                  if model.engine_id in DRAMA3_ENGINE_IDS
                                                   else hifi_prompt_reference(speaker_id, current_profile, state_snapshot()))
                 speech_text = speech_text_for_speaker(text, speaker_id, state_snapshot())
                 options = engine_generation_options(model.engine_id, model, speech_text, current_profile, wav_path, preview=preview, prompt_path=prompt_path, prompt_transcript=prompt_transcript)
@@ -9679,9 +9793,9 @@ def tracked_generate(
         if category == "dialogue" and job_id:
             capture = GenerationProgressCapture(job_id, sys.stderr)
             with redirect_stderr(capture):
-                audio = model.generate(cancel_event=cancel_event, **options) if isinstance(model, (OmniVoiceAdapter, Drama3Adapter)) else model.generate(**options)
+                audio = model.generate(cancel_event=cancel_event, **options) if isinstance(model, (OmniVoiceAdapter, Drama3Adapter, Drama3W4A8Adapter)) else model.generate(**options)
         else:
-            audio = model.generate(cancel_event=cancel_event, **options) if cancel_event is not None and isinstance(model, (OmniVoiceAdapter, Drama3Adapter)) else model.generate(**options)
+            audio = model.generate(cancel_event=cancel_event, **options) if cancel_event is not None and isinstance(model, (OmniVoiceAdapter, Drama3Adapter, Drama3W4A8Adapter)) else model.generate(**options)
     except Exception as error:
         record_runtime_stats(category, {"seconds": perf_counter() - started_at, "calls": 1, "failures": 1}, getattr(model, "engine_id", None))
         if isinstance(model, OmniVoiceAdapter) and not model.loaded:
@@ -9887,6 +10001,8 @@ def install_drama3_model(model_id: str, progress: Callable[[dict[str, Any]], Non
 
 @app.post("/api/local-models/{model_id}/validate")
 def validate_drama3_model(model_id: str) -> dict[str, Any]:
+    if model_id == W4A8_ENGINE_ID:
+        return inspect_w4a8(ROOT, loaded=MODEL_STATUS.get("engine_id") == W4A8_ENGINE_ID and MODEL_STATUS.get("status") == "loaded")
     if model_id not in DRAMA3_ENGINES:
         raise HTTPException(status_code=404, detail="Nieznany wariant Drama 3.")
     if not GENERATION_LOCK.acquire(blocking=False):
@@ -9900,6 +10016,117 @@ def validate_drama3_model(model_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(error)) from error
     finally:
         GENERATION_LOCK.release()
+
+
+@app.post("/api/local-models/drama3-w4a8/move")
+def move_drama3_w4a8_model(payload: dict[str, Any] = Body(...)) -> JSONResponse:
+    destination_value = payload.get("destination_root")
+    if not isinstance(destination_value, str) or not destination_value.strip():
+        raise HTTPException(status_code=400, detail="Podaj ścieżkę istniejącego folderu docelowego.")
+    with LOCAL_MODEL_OPERATION_LOCK:
+        if not GENERATION_LOCK.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Silnik audio jest zajęty. Poczekaj na zakończenie zadania.")
+        try:
+            with JOB_LOCK:
+                if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
+                    raise HTTPException(status_code=409, detail="Nie można przenosić modelu podczas generowania.")
+            installation = LOCAL_MODEL_INSTALL_MANAGER.snapshot()
+            if installation.get("status") in ACTIVE_INSTALL_STATES:
+                raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji modelu.")
+            if MODEL_STATUS.get("engine_id") == W4A8_ENGINE_ID and MODEL_STATUS.get("status") in {"loaded", "loading", "unloading"}:
+                raise HTTPException(status_code=409, detail="Najpierw wyładuj Drama 3 W4A8.")
+            job_id = uuid.uuid4().hex
+            job = {
+                "id": job_id, "state": "queued", "stage": "queued", "progress": 0,
+                "stage_progress": 0, "processed_bytes": 0, "total_bytes": 0,
+                "current_file": "", "message": "Oczekuje na rozpoczęcie przenoszenia.",
+                "error": None, "result": None,
+            }
+            with W4A8_MOVE_JOBS_LOCK:
+                W4A8_MOVE_JOBS[job_id] = job
+            try:
+                W4A8_MOVE_EXECUTOR.submit(_run_w4a8_move_job, job_id, Path(destination_value))
+            except Exception:
+                with W4A8_MOVE_JOBS_LOCK:
+                    W4A8_MOVE_JOBS.pop(job_id, None)
+                raise
+            return JSONResponse(status_code=202, content={"job": job})
+        except Exception:
+            GENERATION_LOCK.release()
+            raise
+
+
+@app.get("/api/local-models/drama3-w4a8/move/{job_id}")
+def get_drama3_w4a8_move_job(job_id: str) -> dict[str, Any]:
+    with W4A8_MOVE_JOBS_LOCK:
+        job = W4A8_MOVE_JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Nie znaleziono zadania przenoszenia modelu.")
+        return copy.deepcopy(job)
+
+
+def _set_w4a8_move_job(job_id: str, **updates: Any) -> None:
+    with W4A8_MOVE_JOBS_LOCK:
+        current = W4A8_MOVE_JOBS.get(job_id)
+        if current is None:
+            return
+        W4A8_MOVE_JOBS[job_id] = {**current, **updates}
+        terminal_ids = [
+            key for key, job in W4A8_MOVE_JOBS.items()
+            if job.get("state") in {"completed", "failed"}
+        ]
+        for expired_id in terminal_ids[:-W4A8_MOVE_JOB_HISTORY_LIMIT]:
+            W4A8_MOVE_JOBS.pop(expired_id, None)
+
+
+def _w4a8_move_progress(job_id: str, stage: str, processed_bytes: int, total_bytes: int, current_file: str) -> None:
+    stage_progress = min(100, round(processed_bytes * 100 / total_bytes)) if total_bytes else 0
+    overall_progress = {
+        "verifying": round(stage_progress * 0.25),
+        "copying": 25 + round(stage_progress * 0.70),
+        "configuring": 96,
+        "completed": 100,
+    }.get(stage, 0)
+    stage_messages = {
+        "verifying": "Weryfikuję pliki źródłowe",
+        "copying": "Kopiuję i sprawdzam wagi oraz kodek",
+        "configuring": "Zapisuję nową lokalizację i porządkuję pliki źródłowe",
+        "completed": "Przenoszenie zakończone",
+    }
+    _set_w4a8_move_job(
+        # The runtime reports "completed" before returning its final paths.
+        # Keep the job non-terminal until the worker stores that result.
+        job_id, state="configuring" if stage == "completed" else stage, stage=stage, progress=overall_progress,
+        stage_progress=stage_progress, processed_bytes=processed_bytes,
+        total_bytes=total_bytes, current_file=current_file,
+        message=stage_messages.get(stage, "Przenoszę model i kodek."),
+    )
+
+
+def _run_w4a8_move_job(job_id: str, destination: Path) -> None:
+    _set_w4a8_move_job(job_id, state="verifying", stage="verifying", message="Przygotowuję pliki do przeniesienia.")
+    result: dict[str, Any] | None = None
+    error_message: str | None = None
+    try:
+        moved = move_w4a8_models(
+            ROOT, destination,
+            progress=lambda stage, completed, total, current_file: _w4a8_move_progress(
+                job_id, stage, completed, total, current_file
+            ),
+        )
+        result = {**moved, **inspect_w4a8(ROOT)}
+    except Exception as error:
+        LOGGER.exception("Przenoszenie Drama 3 W4A8 nie powiodło się: %s", job_id)
+        error_message = str(error)
+    finally:
+        GENERATION_LOCK.release()
+    if error_message is not None:
+        _set_w4a8_move_job(job_id, state="failed", stage="failed", message="Przenoszenie nie powiodło się.",
+                           error=error_message, current_file="")
+        return
+    _set_w4a8_move_job(job_id, state="completed", stage="completed", progress=100,
+                       stage_progress=100, message="Model i kodek przeniesiono.",
+                       current_file="", result=result, error=None)
 
 
 def delete_drama3_model(model_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -10048,6 +10275,7 @@ def get_local_model_catalog() -> dict[str, Any]:
             whisper=_asr_runtime().status(),
             cached_models=cached_models,
             drama3={key: drama3_status(key) for key in DRAMA3_ENGINES},
+            w4a8=inspect_w4a8(ROOT, loaded=MODEL_STATUS.get("engine_id") == W4A8_ENGINE_ID and MODEL_STATUS.get("status") == "loaded"),
         )
     models = [
         {**model, "installation": installation if installation.get("model_id") == model["id"] else None}
@@ -10809,6 +11037,8 @@ def release_tts_model() -> None:
             OMNIVOICE_WORKER = None
         elif isinstance(old_model, Drama3Adapter):
             old_model.unload()
+        elif isinstance(old_model, Drama3W4A8Adapter):
+            old_model.unload()
         del old_model
         gc.collect()
         if TORCH_MODULE is not None and TORCH_MODULE.cuda.is_available():
@@ -11031,11 +11261,38 @@ def load_selected_engine():
         release_tts_model()
     if engine_id in DRAMA3_ENGINES:
         return load_drama3(engine_id)
+    if engine_id == W4A8_ENGINE_ID:
+        return load_drama3_w4a8()
     if engine_id == "reverb":
         return load_reverb()
     if engine_id == "omnivoice":
         return load_omnivoice()
     return load_voxcpm()
+
+
+def load_drama3_w4a8() -> Drama3W4A8Adapter:
+    global TTS_MODEL
+    with MODEL_LOCK:
+        if isinstance(TTS_MODEL, Drama3W4A8Adapter):
+            TTS_MODEL.start(progress=model_loading_stage)
+            set_model_status("loaded", engine_id=W4A8_ENGINE_ID, loaded_at=MODEL_STATUS.get("loaded_at") or time(),
+                             device="PyTorch CUDA · ComfyUI" + (" · model rezydentny" if TTS_MODEL.model_warmed else " · wagi przy pierwszym zadaniu"), last_error=None)
+            return TTS_MODEL
+        model_loading_stage(10, "Sprawdzam osobne środowisko PyTorch")
+        status = inspect_w4a8(ROOT)
+        if status.get("state") != "ready":
+            raise RuntimeError(status.get("error") or "Drama 3 W4A8 wymaga przypiętego środowiska ComfyUI/Drama3 oraz wag W4A8 i kodeka. Sprawdź lokalizacje w zakładce Modele lokalne.")
+        adapter = Drama3W4A8Adapter(ROOT)
+        try:
+            adapter.start(progress=model_loading_stage)
+        except Exception as error:
+            adapter.unload()
+            set_model_status("error", engine_id=W4A8_ENGINE_ID, last_error=str(error), loaded_at=None, device=None)
+            raise
+        TTS_MODEL = adapter
+        set_model_status("loaded", engine_id=W4A8_ENGINE_ID, loaded_at=time(),
+                         device="PyTorch CUDA · ComfyUI · wagi przy pierwszym zadaniu", last_error=None)
+        return adapter
 
 
 def _drama3_idle_unloaded(adapter: Drama3Adapter) -> None:
@@ -11125,6 +11382,42 @@ def _load_omnivoice_locked():
         return TTS_MODEL
 
 
+def _w4a8_generation_requests(lines: list[dict[str, Any]], segments_by_line: dict[str, list[dict[str, Any]]],
+                             state: dict[str, Any], model: Drama3W4A8Adapter,
+                             game_reference: Callable[[str, Path], Path]) -> list[dict[str, Any]]:
+    requests = []
+    for line in lines:
+        request_segments = []
+        for segment in segments_by_line[line["id"]]:
+            speaker_id = segment.get("speaker_id", NARRATOR_PROFILE_ID)
+            profile, reference_path, _ = profile_reference(speaker_id, state)
+            if not profile or not reference_path:
+                raise RuntimeError(f"Brak próbki głosu dla {speaker_id}.")
+            if profile.get("kind") == "game_pl":
+                reference_path = game_reference(profile["game_resref"], reference_path)
+            prompt_path, prompt_transcript = drama3_reference(speaker_id, profile, state)
+            transcript = prompt_transcript if prompt_path else str(profile.get("transcript", ""))
+            if not transcript.strip():
+                raise RuntimeError(f"Brak potwierdzonej transkrypcji próbki dla {speaker_id}.")
+            speech_text = speech_text_for_speaker(segment["text"], speaker_id, state)
+            direction = applicable_acting_direction(segment, state)
+            if segment.get("inline_style") == "rozbawienie" or (direction and direction.get("delivery") == "laughing"):
+                speech_text = "[laughs] " + speech_text
+            options = engine_generation_options(
+                W4A8_ENGINE_ID, model, speech_text,
+                {**profile, "drama3_settings": state.get("drama3_settings", {})}, reference_path,
+                prompt_path=prompt_path, prompt_transcript=prompt_transcript,
+            )
+            request_segments.append({
+                "speaker_id": speaker_id, "text": options["text"],
+                "reference_audio": options["voice_ref"], "reference_text": options["reference_text"],
+            })
+        seed = int(hashlib.sha256(line["id"].encode("utf-8")).hexdigest()[:12], 16)
+        requests.append({"line_id": line["id"], "segments": request_segments, "seed": seed,
+                         "temperature": 1.0, "top_p": 0.9})
+    return requests
+
+
 def run_generation(
     job_id: str,
     lines: list[dict[str, Any]],
@@ -11183,7 +11476,7 @@ def run_generation(
                 tracked_generate=tracked_generate,
                 finish_generated_audio=finish_generated_audio,
                 raise_if_cancelled=raise_if_cancelled,
-                drama3_engines=frozenset(DRAMA3_ENGINES),
+                drama3_engines=DRAMA3_ENGINE_IDS,
                 narrator_profile_id=NARRATOR_PROFILE_ID,
             )
 
@@ -11208,6 +11501,32 @@ def run_generation(
             with JOB_LOCK:
                 JOBS[job_id] = {**JOBS[job_id], "total_tokens": sum(tokens_by_line.values())}
 
+            w4a8_audio = None
+            if engine_id == W4A8_ENGINE_ID:
+                batch_requests = _w4a8_generation_requests(lines, segments_by_line, generation_state, model, game_reference)
+                for line in lines:
+                    LINE_JOB_STATUS[line["id"]] = "generating"
+                with JOB_LOCK:
+                    JOBS[job_id] = {**JOBS[job_id], "current": lines[0]["id"] if lines else None}
+                batch_started = perf_counter()
+
+                def update_w4a8_progress(completed: int, total: int) -> None:
+                    if cancel_event.is_set():
+                        raise GenerationCancelled()
+                    current_index = min(max(0, completed - 1), max(0, len(lines) - 1))
+                    current_line = lines[current_index] if lines else None
+                    with JOB_LOCK:
+                        JOBS[job_id] = {**JOBS[job_id], "current": current_line["id"] if current_line else None,
+                                       "runtime_completed": completed, "runtime_total": total}
+
+                w4a8_audio = model.generate_batch(batch_requests, cancel_event=cancel_event,
+                                                  progress_callback=update_w4a8_progress)
+                set_model_status("loaded", engine_id=W4A8_ENGINE_ID, device="PyTorch CUDA · ComfyUI · model rezydentny", last_error=None)
+                elapsed = perf_counter() - batch_started
+                audio_seconds = sum(len(audio) / model.sample_rate for audio in w4a8_audio.values())
+                record_runtime_stats("dialogue", {"seconds": elapsed, "audio_seconds": audio_seconds,
+                                                   "calls": len(batch_requests)}, engine_id)
+
             for index, line in enumerate(lines, start=1):
                 if cancel_event.is_set():
                     break
@@ -11223,12 +11542,18 @@ def run_generation(
                 temporary = None
                 marker_temporary = None
                 try:
-                    rendered_line = render_dialogue_line(
-                        line, segments_by_line[line["id"]], model, engine_id, generation_state,
-                        job_id, cancel_event, synthesis_dependencies,
-                    )
-                    combined = rendered_line.audio
-                    sample_rate = rendered_line.sample_rate
+                    if w4a8_audio is not None:
+                        if line["id"] not in w4a8_audio:
+                            raise RuntimeError("W4A8 nie zwrócił audio dla tej kwestii.")
+                        combined = finish_generated_audio(w4a8_audio[line["id"]], model.sample_rate)
+                        sample_rate = model.sample_rate
+                    else:
+                        rendered_line = render_dialogue_line(
+                            line, segments_by_line[line["id"]], model, engine_id, generation_state,
+                            job_id, cancel_event, synthesis_dependencies,
+                        )
+                        combined = rendered_line.audio
+                        sample_rate = rendered_line.sample_rate
                     if cancel_event.is_set():
                         raise GenerationCancelled()
                     output_profile = normalize_audio_output_profile(generation_state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))

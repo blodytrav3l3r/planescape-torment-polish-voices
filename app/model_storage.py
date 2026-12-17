@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -27,6 +28,36 @@ def resolve_models_root(
     path = Path(str(configured)).expanduser()
     base = config_dir if not override and not path.is_absolute() and config.get("paths", {}).get("models") else None
     resolved = (base / path).resolve() if base is not None else path.resolve()
+    return resolved
+
+
+def validate_models_root_directory(path_value: Any, project_root: Path) -> Path:
+    if not isinstance(path_value, str) or not path_value.strip():
+        raise ValueError("Podaj pełną ścieżkę do katalogu modeli.")
+    requested = Path(path_value.strip()).expanduser()
+    if not requested.is_absolute():
+        raise ValueError("Ścieżka katalogu modeli musi być bezwzględna.")
+    try:
+        resolved = requested.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise ValueError("Wybrany katalog modeli nie istnieje lub jest niedostępny.") from error
+    if not resolved.is_dir():
+        raise ValueError("Wybrana ścieżka nie jest katalogiem.")
+    project = project_root.resolve()
+    if resolved == project or project.is_relative_to(resolved):
+        raise ValueError("Wybierz osobny katalog modeli, a nie katalog główny aplikacji lub dysku nadrzędnego.")
+    if any(candidate.is_symlink() for candidate in (requested.absolute(), *requested.absolute().parents)):
+        raise ValueError("Katalog modeli nie może być dowiązaniem symbolicznym.")
+    probe: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix=".pst-model-write-check-", dir=resolved, delete=False) as handle:
+            probe = Path(handle.name)
+            handle.write(b"ok")
+        probe.unlink()
+    except OSError as error:
+        if probe is not None:
+            probe.unlink(missing_ok=True)
+        raise ValueError("Nie można zapisywać w wybranym katalogu modeli.") from error
     return resolved
 
 
