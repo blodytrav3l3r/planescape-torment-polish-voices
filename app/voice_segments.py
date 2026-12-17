@@ -9,6 +9,13 @@ from typing import Any
 QUOTE_PAIRS = {'"': '"', "„": "”", "“": "”", "«": "»"}
 SYNTHESIS_CHUNK_CHAR_LIMIT = 360
 SENTENCE_ABBREVIATIONS = re.compile(r"(?:\b(?:np|dr|prof|ul|itd|itp|tzn|św|ks|nr|r|godz)|\b[A-ZĄĆĘŁŃÓŚŹŻ])\.$", re.IGNORECASE)
+ITALIC_VOICE_MARKUP = re.compile(r"(?P<marker>\*{1,2})(?P<text>[^*\n]+?)(?P=marker)")
+VHAILOR_SPEECH_CUE = re.compile(
+    r"\b(?:mówi\w*|powiedział\w*|powiedziała\w*|rzekł\w*|odparł\w*|odpowiada\w*|"
+    r"zapytał\w*|pyta\w*|szepcze|szepnął\w*|krzyczy|krzyknął\w*|woła\w*|zawołał\w*|"
+    r"mamrocze|mruknął\w*|warknął\w*|syczy|oznajmił\w*)\s*[:,—-]?\s*$",
+    re.IGNORECASE,
+)
 
 
 def split_text_for_synthesis(text: str, max_chars: int = SYNTHESIS_CHUNK_CHAR_LIMIT) -> list[str]:
@@ -109,6 +116,72 @@ def split_voice_segments(text: str, speaker_id: str) -> list[dict[str, Any]]:
         _append_segment(segments, "character", text[content_start:closing_index], speaker_id)
         cursor = closing_index + len(closing_mark)
     return segments
+
+
+def prepareVhailorSpeechText(text: str, speakerId: str) -> str:
+    """Treat sentence-sized Vhailor italics as speech delimiters for TTS routing."""
+    if speakerId != "vhail" or "*" not in text:
+        return text
+
+    outerMarkup = ITALIC_VOICE_MARKUP.fullmatch(text)
+    if outerMarkup:
+        markedText = outerMarkup.group("text")
+        if isTitleCasePhrase(markedText):
+            return text
+        return f'"{markedText}"'
+
+    if text.startswith("*") and text.endswith("*"):
+        firstClosingMark = text.find("*", 1)
+        if (
+            firstClosingMark > 0
+            and not looksLikeVhailorSpeech(text[1:firstClosingMark])
+            and text[firstClosingMark - 1] not in ".!?"
+        ):
+            return f'"{text[1:-1]}"'
+
+    def replaceVoiceMarkup(match: re.Match[str]) -> str:
+        markedText = match.group("text")
+        precedingText = text[:match.start()].rstrip()
+        hasSpeechCue = VHAILOR_SPEECH_CUE.search(precedingText) is not None
+        if not (looksLikeVhailorSpeech(markedText) or hasSpeechCue or not precedingText):
+            return match.group(0)
+        if not isFramedVhailorSpeech(text, match.start(), match.end()):
+            return match.group(0)
+        return f'"{markedText}"'
+
+    return ITALIC_VOICE_MARKUP.sub(replaceVoiceMarkup, text)
+
+
+def isFramedVhailorSpeech(text: str, start: int, end: int) -> bool:
+    precedingText = text[:start].rstrip()
+    followingText = text[end:].lstrip()
+    if VHAILOR_SPEECH_CUE.search(precedingText):
+        return True
+    if not precedingText or precedingText[-1] in ":.!?—":
+        return not followingText or followingText[0] in ".!?—”»" or followingText[0].isupper()
+    return False
+
+
+def looksLikeVhailorSpeech(text: str, allowPhrase: bool = False) -> bool:
+    normalized = text.strip()
+    if not normalized:
+        return False
+    words = normalized.split()
+    if any(mark in normalized for mark in ".!?"):
+        if len(words) == 1:
+            return words[0].strip(".,!?;:").isupper()
+        if isTitleCasePhrase(normalized):
+            return False
+        return True
+    return allowPhrase and len(words) >= 2 and normalized[:1].isupper()
+
+
+def isTitleCasePhrase(text: str) -> bool:
+    words = [word.strip(".,!?;:") for word in text.split()]
+    return len(words) >= 2 and all(
+        word[:1].isupper() and word[1:].islower()
+        for word in words
+    )
 
 
 def _next_opening_quote(text: str, start: int) -> tuple[int, str]:

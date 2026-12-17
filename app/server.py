@@ -65,7 +65,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.voice_segments import split_text_for_synthesis, split_voice_segments
+from app.voice_segments import prepareVhailorSpeechText, split_text_for_synthesis, split_voice_segments
 from app.audio_storage import DEFAULT_AUDIO_OUTPUT_PROFILE, convert_audio_file, normalize_audio_output_profile, write_audio_file
 from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 from app.omnivoice_model import LORA_ARCHIVE_MAX_BYTES, OMNIVOICE_REPOSITORY, OMNIVOICE_REVISION, import_lora_adapter_archive, inspect_lora_adapter, inspect_model, remove_lora_adapter, remove_lora_adapter_store, remove_model_files, validate_lora_adapter_store, validate_lora_adapter_store_removal, validate_removal_target, validate_runtime_target, validate_staging_target
@@ -2375,7 +2375,9 @@ def line_voice_segments(line: dict[str, Any], text: str) -> list[dict[str, Any]]
     speaker_id = line.get("canonical_speaker_id") or line["speaker_id"]
     return [
         {"role": role, "text": segment_text, **({"speaker_id": segment_speaker} if segment_speaker is not None else {})}
-        for role, segment_speaker, segment_text in _cached_voice_segments(text, speaker_id)
+        for role, segment_speaker, segment_text in _cached_voice_segments(
+            prepareVhailorSpeechText(text, speaker_id), speaker_id,
+        )
     ]
 
 

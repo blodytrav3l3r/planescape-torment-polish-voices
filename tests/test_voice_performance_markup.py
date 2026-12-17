@@ -182,6 +182,75 @@ def test_speaker_name_pattern_is_reused_between_cue_checks():
     assert second_hits > first_hits
 
 
+def test_vhailor_italic_dialogue_routes_to_character_without_changing_other_speakers():
+    line = {"speaker_id": "vhail", "canonical_speaker_id": "vhail"}
+    text = "Wreszcie z hełmu dobywa się głos: *Stan drzewa nie ma dla mnie znaczenia.*"
+
+    segments = server.line_voice_segments(line, text)
+    other_speaker_segments = server.line_voice_segments({"speaker_id": "ignus"}, text)
+    narration_with_emphasis = server.line_voice_segments(
+        line,
+        "Vhailor podnosi topór i po prostu *czeka*.",
+    )
+    speech_cue = server.line_voice_segments(line, "Vhailor szepcze *nie.* i odchodzi.")
+    emphasized_word = server.line_voice_segments(line, "Vhailor patrzy przed siebie. *nie.* i odchodzi.")
+    emphasized_title = server.line_voice_segments(line, "Na ścianie widnieje *Miecz Sprawiedliwości*.")
+    emphasized_sentence = server.line_voice_segments(
+        line,
+        "Vhailor patrzy przed siebie. *Nigdy.* Wydawał się niezłomny.",
+    )
+    emphasized_title_sentence = server.line_voice_segments(
+        line,
+        "Vhailor podniósł miecz. *Miecz Sprawiedliwości.* Potem odszedł.",
+    )
+    emphasized_outer_title = server.line_voice_segments(line, "*Miecz Sprawiedliwości.*")
+    double_star_dialogue = server.line_voice_segments(
+        line,
+        "**Stan drzewa nie ma dla mnie znaczenia.**",
+    )
+    separated_dialogue = server.line_voice_segments(
+        line,
+        "*Pamiętam.* Oczy Vhailora błyszczą. *Moja pamięć jest trudna do ogarnięcia.*",
+    )
+
+    assert [(segment["role"], segment.get("speaker_id")) for segment in segments] == [
+        ("narrator", None), ("character", "vhail"),
+    ]
+    assert segments[1]["text"] == "Stan drzewa nie ma dla mnie znaczenia."
+    assert [(segment["role"], segment.get("speaker_id")) for segment in other_speaker_segments] == [
+        ("narrator", None),
+    ]
+    assert [(segment["role"], segment.get("speaker_id")) for segment in narration_with_emphasis] == [
+        ("narrator", None),
+    ]
+    assert [(segment["role"], segment.get("speaker_id")) for segment in speech_cue] == [
+        ("narrator", None), ("character", "vhail"), ("narrator", None),
+    ]
+    assert [(segment["role"], segment.get("speaker_id")) for segment in emphasized_word] == [
+        ("narrator", None),
+    ]
+    assert [(segment["role"], segment.get("speaker_id")) for segment in emphasized_title] == [
+        ("narrator", None),
+    ]
+    assert [(segment["role"], segment.get("speaker_id")) for segment in emphasized_sentence] == [
+        ("narrator", None),
+    ]
+    assert [(segment["role"], segment.get("speaker_id")) for segment in emphasized_title_sentence] == [
+        ("narrator", None),
+    ]
+    assert [(segment["role"], segment.get("speaker_id")) for segment in emphasized_outer_title] == [
+        ("narrator", None),
+    ]
+    assert [(segment["role"], segment.get("speaker_id")) for segment in double_star_dialogue] == [
+        ("character", "vhail"),
+    ]
+    assert double_star_dialogue[0]["text"] == "Stan drzewa nie ma dla mnie znaczenia."
+    assert [(segment["role"], segment.get("speaker_id")) for segment in separated_dialogue] == [
+        ("character", "vhail"), ("narrator", None), ("character", "vhail"),
+    ]
+    assert "*Stan drzewa nie ma dla mnie znaczenia.*" in text
+
+
 def test_automatic_cues_capture_explicit_emotion_and_hiss_for_the_named_speaker():
     english = 'Ignus, furious and trembling, hisses, "I remember."'
     polish = 'Ignus, wściekły i drżący, syczy: „Pamiętam.”'
