@@ -225,6 +225,49 @@ def test_w4a8_prompt_shares_loader_codec_and_reference_between_lines(tmp_path, m
     assert set(output_prefixes) == {"line-1", "line-2"}
 
 
+def testW4a8RetriesPinnedCudaMappingFailureWithUnpinnedExperts(tmp_path, monkeypatch):
+    adapter = Drama3W4A8Adapter(tmp_path)
+    reference = tmp_path / "voice.wav"
+    reference.write_bytes(b"mock wav")
+    request = {"line_id": "line-1", "segments": [{
+        "speaker_id": "deion", "text": "Tekst testowy.", "reference_audio": str(reference),
+        "reference_text": "Próbka testowa.",
+    }]}
+    pins = []
+    queued = []
+    restarts = []
+
+    def build_prompt(requests, pinExperts=True):
+        pins.append(pinExperts)
+        return {"1": {"inputs": {"pin_experts": pinExperts}}}, {"line-1": "save"}, {"line-1": "prefix"}
+
+    def submit(endpoint, payload=None, timeout=30):
+        if endpoint == "/prompt":
+            queued.append(payload["prompt"]["1"]["inputs"]["pin_experts"])
+            return {"prompt_id": f"prompt-{len(queued)}"}
+        return {}
+
+    def wait(prompt_id, _cancel_event):
+        if prompt_id == "prompt-1":
+            raise RuntimeError("ComfyUI: CUDA error: resource already mapped; Failed to allocate physical memory")
+        return {"outputs": {}}
+
+    monkeypatch.setattr(adapter, "_ensure_running", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_build_prompt", build_prompt)
+    monkeypatch.setattr(adapter, "_request", submit)
+    monkeypatch.setattr(adapter, "_wait_for_prompt", wait)
+    monkeypatch.setattr(adapter, "_read_outputs", lambda *_args: {"line-1": numpy.ones(10, dtype=numpy.float32)})
+    monkeypatch.setattr(adapter, "cleanupOutputs", lambda *_args: None)
+    monkeypatch.setattr(adapter, "unload", lambda: restarts.append(True))
+
+    result = adapter.generate_batch([request])
+
+    assert pins == [True, False]
+    assert queued == [True, False]
+    assert restarts == [True]
+    assert result["line-1"].shape == (10,)
+
+
 def test_w4a8_rejects_drive_relative_output_subfolders(tmp_path, monkeypatch):
     comfy = tmp_path / "ComfyUI"
     (comfy / "output").mkdir(parents=True)

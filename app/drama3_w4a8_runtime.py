@@ -395,6 +395,13 @@ def _comfy_process_environment(comfy: Path) -> dict[str, str]:
     return environment
 
 
+def _isPinnedMemoryMappingError(error: Exception) -> bool:
+    message = str(error).casefold()
+    return "resource already mapped" in message or (
+        "cumemhostalloc" in message and "failed to allocate physical memory" in message
+    )
+
+
 class Drama3W4A8Adapter:
     """Keep one isolated ComfyUI process and share its model graph across batch prompts."""
     engine_id = W4A8_ENGINE_ID
@@ -410,6 +417,7 @@ class Drama3W4A8Adapter:
         self._base_url: str | None = None
         self._log_stream: Any = None
         self.model_warmed = False
+        self._pinExperts = True
 
     def count_tokens(self, text: str) -> int:
         return max(1, len(text.split()))
@@ -477,7 +485,6 @@ class Drama3W4A8Adapter:
         if not requests:
             return {}
         with self._lock:
-            self._ensure_running(None, cancel_event)
             audio: dict[str, numpy.ndarray] = {}
             for offset in range(0, len(requests), MAX_PROMPT_LINES):
                 if cancel_event is not None and cancel_event.is_set():
@@ -486,39 +493,60 @@ class Drama3W4A8Adapter:
                 line_id = str(batch[0]["line_id"])
                 if lineStartedCallback:
                     lineStartedCallback(line_id, offset, len(requests))
-                prompt, save_nodes, output_prefixes = self._build_prompt(batch)
-                try:
-                    queued = self._request("/prompt", {"prompt": prompt, "client_id": "planescape-w4a8"})
-                    prompt_id = queued.get("prompt_id")
-                    if not isinstance(prompt_id, str):
-                        raise RuntimeError("ComfyUI nie zwrócił identyfikatora zadania.")
-                    record = self._wait_for_prompt(prompt_id, cancel_event)
-                    completed_audio = self._read_outputs(record, save_nodes)
-                except Exception as error:
-                    self.cleanupOutputs(output_prefixes.values())
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise
-                    if errorCallback is None:
-                        raise
-                    errorCallback(line_id, error)
-                    if progress_callback:
-                        progress_callback(offset + len(batch), len(requests))
+                retriedWithoutPinnedMemory = False
+                outputPrefixes: dict[str, str] = {}
+                completedAudio: dict[str, numpy.ndarray] | None = None
+                while True:
+                    try:
+                        self._ensure_running(None, cancel_event)
+                        prompt, save_nodes, outputPrefixes = self._build_prompt(batch, self._pinExperts)
+                        queued = self._request("/prompt", {"prompt": prompt, "client_id": "planescape-w4a8"})
+                        prompt_id = queued.get("prompt_id")
+                        if not isinstance(prompt_id, str):
+                            raise RuntimeError("ComfyUI nie zwrócił identyfikatora zadania.")
+                        record = self._wait_for_prompt(prompt_id, cancel_event)
+                        completedAudio = self._read_outputs(record, save_nodes)
+                        break
+                    except Exception as error:
+                        self.cleanupOutputs(outputPrefixes.values())
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise
+                        if (not retriedWithoutPinnedMemory and self._pinExperts
+                                and _isPinnedMemoryMappingError(error)):
+                            LOGGER.warning(
+                                "Drama 3 W4A8 encountered a CUDA pinned-memory mapping failure; "
+                                "restarting ComfyUI and retrying once with unpinned experts.",
+                                exc_info=True,
+                            )
+                            self.unload()
+                            self._pinExperts = False
+                            self.model_warmed = False
+                            retriedWithoutPinnedMemory = True
+                            continue
+                        if errorCallback is None:
+                            raise
+                        errorCallback(line_id, error)
+                        if progress_callback:
+                            progress_callback(offset + len(batch), len(requests))
+                        break
+                if completedAudio is None:
                     continue
                 if resultCallback is None:
-                    audio.update(completed_audio)
+                    audio.update(completedAudio)
                 if resultCallback:
-                    for completed_line_id, samples in completed_audio.items():
+                    for completed_line_id, samples in completedAudio.items():
                         resultCallback(completed_line_id, samples)
                 self.model_warmed = True
                 if progress_callback:
                     progress_callback(min(offset + len(batch), len(requests)), len(requests))
             return audio
 
-    def _build_prompt(self, requests: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
+    def _build_prompt(self, requests: list[dict[str, Any]], pinExperts: bool = True
+                      ) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
         prompt: dict[str, Any] = {
             "1": {"class_type": "Drama3Loader", "inputs": {
                 "model_name": W4A8_MODEL_NAME, "experts": "in RAM", "expert_cache_gb": 12.0,
-                "second_gpu": "none", "split_layer": 0, "pin_experts": True,
+                "second_gpu": "none", "split_layer": 0, "pin_experts": pinExperts,
             }},
             "2": {"class_type": "Drama3CodecLoader", "inputs": {"codec_name": W4A8_CODEC_NAME}},
         }
