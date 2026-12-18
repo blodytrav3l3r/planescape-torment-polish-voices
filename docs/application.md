@@ -51,6 +51,8 @@ Główne komponenty:
 | `app/server.py` | Serwer HTTP/API, stan pracowni, zadania generowania, profile głosów, przegląd audio i budowanie paczki. |
 | `app/tts_engines.py` | Adaptery silników VoxCPM2 i Reverb-TTS. |
 | `app/local_models.py` | Katalog modeli lokalnych i bezpieczne operacje zarządzania cache Hugging Face oraz lokalnymi wagami. |
+| `app/drama3_runtime.py`, `app/drama3_w4a8_runtime.py` | Osobne runtime Drama 3 GGUF/audio.cpp oraz W4A8/ComfyUI/PyTorch. |
+| `app/player_responses.py` | Odczyt wyborów gracza z DLG/TLK, kwalifikacja odpowiedzi i zapis ich wersji audio. |
 | `app/omnivoice_worker.py` | Osobny proces OmniVoice uruchamiany we własnym środowisku Pythona; ładuje też wybrany adapter LoRA. |
 | `app/voice_segments.py` | Podział wypowiedzi na role i fragmenty syntezy. |
 | `web/` | Interfejs statyczny HTML/CSS/JavaScript. |
@@ -137,13 +139,15 @@ Zatrzymanie serwera: `Ctrl+C` w oknie PowerShell. Jeśli korzystasz z pliku `Sta
 
 Wybór modelu i ładowanie GPU odbywają się w panelu stanu silnika. Można rozpocząć pracę z interfejsem, zanim model zostanie załadowany; generowanie załaduje wybrany silnik automatycznie. Przy pierwszym ładowaniu pobierane są wagi, a VoxCPM2 może kompilować optymalizacje. Wagi są zarządzane w katalogu `paths.models` z `config/local.toml`. Przy pierwszym uruchomieniu po aktualizacji launcher kopiuje znane repozytoria TTS do `models/cache/huggingface`, Whisper do `models/asr/whisper-large-v3-turbo`, a istniejące OmniVoice, adaptery i pliki głosów do odpowiadających im podkatalogów. Kopię sprawdza przez porównanie SHA-256 plików; źródła pozostają bez zmian. Jeśli katalog docelowy jest kompletny, aplikacja go zachowuje. Jeśli jest niekompletny, a stara kopia kompletna, niekompletny wariant pozostaje w `models/cache/huggingface/hub/` pod nazwą `.models--…incomplete-backup-…`, a poprawna kopia staje się aktywna. Po potwierdzeniu działania modelu można ręcznie usunąć taki katalog awaryjny. Inne konflikty docelowe nie są automatycznie nadpisywane. Cache kompilacji Triton pozostaje w `.tools/`.
 
-W danej chwili aplikacja używa jednego wybranego silnika TTS. Lista obejmuje VoxCPM2, Reverb-TTS, OmniVoice oraz warianty Drama 3. Zmiana silnika zwalnia poprzednio załadowany model i może potrwać.
+W danej chwili aplikacja używa jednego wybranego silnika TTS: VoxCPM2, Reverb-TTS, OmniVoice, Drama 3 Q3_K_S, Drama 3 Q4_K_S albo Drama 3 W4A8. Q3/Q4 korzystają z lokalnego `audio.cpp`; W4A8 uruchamia przypięte ComfyUI/PyTorch w osobnym środowisku. Whisper jest osobnym silnikiem ASR. Przy zmianie silnika aplikacja zwalnia poprzedni model TTS. Jeśli próbce głosu brakuje transkrypcji, Whisper działa przed syntezą. Ponieważ współdzieli GPU, załadowany TTS jest najpierw zwalniany, a po transkrypcji może zostać ponownie wczytany.
 
 ## Modele lokalne i adaptery
 
 Zakładka „Modele lokalne” zbiera statusy, ścieżki i operacje modeli VoxCPM2, Reverb-TTS, OmniVoice, wariantów Drama 3 oraz Whisper. Samo otwarcie widoku nie ładuje wag. Szczegóły cyklu życia pozostają specyficzne dla silnika; modele TTS korzystają z jednego aktywnego silnika, a Whisper z panelu rozpoznawania.
 
 Wagi VoxCPM2 i Reverb znajdują się we współdzielonym cache Hugging Face pod `models/cache/huggingface/hub/`. Usuwanie korzysta z rejestru rewizji biblioteki i zachowuje bloby używane przez inne modele. Wagi Whisper są w zarządzanym katalogu `models/asr/whisper-large-v3-turbo`. Wagi OmniVoice i adaptery LoRA znajdują się odpowiednio w `models/tts/omnivoice/` oraz `models/tts/omnivoice-adapters/`; jego osobne środowisko Pythona pozostaje w `.tools/venvs/omnivoice/`.
+
+Drama 3 Q3_K_S i Q4_K_S korzystają z GGUF oraz lokalnego serwera `audio.cpp`. Drama 3 W4A8 używa wag i kodeka w osobnym środowisku ComfyUI/PyTorch; te pliki nie są częścią wspólnego katalogu modeli. Ich wymagania, ścieżki i przenoszenie między dyskami opisuje [instrukcja W4A8](drama3-w4a8.md). Przeniesienie wag W4A8 nie przenosi środowiska runtime.
 
 Usuwanie wymaga potwierdzenia ścieżki oraz bezczynnego modelu. Usunięcie OmniVoice kasuje również jego adaptery i wybór aktywnego adaptera, ale zachowuje środowisko Pythona, próbki głosu i wygenerowane audio. Usunięcie Whisper jest dostępne tylko wtedy, gdy jest skonfigurowany dokładnie zarządzany katalog aplikacji.
 
@@ -179,6 +183,8 @@ Interfejs ma siedem głównych widoków:
 5. **Modele lokalne** — instalacja, status, ścieżki, walidacja i usuwanie wag oraz zarządzanie adapterami.
 6. **Dubbing hybrydowy** — osobna biblioteka kwestii z polskim dubbingiem gry, lokalne rozpoznawanie, filtry statusu i postaci, kontrola gotowości, seryjna kolejka i ręczny przegląd podziału na oryginał oraz fragmenty AI.
 7. **Budowanie moda** — wybór źródła lub wersji audio, gotowość, metadane wydania, lokalna kompilacja oraz historia artefaktów.
+
+Widok odpowiedzi gracza **Bezimienny** otwiera się przyciskiem w panelu **Kwestie**; nie jest osobną główną zakładką. Pokazuje wybory z plików DLG gry, tekst PL/EN, rozmówcę i kontekst, próbki głosu Bezimiennego, filtry i liczniki aktywnego silnika. Można generować pojedynczą odpowiedź albo zaznaczony zakres, anulować kolejkę, odsłuchiwać i zatwierdzać konkretne wersje oraz usuwać wygenerowane pliki. Niepewne przypisania rozmówcy, tekst współdzielony z NPC i teksty ze zmiennymi są wyłączone z generowania i eksportu do czasu ręcznej kontroli. Jeśli próbce brakuje transkrypcji, aplikacja rozpoznaje ją lokalnym Whisperem i zapisuje wynik przed syntezą; transkrypcja jest dostępna do ręcznej edycji.
 
 W Dubbingu hybrydowym wybierz kwestie, sprawdź raport przed kolejką i obserwuj jej postęp. Kolejka obsługuje maksymalnie 250 kwestii naraz, działa sekwencyjnie i zapisuje stan lokalnie. Po restarcie serwera bieżąca kwestia jest ponawiana od początku. Transkrypcja i podział wymagają ręcznego potwierdzenia; kandydat audio trzeba odsłuchać i jawnie aktywować, a następnie zatwierdzić zwykłą kontrolą audio.
 
@@ -275,7 +281,7 @@ Kompilator sprawdza m.in.:
 - nieobsługiwane długie ResRef bez jawnego mapowania;
 - obecność lokalnego pliku wykonywalnego WeiDU.
 
-Kompilacja tworzy ZIP w `generated/packages/` zawierający moduł WeiDU, polskie TRA i dopasowane zasoby dźwiękowe. Audio wejściowe PCM WAV jest konwertowane na mono Ogg Vorbis 22,05 kHz pod wymaganym rozszerzeniem `.WAV`. Przed budową można nadać wersję semver i opisać zmiany. Historia wydań, pełne archiwa ZIP i ich SHA-256 są zapisywane lokalnie; manifest w każdym archiwum zawiera wersję, zakres kwestii i sumy kontrolne plików.
+Kompilacja tworzy ZIP w `generated/packages/` zawierający moduł WeiDU, polskie TRA i dopasowane zasoby dźwiękowe. Audio wejściowe PCM WAV jest konwertowane na mono Ogg Vorbis 22,05 kHz pod wymaganym rozszerzeniem `.WAV`. Przed budową można nadać wersję semver i opisać zmiany. Opcja **Głośniczki odpowiedzi Bezimiennego w grze** dodaje eksperymentalny komponent, który patchuje `UI.MENU` i pozwala odsłuchać zatwierdzone odpowiedzi przed wyborem. Wymaga jednoczesnego eksportu odpowiedzi Bezimiennego i zgodnego układu `UI.MENU`; modyfikacja innego moda może uniemożliwić zastosowanie patcha. Odpowiedzi są dopasowywane po znormalizowanym tekście, dlatego identyczne powtórzone teksty nie otrzymują głośniczka, a teksty ze zmiennymi są pomijane. Działanie należy sprawdzić w kopii PST:EE. Historia wydań, pełne archiwa ZIP i ich SHA-256 są zapisywane lokalnie; manifest w każdym archiwum zawiera wersję, zakres kwestii i sumy kontrolne plików.
 
 Wydanie typu `Aktualizacja` również zawiera pełny, samodzielny instalator, ale zapisuje wybraną wersję bazową jako informację o ścieżce wydania. TP2 zachowuje tę samą nazwę i kolejność czterech komponentów, by WeiDU rozpoznawało istniejącą instalację i jej aktualizację. Nie jest to delta; użytkownik może przejść bezpośrednio do wybranej wersji bez pobierania wcześniejszych aktualizacji. Aplikacja jedynie tworzy archiwum do pobrania i nie uruchamia instalatora ani nie modyfikuje katalogu gry. W trakcie budowy panel pokazuje etap, aktualny StrRef i ostatnie wpisy dziennika; historia zadania trzyma maksymalnie 80 zdarzeń. Porównywane są snapshoty tekstów, wykluczeń oraz plików źródłowych audio; zmiana danych przerywa wydanie zamiast zapisać niespójny ZIP. Instalator należy przetestować na kopii gry i używać zgodnie z prawami do materiałów źródłowych.
 

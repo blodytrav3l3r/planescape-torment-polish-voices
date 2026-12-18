@@ -6,6 +6,8 @@
 
 - [Application, installation and troubleshooting](application.md)
 - [Voice Studio](voice-studio.md)
+- [Nameless One responses and in-game preview](nameless-responses.md)
+- [Drama 3 W4A8 · PyTorch / ComfyUI](drama3-w4a8.md)
 - [Hybrid dubbing](hybrid-game-dubbing.md)
 - [API reference](api-reference.md)
 - [Promotional site](promo-site.md)

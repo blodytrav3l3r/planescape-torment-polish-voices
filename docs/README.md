@@ -6,6 +6,8 @@
 
 - [Aplikacja, instalacja i rozwiązywanie problemów](application.md)
 - [Pracownia głosów](voice-studio.md)
+- [Odpowiedzi Bezimiennego i odsłuch w grze](nameless-responses.md)
+- [Drama 3 W4A8 · PyTorch / ComfyUI](drama3-w4a8.md)
 - [Dubbing hybrydowy](hybrid-game-dubbing.md)
 - [Referencja API](api-reference.md)
 - [Strona promocyjna](promo-site.md)

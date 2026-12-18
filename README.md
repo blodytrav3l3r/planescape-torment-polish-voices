@@ -29,9 +29,10 @@ Przy pierwszym uruchomieniu launcher zapyta o katalogi gry i angielskiego moda, 
 2. Wybierz silnik syntezy. W zakładce **Modele lokalne** zarządzaj pobieraniem i plikami modeli.
 3. Generuj kwestie, obserwuj postęp, odsłuchuj i zatwierdzaj wyniki. Słownik wymowy i podgląd tekstu pozwalają poprawiać wejście TTS bez zmiany tekstu gry.
 4. Sprawdzaj wersje audio w kartach kwestii. Zmiana silnika zachowuje przypisane głosy i pokazuje liczniki danego modelu.
-5. W **Budowanie moda** wybierz źródło audio lub konkretną wersję generowania, sprawdź gotowość i zbuduj ZIP. Aplikacja nie instaluje moda w grze.
+5. Odpowiedzi gracza są dostępne w osobnym widoku **Bezimienny**, otwieranym z panelu **Kwestie**. Można tam ustawić jego głos, generować i zatwierdzać odpowiedzi oraz przeglądać kontekst dialogu.
+6. W **Budowanie moda** wybierz źródło audio lub konkretną wersję generowania, sprawdź gotowość i zbuduj ZIP. Opcjonalnie dodaj eksperymentalny komponent głośniczków Bezimiennego do UI gry; wymaga zgodnego `UI.MENU`. Aplikacja nie instaluje moda w grze.
 
-VoxCPM2, Reverb-TTS i OmniVoice to lokalne silniki TTS. Drama 3 Q3_K_S i Q4_K_S są eksperymentalnymi wariantami GGUF wymagającymi lokalnego runtime i transkrypcji referencji. Whisper large-v3-turbo rozpoznaje mowę na potrzeby kontroli jakości i dubbingu hybrydowego. Zobacz [instrukcję dubbingu hybrydowego](docs/hybrid-game-dubbing.md).
+VoxCPM2, Reverb-TTS, OmniVoice oraz Drama 3 Q3_K_S, Q4_K_S i W4A8 są wariantami lokalnej syntezy. Q3/Q4 używają `audio.cpp`; W4A8 korzysta z osobnego, izolowanego środowiska ComfyUI/PyTorch. W4A8 wymaga przygotowania runtime i wag zgodnie z [instrukcją W4A8](docs/drama3-w4a8.md); aplikacja nie pobiera tego środowiska. Whisper large-v3-turbo służy do lokalnej transkrypcji i kontroli jakości. Zobacz [instrukcję dubbingu hybrydowego](docs/hybrid-game-dubbing.md) i [odpowiedzi Bezimiennego](docs/nameless-responses.md).
 
 ## Testy
 

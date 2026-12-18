@@ -29,9 +29,10 @@ The launcher asks for the game and English mod directories on first start, saves
 2. Select a TTS engine in the runtime panel. Models are managed in **Local models**. Downloads are explicitly initiated and can require substantial disk space.
 3. Generate dialogue, monitor progress, listen and approve individual recordings. Use the pronunciation dictionary, per-character toggle and text preview to adjust synthesis input. The source translation remains unchanged.
 4. Review alternatives in the dialogue card. Switching engines preserves voice assignments and shows that engine's own counts. Earlier runs remain available for playback and review.
-5. In **Build mod**, choose the audio source and optionally a specific run, check readiness and build the versioned ZIP. Missing audio for the selected source must be resolved. Building does not install the mod.
+5. Player replies have a separate **Nameless One** view, opened from **Dialogues**. Set the voice reference, generate and approve replies, and review their dialogue context there.
+6. In **Build mod**, choose the audio source and optionally a specific run, check readiness and build the versioned ZIP. You can optionally include an experimental in-game speaker-preview component for Nameless One replies. It patches `UI.MENU` and requires a compatible layout. Building does not install the mod.
 
-VoxCPM2, Reverb-TTS and OmniVoice are local TTS options. Drama 3 Q3_K_S and Q4_K_S are experimental GGUF options requiring the local runtime and a reference transcript. Whisper large-v3-turbo performs local transcription for quality checks and hybrid dubbing. See the [application guide](docs/en/application.md) and [hybrid dubbing](docs/en/hybrid-game-dubbing.md).
+VoxCPM2, Reverb-TTS, OmniVoice, and Drama 3 Q3_K_S, Q4_K_S and W4A8 are available local synthesis engines. Q3/Q4 use `audio.cpp`; W4A8 runs in a separate, isolated ComfyUI/PyTorch environment. W4A8 requires the runtime and weights described in the [W4A8 guide](docs/en/drama3-w4a8.md); the app does not download that environment. Whisper large-v3-turbo is used for local transcription and quality checks. See the [application guide](docs/en/application.md), [hybrid dubbing](docs/en/hybrid-game-dubbing.md) and [Nameless One responses](docs/en/nameless-responses.md).
 
 ## Tests
 

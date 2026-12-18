@@ -6,7 +6,7 @@ The API serves the local interface and development tools. Examples assume the se
 
 - JSON requests and responses use UTF-8.
 - `line_id` identifies a manifest dialogue. `strref` identifies a TLK entry that several dialogues may share.
-- `speaker_id` is a stable character ID. The narrator profile uses `narrator`.
+- `speaker_id` is a stable character ID. Special profiles are `narrator` and `nameless` (the Nameless One).
 - Errors return an HTTP status and usually `{"detail":"..."}`. Common statuses include 400 for invalid input, 403 for a nonlocal Origin, 404 for unknown resources, 409 for state conflicts and 413 for oversized files.
 - Long-running jobs return an ID. The client polls a separate endpoint for status.
 
@@ -22,7 +22,9 @@ The API serves the local interface and development tools. Examples assume the se
 | `POST /api/local-models/{model_id}/install/cancel` | Cancels installation. |
 | `POST /api/local-models/{model_id}/validate` | Validates local model files. |
 | `GET /api/local-models/install` | Installation status. |
-| `DELETE /api/local-models/{model_id}` | Removes managed model weights after confirming the path and repository. Blocks removal of a TTS model in use. |
+| `POST /api/local-models/drama3-w4a8/move` | Starts an asynchronous move of W4A8 weights and codec. JSON: `{"destination_root":"<existing folder>"}`. The model must be unloaded and other jobs idle. Returns a job ID. |
+| `GET /api/local-models/drama3-w4a8/move/{job_id}` | Returns stage, percentage, current file, processed bytes, result or move error. `{job_id}` comes from the POST response. |
+| `DELETE /api/local-models/{model_id}` | Removes managed VoxCPM2, Reverb-TTS, Whisper or Drama 3 Q3/Q4 weights after confirming the path/repository. W4A8 is not removed through this route. Blocks removal of an engine in use. |
 | `GET /api/server/logs?limit=50` | Recent generation logs, with a limit of 1–100. |
 | `GET /api/voice-settings/quality` | Global quality step count. |
 | `PUT /api/voice-settings/quality` | Sets integer `inference_steps` from 4 to 50. Rejects changes during generation. |
@@ -57,6 +59,7 @@ The API serves the local interface and development tools. Examples assume the se
 | Method and path | Parameters / body | Purpose |
 | --- | --- | --- |
 | `GET /api/characters` | — | Characters with counts, voice profiles, samples and reference audits. |
+| `GET /api/characters/localized-names` | — | Available Polish character names from the local TLK. |
 | `GET /api/characters/roster` | — | Lightweight roster with counts and a short reference status; omits profile details and samples for faster startup views. |
 | `GET /api/characters/roster/progress` | — | Streaming lightweight roster endpoint with progress while the audio status index is built. |
 | `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Paginated dialogues. Audio status is review or approved. Page size is 1–100, default 35. Returns items, total and pages. |
@@ -65,6 +68,26 @@ The API serves the local interface and development tools. Examples assume the se
 | `PUT /api/selection` | `{"ids":["..."],"selected":true}` or `{"speaker_id":"dakkon","selected":true}` | Selects or deselects individual lines or eligible lines for a character. Returns selection counts and skipped items. |
 | `PUT /api/selection/without-audio` | Dialogue filters: speaker, group, query, missing text, long ResRef and audio status | Selects matching lines without Polish audio. |
 | `DELETE /api/selection` | — | Clears all selections. |
+
+## Nameless One responses
+
+This view uses a separate catalog of player choices parsed from game DLG files. Responses with uncertain speaker context, text shared with an NPC, or variables are excluded from synthesis and export until resolved. The voice profile and reference transcripts also use the general `/api/voices/nameless/...` routes documented below.
+
+| Method and path | Parameters / body | Purpose |
+| --- | --- | --- |
+| `GET /api/nameless/responses` | `query`, `speaker`, `dialogue`, `status`, `offset`, `limit` | Paginated catalog; status is `all`, `missing`, `review`, `approved` or `uncertain`, limit 1–100 (default 50). Audio status refers to the active TTS engine. |
+| `GET /api/nameless/selectable-refs` | Same filters, without pagination | Returns StrRefs eligible for generation under the current filters. |
+| `GET /api/nameless/samples` | — | Game voice samples available for the Nameless One profile. |
+| `GET /api/nameless/summary` | — | Response totals and generated/approved counts by engine. |
+| `PUT /api/nameless/direction/{strref}` | `intent`, `delivery`, optional `custom_instruction` | Saves per-response emotion and delivery direction. |
+| `POST /api/nameless/generate/{strref}` | — | Starts generation for one response. |
+| `POST /api/nameless/generate` | `{"strrefs":[706, ...]}` | Starts sequential generation for a list. Returns `job_id`; common `/api/generation/{job_id}` and `/cancel` routes provide progress and cancellation. |
+| `GET /api/nameless/audio/{strref}/{version}` | Optional `Range` header | Plays one saved audio version. |
+| `PUT /api/nameless/review/{strref}/{version}` | `{"approved":true}` or `false` | Approves or revokes a version. Approval replaces the previously approved version for that response and engine. |
+| `DELETE /api/nameless/audio` | `{"items":[{"strref":706,"version":"<32 hex chars>"}]}`; 1–250 items | Removes selected generated versions; game source recordings remain untouched. Blocked while project jobs are active. |
+| `GET /api/nameless/export` | `audio_source` engine ID | Downloads a standalone WeiDU ZIP with current approved versions for the selected engine. |
+
+If the active Nameless One reference has no transcript, generation first runs local Whisper and saves the recognized text to the profile; only then does the TTS engine start. The local ASR model must be installed.
 
 ## Pronunciation
 
@@ -162,6 +185,7 @@ States include queued, running, cancelling, completed, completed_with_errors, fa
 | --- | --- |
 | `GET /api/package/readiness` | Returns readiness, included/excluded counts and blocker codes. `audio_source` selects the audio source. |
 | `GET /api/package/readiness/progress` | Streams readiness progress for the selected audio source. |
+| `GET /api/package/readiness/progress` | Streams readiness progress for the selected audio source. |
 | `GET /api/package/releases` | Local full-release and update history. |
 | `GET /api/package/jobs` | Lists package jobs. |
 | `POST /api/package/build` | Starts a versioned build when ready. Returns job ID and total. |
@@ -170,7 +194,7 @@ States include queued, running, cancelling, completed, completed_with_errors, fa
 | `DELETE /api/package/build/{job_id}` | Removes an eligible terminal job. |
 | `GET /api/package/download/{filename}` | Downloads a completed ZIP using an application-generated filename. |
 
-Build JSON example: `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Changes","audio_source":"active"}`. The source can be active, an engine ID, or `engine:version_id` from the model catalog. Readiness is evaluated for that source. Approved model audio must match the current text. Versions use X.Y.Z. Updates require an existing base_release_id and a higher version. An update is a complete standalone installer. Archives and history remain in `generated/packages/`. Each ZIP contains `PST_PL_Voices/release-manifest.json` with metadata and SHA-256 checksums. Building never installs files into the game.
+Build JSON example: `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Changes","audio_source":"active","nameless_preview":false}`. The source can be active, an engine ID, or `engine:version_id` from the model catalog. `nameless_preview:true` includes the experimental in-game speaker-preview patch and requires eligible, approved Nameless One audio for the selected source. Readiness is evaluated for that source. Approved model audio must match the current text. Versions use X.Y.Z. Updates require an existing base_release_id and a higher version. An update is a complete standalone installer. Archives and history remain in `generated/packages/`. Each ZIP contains `PST_PL_Voices/release-manifest.json` with metadata and SHA-256 checksums. Building never installs files into the game.
 
 ## PowerShell examples
 

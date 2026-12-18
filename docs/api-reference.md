@@ -6,7 +6,7 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 
 - Dane wejściowe i wyjściowe JSON są kodowane jako UTF-8.
 - Identyfikator `line_id` wskazuje kwestię w manifeście; `strref` wskazuje wpis TLK, który może być współdzielony przez kilka kwestii.
-- `speaker_id` to stabilny identyfikator postaci. Specjalny profil narratora ma identyfikator `narrator`.
+- `speaker_id` to stabilny identyfikator postaci. Specjalne profile to `narrator` i `nameless` (Bezimienny).
 - Błędy zwracają status HTTP i zwykle obiekt `{"detail":"..."}`. Endpointy mogą zwrócić `400` dla nieprawidłowych danych, `403` dla żądań spoza lokalnego Origin, `404` dla nieznanych zasobów, `409` dla konfliktu stanu i `413` dla zbyt dużego pliku.
 - Zadania długotrwałe zwracają identyfikator, a klient pobiera ich stan osobnym endpointem.
 
@@ -17,8 +17,12 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 | `GET /api/summary` | Liczniki dialogów, postaci, audio, zatwierdzeń, zaznaczeń, braków tekstu i statystyki grup. `include_model_counts=false` pomija kosztowny katalog wersji audio; pełne liczniki zwraca `/api/audio/model-versions`. |
 | `GET /api/report` | Raport manifestu i konflikty StrRef/ResRef, jeśli raport jest dostępny. |
 | `GET /api/runtime` | Stan modelu, urządzenia, pamięci i statystyki generowania. |
-| `GET /api/local-models` | Zbiorczy, tylko odczytowy katalog VoxCPM2, Reverb-TTS, OmniVoice i Whisper wraz z `models_root` i `cache_root`; nie ładuje modeli. |
-| `DELETE /api/local-models/{model_id}` | Usuwa wagi VoxCPM2/Reverb z użyciem cache Hugging Face albo zarządzany katalog Whisper. Wymaga `confirm_path` i `confirm_repository`; blokuje usuwanie modelu TTS używanego w tej chwili. |
+| `GET /api/local-models` | Zbiorczy, tylko odczytowy katalog VoxCPM2, Reverb-TTS, OmniVoice, wariantów Drama 3 i Whisper wraz z `models_root` i `cache_root`; nie ładuje modeli. |
+| `POST /api/local-models/{model_id}/install` | Rozpoczyna instalację modelu obsługiwanego przez instalator. |
+| `POST /api/local-models/{model_id}/install/cancel` | Anuluje bieżącą instalację; pobrane pliki mogą pozostać do walidacji lub ponowienia. |
+| `POST /api/local-models/{model_id}/validate` | Sprawdza pliki modelu umieszczone ręcznie lub pobrane wcześniej. |
+| `GET /api/local-models/install` | Zwraca bieżący stan instalacji. |
+| `DELETE /api/local-models/{model_id}` | Usuwa zarządzane wagi VoxCPM2, Reverb-TTS, Whisper lub Drama 3 Q3/Q4 po potwierdzeniu ścieżki/repozytorium. Nie usuwa W4A8 tą trasą; blokuje usuwanie silnika używanego w tej chwili. |
 | `GET /api/server/logs?limit=50` | Ostatnie wpisy z lokalnego bufora generowania; `limit` ma zakres 1–100. |
 | `GET /api/voice-settings/quality` | Globalna liczba kroków jakości. |
 | `PUT /api/voice-settings/quality` | Ustawia globalne `inference_steps` (liczba całkowita 4–50); odrzuca zmianę w trakcie generowania. |
@@ -44,10 +48,8 @@ Katalog lokalny obejmuje także warianty Drama 3. Wybór silnika przyjmuje ident
 
 | Metoda i ścieżka | Zastosowanie |
 | --- | --- |
-| `POST /api/local-models/{model_id}/install` | Rozpoczyna instalację lokalnego modelu. |
-| `POST /api/local-models/{model_id}/install/cancel` | Anuluje instalację. |
-| `POST /api/local-models/{model_id}/validate` | Sprawdza lokalne pliki modelu. |
-| `GET /api/local-models/install` | Zwraca stan instalacji. |
+| `POST /api/local-models/drama3-w4a8/move` | Rozpoczyna asynchroniczne przenoszenie wag W4A8 i kodeka. JSON: `{"destination_root":"<istniejący folder>"}`. Model musi być wyładowany, a inne zadania zakończone. Zwraca identyfikator zadania. |
+| `GET /api/local-models/drama3-w4a8/move/{job_id}` | Zwraca etap, procent, bieżący plik, przetworzone bajty, wynik lub błąd przenoszenia. `{job_id}` pochodzi z odpowiedzi POST. |
 | `GET /api/voxcpm2/adapters` | Lista adapterów VoxCPM2 i aktywny wybór. |
 | `POST /api/voxcpm2/adapters/import` | Importuje adapter LoRA z pól multipart `name` i `file` (ZIP do 512 MB). |
 | `PUT /api/voxcpm2/adapters/active` | Ustawia `adapter_id` albo `null` dla modelu bazowego. Wymaga wyładowania VoxCPM2. |
@@ -59,6 +61,7 @@ Katalog lokalny obejmuje także warianty Drama 3. Wybór silnika przyjmuje ident
 | Metoda i ścieżka | Parametry / treść | Zastosowanie |
 | --- | --- | --- |
 | `GET /api/characters` | — | Lista postaci z licznikami, profilem głosu, biblioteką próbek i audytem referencji. |
+| `GET /api/characters/localized-names` | — | Zwraca dostępne polskie nazwy postaci z lokalnego TLK. |
 | `GET /api/characters/roster` | — | Lekka obsada z licznikami i krótkim statusem próbki; pomija szczegóły profili i próbki, więc nadaje się do startowego widoku. |
 | `GET /api/characters/roster/progress` | — | Strumieniowa wersja lekkiej obsady z postępem budowania indeksu statusów audio. |
 | `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Stronicowana lista dialogów. `audio_status` to `review` albo `approved`; `page_size` 1–100 (domyślnie 35). Odpowiedź zawiera `items`, `total`, `pages` i bieżące parametry strony. |
@@ -66,6 +69,26 @@ Katalog lokalny obejmuje także warianty Drama 3. Wybór silnika przyjmuje ident
 | `PUT /api/selection` | `{"ids":["..."],"selected":true}` lub `{"speaker_id":"dakkon","selected":true}` | Zaznacza/odznacza wskazane kwestie albo kwalifikujące się kwestie postaci. Zwraca liczbę zaznaczeń, pominięte pozycje i podsumowanie postaci. |
 | `PUT /api/selection/without-audio` | Filtry dialogów: `speaker_id`, `group_id`, `q`, `missing_only`, `long_resref_only`, `audio_status` | Zaznacza pasujące kwestie bez polskiego audio. Zakres odpowiada filtrom interfejsu. |
 | `DELETE /api/selection` | — | Czyści wszystkie zaznaczenia. |
+
+## Odpowiedzi Bezimiennego
+
+Widok korzysta z osobnego katalogu wyborów gracza z DLG gry. Pozycje o niepewnym rozmówcy, współdzielone z tekstem NPC albo zawierające zmienne nie są kwalifikowane do generowania i eksportu. Profil głosu i transkrypcje próbki korzystają też z ogólnych tras `/api/voices/nameless/...` opisanych niżej.
+
+| Metoda i ścieżka | Parametry / treść | Zastosowanie |
+| --- | --- | --- |
+| `GET /api/nameless/responses` | `query`, `speaker`, `dialogue`, `status`, `offset`, `limit` | Stronicowany katalog; status to `all`, `missing`, `review`, `approved` albo `uncertain`, limit 1–100 (domyślnie 50). Statusy audio odnoszą się do aktywnego silnika TTS. |
+| `GET /api/nameless/selectable-refs` | Te same filtry, bez paginacji | Zwraca StrRefy kwalifikujące się do generowania w zakresie filtrów. |
+| `GET /api/nameless/samples` | — | Lista próbek głosu z zasobów gry dla profilu Bezimiennego. |
+| `GET /api/nameless/summary` | — | Liczba odpowiedzi i zapisanych/zatwierdzonych odpowiedzi według każdego silnika. |
+| `PUT /api/nameless/direction/{strref}` | `intent`, `delivery`, opcjonalnie `custom_instruction` | Zapisuje emocję i sposób wykonania dla odpowiedzi. |
+| `POST /api/nameless/generate/{strref}` | — | Rozpoczyna generowanie pojedynczej odpowiedzi. |
+| `POST /api/nameless/generate` | `{"strrefs":[706, ...]}` | Rozpoczyna sekwencyjne generowanie listy odpowiedzi. Zwraca `job_id`; status i anulowanie obsługują wspólne trasy `/api/generation/{job_id}` i `/cancel`. |
+| `GET /api/nameless/audio/{strref}/{version}` | Opcjonalny nagłówek `Range` | Odtwarza konkretną zapisaną wersję audio. |
+| `PUT /api/nameless/review/{strref}/{version}` | `{"approved":true}` albo `false` | Zatwierdza lub cofa zatwierdzenie wersji. Zatwierdzenie zastępuje wcześniejszą zatwierdzoną wersję tego samego silnika dla tej odpowiedzi. |
+| `DELETE /api/nameless/audio` | `{"items":[{"strref":706,"version":"<32 znaki hex>"}]}`; 1–250 pozycji | Usuwa wskazane wygenerowane wersje; nie usuwa źródłowych nagrań z gry. Blokowane podczas aktywnych zadań projektu. |
+| `GET /api/nameless/export` | `audio_source` — identyfikator silnika | Pobiera osobny ZIP WeiDU z aktualnymi, zatwierdzonymi wersjami wybranego silnika. |
+
+Jeśli wybrana próbka Bezimiennego nie ma transkrypcji, generowanie najpierw używa lokalnego Whispera i zapisuje rozpoznany tekst w profilu, a dopiero później uruchamia silnik TTS. Wymaga to zainstalowanego modelu ASR.
 
 ## Profile i biblioteka głosów
 
@@ -172,12 +195,13 @@ Dozwolone stany zadania obejmują `queued`, `running`, `cancelling` oraz stany k
 | Metoda i ścieżka | Zastosowanie |
 | --- | --- |
 | `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. Parametr `audio_source` wybiera źródło audio. |
+| `GET /api/package/readiness/progress` | Strumieniowo zwraca postęp sprawdzania gotowości dla wybranego źródła audio. |
 | `GET /api/package/releases` | Zwraca lokalną historię pełnych wydań i aktualizacji. |
 | `POST /api/package/build` | Rozpoczyna budowanie wersjonowanego wydania, jeżeli `ready=true`; zwraca `job_id` i `total`. |
 | `GET /api/package/build/{job_id}` | Zwraca etap, licznik, bieżący STRREF i ostatnie do 80 zdarzeń kompilacji; po ukończeniu także adres pobrania i SHA-256. |
 | `GET /api/package/download/{filename}` | Pobiera ukończony ZIP z katalogu paczek. Nazwa musi pasować do wzorca generowanego przez aplikację. |
 
-`POST /api/package/build` przyjmuje JSON `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Opis zmian","audio_source":"active"}`. Źródło może być `active`, identyfikatorem silnika albo `silnik:identyfikator_wersji` z katalogu wersji. Gotowość jest sprawdzana dla wybranego źródła. `version` musi być semver `X.Y.Z`; dla `release_type="update"` wymagane jest istniejące `base_release_id`, a numer nowej wersji musi być wyższy od bazowego. Aktualizacja jest pełnym, samodzielnym instalatorem, nie deltą. Historia i archiwa pozostają lokalnie w `generated/packages/`; każdy ZIP zawiera `PST_PL_Voices/release-manifest.json` z metadanymi i sumami SHA-256. Kompilacja nigdy nie instaluje plików do katalogu gry.
+`POST /api/package/build` przyjmuje JSON `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Opis zmian","audio_source":"active","nameless_preview":false}`. Źródło może być `active`, identyfikatorem silnika albo `silnik:identyfikator_wersji` z katalogu wersji. `nameless_preview:true` dodaje eksperymentalny patch głośniczków UI gry i wymaga aktualnych zatwierdzonych odpowiedzi Bezimiennego dla tego źródła. Gotowość jest sprawdzana dla wybranego źródła. `version` musi być semver `X.Y.Z`; dla `release_type="update"` wymagane jest istniejące `base_release_id`, a numer nowej wersji musi być wyższy od bazowego. Aktualizacja jest pełnym, samodzielnym instalatorem, nie deltą. Historia i archiwa pozostają lokalnie w `generated/packages/`; każdy ZIP zawiera `PST_PL_Voices/release-manifest.json` z metadanymi i sumami SHA-256. Kompilacja nigdy nie instaluje plików do katalogu gry.
 
 ## Przykłady PowerShell
 

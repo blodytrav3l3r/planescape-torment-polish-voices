@@ -1,14 +1,14 @@
 # Drama 3 W4A8 · PyTorch / ComfyUI
 
-## Runtime used by the app
+## Runtime aplikacji
 
-W4A8 is a separate synthesis engine. It does not use `audio.cpp`, nor does it add PyTorch or ComfyUI to the studio's Python environment. The app starts a private ComfyUI process bound to `127.0.0.1` and stops it when the model is unloaded or the app shuts down.
+W4A8 jest osobnym silnikiem syntezy. Nie korzysta z `audio.cpp`, a PyTorch ani ComfyUI nie są dodawane do środowiska Pythona pracowni. Aplikacja uruchamia prywatny proces ComfyUI nasłuchujący wyłącznie na `127.0.0.1`; zamyka go po wyładowaniu modelu lub przy zamknięciu aplikacji.
 
-The runtime is pinned to ComfyUI `d54bc8caa78b93b53f1c04a6e807331fa6d2922d` and ComfyUI-Drama3 `cb44d7cbbe80f51611153579df58da69ee9dc01f`. The tested environment is Python 3.13.12 with PyTorch 2.14.1+cu130 on an RTX 4090.
+Runtime korzysta z przypiętych rewizji ComfyUI `d54bc8caa78b93b53f1c04a6e807331fa6d2922d` i ComfyUI-Drama3 `cb44d7cbbe80f51611153579df58da69ee9dc01f`. Sprawdzone środowisko: Python 3.13.12, PyTorch 2.14.1+cu130 i RTX 4090.
 
-## Files and paths
+## Pliki i ścieżki
 
-The current app expects this isolated layout:
+Aplikacja oczekuje następującego odizolowanego układu:
 
 ```text
 .tools/drama3-pytorch-bench/ComfyUI/
@@ -19,30 +19,30 @@ The current app expects this isolated layout:
   models/vae/drama3_codec.safetensors
 ```
 
-The model file is 24,603,575,736 bytes and the codec is 1,565,647,484 bytes. The local model panel checks both files, pinned source revisions, and whether tracked runtime code has been modified. Install or update the files from the [Drama 3 model repository](https://huggingface.co/fishaudio/drama-3) and follow the [ComfyUI-Drama3 setup instructions](https://github.com/PedroMarinhoDev/ComfyUI-Drama3). The app currently reports missing setup in the model panel; it does not install this isolated runtime automatically.
+Plik modelu ma 24 603 575 736 bajtów, a kodek 1 565 647 484 bajtów. Panel **Modele lokalne** sprawdza obecność obu plików, przypięte rewizje źródłowe i to, czy śledzony kod runtime’u nie został zmieniony. Pliki można pobrać z [repozytorium modelu Drama 3](https://huggingface.co/fishaudio/drama-3) i przygotować według [instrukcji ComfyUI-Drama3](https://github.com/PedroMarinhoDev/ComfyUI-Drama3). Aplikacja nie instaluje automatycznie tego osobnego runtime’u ani nie pobiera tych plików.
 
-## Moving weights to another drive
+## Przenoszenie wag na inny dysk
 
-When both W4A8 files are present and the engine is unloaded, select **Move model to another drive** on the W4A8 card in **Local models**. Choose an existing destination folder with at least 26.2 GB free. The app copies the model and codec into `models/diffusion_models` and `models/vae`, verifies their sizes and SHA-256 hashes, saves the new model root, then removes the original files. Existing destination files are never overwritten. The isolated ComfyUI/PyTorch runtime stays under the project `.tools` directory.
+Gdy oba pliki W4A8 są dostępne, a silnik jest wyładowany, na karcie W4A8 w zakładce **Modele lokalne** wybierz **Przenieś model do innego dysku**. Wskaż istniejący folder z co najmniej 26,2 GB wolnego miejsca. Aplikacja kopiuje model i kodek do podkatalogów `models/diffusion_models` oraz `models/vae`, sprawdza ich rozmiary i sumy SHA-256, zapisuje nowy katalog modelu, a następnie usuwa oryginalne pliki. Istniejące pliki docelowe nie są nadpisywane. Runtime ComfyUI/PyTorch pozostaje w katalogu `.tools` projektu.
 
-The app writes a dedicated ComfyUI extra-model-paths config and passes it when starting the runtime, so ComfyUI continues to discover the files by their original names. Moving is blocked while generation, loading, unloading, or installation is active. If copy verification or path configuration fails, the original weights remain in place.
+Aplikacja tworzy osobną konfigurację dodatkowych ścieżek modeli ComfyUI i przekazuje ją podczas uruchamiania runtime’u, dzięki czemu ComfyUI nadal odnajduje pliki pod ich dotychczasowymi nazwami. Przenoszenie jest blokowane podczas generowania, ładowania, wyładowywania lub instalacji. Jeśli weryfikacja kopii albo zapis ścieżek się nie powiedzie, oryginalne wagi pozostają na miejscu.
 
-The move runs as a background task. The dialog polls its REST status and displays verification, copy, and configuration stages, percentage, current filename, and processed bytes. On failure it keeps the source files and shows the reported error.
+Operacja działa w tle. Okno pokazuje etapy weryfikacji, kopiowania i konfiguracji, procent postępu, aktualną nazwę pliku oraz liczbę przetworzonych bajtów. Po błędzie źródłowe pliki zostają zachowane, a aplikacja pokazuje przyczynę.
 
-## Batch workflow
+## Generowanie partiami
 
-One generation job is split into groups of up to 32 dialogue lines to bound workflow and audio memory. Each group uses one shared Drama 3 model loader and one shared codec loader. Reference audio is encoded once per unique audio/transcript pair. Each dialogue line has its own generation, decode, and save nodes; returned files are archived under the `drama3-w4a8` engine ID so approval and mod packaging can select them independently.
+Jedno zadanie generowania jest dzielone na grupy do 32 kwestii, aby ograniczyć pamięć workflow i audio. Każda grupa współdzieli jeden loader modelu Drama 3 i jeden loader kodeka. Audio referencyjne jest kodowane raz dla każdej unikalnej pary audio/transkrypcja. Każda kwestia ma własne węzły generowania, dekodowania i zapisu. Zwrócone pliki są archiwizowane pod identyfikatorem silnika `drama3-w4a8`, więc można niezależnie zatwierdzać je i wybierać do paczki moda.
 
-ComfyUI keeps the loaded model available between groups and lines. Unloading the engine terminates the isolated process and releases its GPU and pinned host memory. Reference files over 128 MB are rejected. Generated temporary WAVs are removed from ComfyUI's output directory after transfer to the app.
+ComfyUI zachowuje załadowany model między grupami i kwestiami. Wyładowanie silnika kończy odizolowany proces i zwalnia pamięć GPU oraz przypiętą pamięć hosta. Pliki referencyjne większe niż 128 MB są odrzucane. Tymczasowe pliki WAV są usuwane z katalogu wyjściowego ComfyUI po przekazaniu ich do aplikacji.
 
-## Model selection and export
+## Wybór silnika i eksport
 
-Choose **Drama 3 · W4A8 · PyTorch** in the synthesis selector. Existing and new recordings remain separated by engine ID. The same choice is available in mod audio-source and Nameless-response export selectors.
+Wybierz **Drama 3 · W4A8 · PyTorch** w selektorze silnika syntezy. Nagrania pozostają rozdzielone według identyfikatora silnika. Ten wybór jest dostępny również jako źródło audio w kreatorze moda i eksporcie odpowiedzi Bezimiennego.
 
-Before generating, select voice references with saved, exact transcripts. The first generation starts the separate runtime and loads W4A8; subsequent jobs reuse that runtime until it is unloaded.
+Przed generowaniem wybierz próbki głosu z zapisaną, dokładną transkrypcją. Pierwsze generowanie uruchamia osobny runtime i ładuje W4A8; następne zadania korzystają z tego samego runtime’u, dopóki go nie wyładujesz.
 
-## Limitations
+## Ograniczenia
 
-- The app does not download the 24.6 GB model, codec, ComfyUI, or the PyTorch environment automatically.
-- W4A8 exposes Drama 3's temperature and top-p defaults; Q3/Q4 `audio.cpp` controls do not apply.
-- The reference tuning sliders are currently shown for Q3/Q4 only.
+- Aplikacja nie pobiera automatycznie modelu 24,6 GB, kodeka, ComfyUI ani środowiska PyTorch.
+- W4A8 używa domyślnych parametrów temperatury i top-p Drama 3; ustawienia `audio.cpp` dla Q3/Q4 go nie dotyczą.
+- Suwaki dostrajania próbki głosu są dostępne obecnie tylko dla Q3/Q4.

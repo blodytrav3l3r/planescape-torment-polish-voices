@@ -49,6 +49,8 @@ The manifest indexes mod EN StrRefs, source `pl_PL/dialog.tlk` text, character, 
 | `app/server.py` | HTTP API, studio state, generation jobs, voice profiles, review and package building. |
 | `app/tts_engines.py` | TTS engine adapters. |
 | `app/local_models.py` | Local model catalog and managed Hugging Face cache operations. |
+| `app/drama3_runtime.py`, `app/drama3_w4a8_runtime.py` | Separate Drama 3 GGUF/audio.cpp and W4A8/ComfyUI/PyTorch runtimes. |
+| `app/player_responses.py` | Reads player choices from game DLG/TLK files, checks response eligibility and stores audio versions. |
 | `app/omnivoice_worker.py` | OmniVoice process in its own Python environment, including the selected LoRA adapter. |
 | `app/voice_segments.py` | Splits dialogue into roles and synthesis segments. |
 | `web/` | Static HTML, CSS and JavaScript interface. |
@@ -133,13 +135,15 @@ Stop the server with Ctrl+C in PowerShell. `Start Voice Studio.bat` delegates to
 
 Select and load the engine in the runtime panel. The interface works before loading, and generation can load the selected engine automatically. First loading may download weights and compile VoxCPM2 optimizations. Weights are managed under `paths.models`. On first startup after an update, the launcher copies known TTS repositories to `models/cache/huggingface`, Whisper to `models/asr/whisper-large-v3-turbo`, and existing OmniVoice, adapters and voice files to their respective directories. It verifies copies by SHA-256 and leaves sources unchanged. Complete destinations are preserved. When the destination is incomplete and the old copy is complete, the incomplete copy is kept as `.models--…incomplete-backup-…` under the hub directory. The valid copy becomes active. After verifying the model, this backup can be removed manually. Other destination conflicts are not overwritten automatically. Triton compilation cache remains in `.tools/`.
 
-One TTS engine is active at a time. Choices include VoxCPM2, Reverb-TTS, OmniVoice and Drama 3 variants. Switching engines releases the previously loaded model and may take time.
+One TTS engine is active at a time: VoxCPM2, Reverb-TTS, OmniVoice, Drama 3 Q3_K_S, Drama 3 Q4_K_S or Drama 3 W4A8. Q3/Q4 use local `audio.cpp`; W4A8 starts pinned ComfyUI/PyTorch in an isolated environment. Whisper is a separate ASR engine. Switching TTS engines releases the previous model. If a voice reference has no transcript, Whisper runs before synthesis. Because it shares the GPU, a loaded TTS model is unloaded first and may be loaded again after transcription.
 
 ## Local models and adapters
 
 The Local models view shows status, paths and operations for VoxCPM2, Reverb-TTS, OmniVoice, Drama 3 variants and Whisper. Opening it does not load weights. TTS engines share one active engine, while Whisper serves recognition.
 
 VoxCPM2 and Reverb weights use the shared Hugging Face cache under `models/cache/huggingface/hub/`. Removal uses the library revision registry and preserves blobs used by other models. Whisper weights are managed under `models/asr/whisper-large-v3-turbo`. OmniVoice weights and LoRA adapters live under `models/tts/omnivoice/` and `models/tts/omnivoice-adapters/`. Its Python environment stays in `.tools/venvs/omnivoice/`.
+
+Drama 3 Q3_K_S and Q4_K_S use GGUF weights and the local `audio.cpp` server. Drama 3 W4A8 uses weights and codec in an isolated ComfyUI/PyTorch environment; these files are separate from the shared model directory. See the [W4A8 guide](drama3-w4a8.md) for requirements, paths and relocation. Moving W4A8 weights does not move the runtime environment.
 
 Removal requires path confirmation and an idle model. Removing OmniVoice also removes its adapters and active selection while preserving its Python environment, voice samples and generated audio. Whisper removal is available only for the managed directory.
 
@@ -173,6 +177,8 @@ Back up configuration, generated data, voice references and source files private
 5. **Local models** provides installation, status, paths, validation, weight removal and adapter management.
 6. **Hybrid dubbing** provides a separate library of lines with Polish game dubbing, local recognition, status and character filters, readiness checks, a serial queue and manual review of original and AI segments.
 7. **Build mod** provides audio source or version selection, readiness, release metadata, local compilation and artifact history.
+
+The **Nameless One** player-response view opens from a button in **Dialogues**; it is not a top-level studio tab. It shows player choices from game DLG files, Polish and English text, speaker and dialogue context, voice samples, filters and counts for the active engine. Generate one reply or a selection, cancel a queue, play and approve a specific version, or remove generated files. Uncertain speaker attribution, strings shared with NPCs and text containing variables are blocked from synthesis and export until resolved. If the selected reference has no transcript, the app transcribes it with local Whisper and saves the result before synthesis begins; the transcript is also available for manual editing.
 
 In Hybrid dubbing, select lines, check the preflight report and monitor the queue. It handles up to 250 lines sequentially and saves state locally. After a server restart, the current line restarts from the beginning. Transcription and segmentation require manual confirmation. Listen to and explicitly activate the candidate, then approve it through normal audio review.
 
@@ -261,7 +267,7 @@ Build mod shows included and excluded lines, missing Polish text and missing cur
 
 Building becomes available when included StrRefs have the required text and audio, ResRefs do not conflict and local WeiDU is available. The compiler checks missing text and audio, different text for the same ResRef, collisions after shortening names, unsupported long ResRefs without explicit mappings, and the local WeiDU executable.
 
-The ZIP in `generated/packages/` contains the WeiDU module, Polish TRA and matching audio assets. PCM WAV input is converted to mono Ogg Vorbis at 22.05 kHz under the required `.WAV` extension. Set a semantic version and describe changes before building. Release history, full ZIP archives and SHA-256 checksums are saved locally. Each manifest includes version, line scope and checksums.
+The ZIP in `generated/packages/` contains the WeiDU module, Polish TRA and matching audio assets. PCM WAV input is converted to mono Ogg Vorbis at 22.05 kHz under the required `.WAV` extension. Set a semantic version and describe changes before building. The **Nameless One in-game speaker buttons** option adds an experimental component that patches `UI.MENU` to play approved replies before selection. It requires the Nameless One response component in the same build and a compatible `UI.MENU`; another mod's changes may prevent the patch from applying. Responses are matched by normalized text, so duplicate identical strings do not get buttons and strings with variables are skipped. Verify the patch in a separate PST:EE copy. Release history, full ZIP archives and SHA-256 checksums are saved locally. Each manifest includes version, line scope and checksums.
 
 An Update release is also a complete standalone installer. It records the base version as release history. TP2 keeps the name and order of the four components so WeiDU can recognize existing installations. Users can move directly to the chosen version. The application creates a download and never runs the installer or modifies the game directory. The build panel shows its stage, current StrRef and up to 80 log events. Text, exclusions and source audio snapshots are compared to prevent inconsistent archives. Test the installer on a game copy and respect rights to source materials.
 

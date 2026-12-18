@@ -1,5 +1,7 @@
 # Plan wdrożenia odpowiedzi Bezimiennego
 
+> **Dokument planistyczny — historyczny.** Plan powstał przed wdrożeniem widoku odpowiedzi Bezimiennego. Aktualny opis zachowania aplikacji, ograniczeń i użycia znajduje się w [przewodniku odpowiedzi Bezimiennego](nameless-responses.md). Poniższe sekcje 1–6 zachowują pierwotny zakres i kolejność prac; nie należy traktować ich jako listy funkcji, których aplikacja nadal nie ma.
+
 ## Cel i zakres
 
 W panelu Postacie dodać specjalną sekcję **Bezimienny**. Użytkownik przegląda wybory gracza, słucha oryginalnych próbek głosu, wybiera głos i model, generuje odpowiedzi, zatwierdza konkretne wersje i eksportuje osobny komponent moda. Przy odpowiedzi z audio dostępny jest przycisk 🔊 do odsłuchu w aplikacji. Opcjonalny odsłuch w samej grze wymaga osobnego sprawdzenia zachowania silnika PST:EE.
@@ -58,10 +60,10 @@ W panelu Postacie dodać specjalną sekcję **Bezimienny**. Użytkownik przeglą
 
 ## Stan wdrożenia
 
-W zakładce **Bezimienny** i panelu Postacie dostępne są katalog odpowiedzi, kontekst DLG, wybór próbki z gry lub własnego pliku, transkrypcja i ustawienia wykonania. Po wybraniu silnika można generować pojedyncze odpowiedzi lub zaznaczoną stronę, przerwać kolejkę, odsłuchać i zatwierdzić konkretną wersję. Liczniki dotyczą wybranego silnika.
+Widok **Bezimienny** otwiera się z panelu **Kwestie**; nie jest osobną zakładką nawigacji. Dostępne są katalog odpowiedzi, kontekst DLG, wybór próbki z gry lub własnego pliku, transkrypcja i ustawienia wykonania. Po wybraniu silnika można generować pojedyncze odpowiedzi lub zaznaczoną stronę, przerwać kolejkę, odsłuchać i zatwierdzić konkretną wersję. Liczniki dotyczą wybranego silnika. Aktualną instrukcję obsługi zawiera [przewodnik](nameless-responses.md), a publiczne endpointy opisuje [referencja API](api-reference.md).
 
 Eksport tworzy opcjonalny komponent WeiDU w paczce projektu lub osobny ZIP. Uwzględnia wyłącznie zatwierdzone wersje z aktualnym głosem, tekstem i kierunkiem wykonania. Teksty współdzielone z NPC, zawierające zmienne lub bez ustalonego rozmówcy są blokowane. Katalog obejmuje również przejścia bez powiązania z CRE, oznaczone jako niepewne.
 
 Przypisanie dźwięku do TLK wymaga sprawdzenia w grze. Składnia TP2 została sprawdzona przez WeiDU. Instalacja w odizolowanej kopii oraz automatyczne odtwarzanie odpowiedzi w silniku gry pozostają do potwierdzenia. Głośniczek w aplikacji działa dla zapisanych wersji.
 
-W kreatorze wydania można włączyć eksperymentalny komponent głośniczków w grze. WeiDU sprawdza układ listy odpowiedzi w UI.MENU i wymaga wcześniejszej instalacji komponentu odpowiedzi Bezimiennego. Przycisk odtwarza dźwięk bez wyboru odpowiedzi. Dopasowanie tekstu jest zachowawcze, a powtarzające się identyczne teksty nie otrzymują przycisku. Teksty ze zmiennymi i odpowiedzi bez zatwierdzonego audio są pomijane. Zmiany innych modów w UI.MENU mogą uniemożliwić instalację. Działanie przycisku podczas gry wymaga testu w PST:EE.
+W kreatorze wydania można włączyć eksperymentalny komponent głośniczków w grze. WeiDU sprawdza układ listy odpowiedzi w UI.MENU i wymaga komponentu odpowiedzi Bezimiennego (komponentu nr 4). Przycisk jest obecnie renderowany jako `>` w stylu przycisku gry i odtwarza dźwięk przed wyborem odpowiedzi. Dopasowanie do TLK jest zachowawcze: powtarzające się identyczne teksty i teksty ze zmiennymi nie otrzymują przycisku; pomijane są też odpowiedzi bez zatwierdzonego audio. Zmiany innych modów w UI.MENU mogą uniemożliwić instalację. Składnia paczki jest walidowana przez WeiDU, ale instalacja i działanie przycisku w PST:EE nadal wymagają testu na kopii gry.
