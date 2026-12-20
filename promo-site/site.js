@@ -1,5 +1,7 @@
 const configUrl = new URL("./site-config.json", document.currentScript?.src ?? window.location.href);
 
+const waveformPeaks = {"drama3-annah-strref-61770.mp3":[0.002,0.096,0.309,0.291,0.155,0.575,0.416,0.156,0.421,0.357,0.203,0.123,0.265,0.271,0.454,0.541,0.256,0.348,0.382,0.304,0.211,0.046,0.023,0.338,0.703,0.648,0.177,0.493,0.416,0.302,0.246,0.092,0.028,0.392,0.518,0.454,0.325,0.35,0.219,0.063,0.172,0.398,0.417,0.128,0.048,0.01,0.01,0.019,0.032,0.007,0.007,0.005,0.005,0.004,0.003,0.003,0.003,0.002,0.259,0.432,0.422,0.392,0.736,0.783,0.304,0.402,0.629,0.438,0.162,0.461,0.455,0.15,0.441,0.453,0.482,1.0,0.905,0.379,0.077,0.023,0.009,0.186,0.369,0.168,0.282,0.394,0.359,0.07,0.054,0.597,0.607,0.545,0.406,0.312,0.663,0.715,0.464,0.127,0.547,0.715,0.796,0.231,0.107,0.132,0.011,0.222,0.242,0.271,0.111,0.054,0.025,0.004,0.002,0.001,0.0,0.0,0.0,0.0,0.0,0.0],"drama3-barkis-strref-10296.mp3":[0.743,0.249,0.925,1.0,0.68,0.493,0.578,0.629,0.5,0.488,0.524,0.861,0.59,0.507,0.298,0.927,0.661,0.692,0.339,0.88,0.738,0.397,0.016,0.646,0.794,0.778,0.62,0.498,0.538,0.619,0.689,0.59,0.575,0.603,0.488,0.287,0.121,0.793,0.011,0.815,0.75,0.603,0.569,0.735,0.734,0.253,0.88,0.512,0.562,0.557,0.468,0.41,0.053,0.935,0.8,0.665,0.501,0.693,0.573,0.61,0.666,0.491,0.627,0.498,0.033,0.818,0.933,0.566,0.575,0.778,0.187,0.739,0.615,0.642,0.566,0.455,0.281,0.896,0.257,0.892,0.731,0.65,0.488,0.758,0.82,0.546,0.761,0.634,0.494,0.991,0.734,0.599,0.588,0.683,0.586,0.555,0.416,0.356,0.877,0.561,0.623,0.713,0.641,0.434,0.601,0.649,0.719,0.636,0.573,0.533,0.357,0.058,0.783,0.634,0.727,0.54,0.603,0.485,0.35,0.314],"drama3-dakkon-strref-15018.mp3":[0.143,0.601,1.0,0.994,0.516,0.046,0.029,0.079,0.735,0.687,0.359,0.037,0.036,0.986,0.961,0.436,0.743,0.439,0.077,0.039,0.033,0.852,0.813,0.162,0.285,0.648,0.648,0.464,0.163,0.178,0.093,0.348,0.487,0.667,0.764,0.451,0.752,0.681,0.281,0.381,0.363,0.363,0.412,0.177,0.027,0.006,0.05,0.044,0.002,0.195,0.163,0.067,0.09,0.098,0.085,0.12,0.076,0.157,0.201,0.083,0.235,0.136,0.047,0.021,0.005,0.002,0.002,0.002,0.002,0.002,0.002,0.002,0.002,0.001,0.001,0.001,0.002,0.289,0.134,0.286,0.168,0.197,0.192,0.547,0.446,0.037,0.06,0.752,0.833,0.82,0.651,0.09,0.22,0.651,0.768,0.644,0.587,0.692,0.346,0.275,0.257,0.083,0.108,0.076,0.726,0.426,0.194,0.127,0.122,0.081,0.06,0.091,0.059,0.018,0.003,0.001,0.0,0.0,0.0,0.0],"drama3-ebb-strref-11182.mp3":[0.633,0.511,0.681,0.553,0.427,0.432,0.058,0.566,0.525,0.493,0.638,0.38,0.781,0.507,0.464,0.39,0.496,0.832,0.458,0.537,0.313,0.555,0.737,0.463,0.54,0.561,0.492,0.444,0.556,0.63,1.0,0.443,0.424,0.743,0.42,0.554,0.57,0.561,0.453,0.449,0.574,0.476,0.379,0.677,0.519,0.56,0.672,0.531,0.917,0.736,0.535,0.609,0.273,0.684,0.555,0.683,0.335,0.088,0.588,0.579,0.593,0.237,0.803,0.864,0.693,0.367,0.298,0.648,0.811,0.982,0.563,0.623,0.499,0.968,0.519,0.518,0.526,0.434,0.499,0.773,0.472,0.659,0.594,0.36,0.65,0.799,0.576,0.635,0.475,0.32,0.149,0.829,0.625,0.486,0.473,0.82,0.547,0.876,0.485,0.471,0.589,0.482,0.717,0.436,0.587,0.622,0.549,0.706,0.634,0.581,0.687,0.829,0.604,0.5,0.941,0.423,0.617,0.686,0.68,0.367],"drama3-grace-strref-62645.mp3":[0.048,0.518,0.518,0.496,0.173,0.156,0.043,0.644,0.649,0.79,1.0,0.802,0.593,0.64,0.387,0.677,0.848,0.574,0.012,0.433,0.442,0.072,0.077,0.21,0.186,0.143,0.044,0.014,0.042,0.051,0.02,0.005,0.008,0.012,0.007,0.003,0.003,0.002,0.002,0.001,0.002,0.005,0.228,0.129,0.66,0.473,0.329,0.568,0.533,0.443,0.138,0.072,0.404,0.146,0.368,0.526,0.713,0.521,0.026,0.182,0.191,0.533,0.46,0.143,0.421,0.45,0.071,0.059,0.042,0.036,0.107,0.466,0.475,0.291,0.404,0.413,0.256,0.223,0.205,0.174,0.137,0.125,0.137,0.003,0.325,0.41,0.52,0.545,0.13,0.078,0.362,0.254,0.414,0.432,0.351,0.222,0.264,0.262,0.218,0.196,0.187,0.152,0.073,0.166,0.16,0.025,0.015,0.046,0.204,0.173,0.158,0.116,0.052,0.004,0.002,0.001,0.0,0.0,0.0,0.0],"drama3-ignus-strref-61845.mp3":[0.085,0.606,0.678,0.593,0.282,0.615,0.428,0.514,0.478,0.414,0.561,0.606,0.268,0.138,0.1,0.083,0.012,0.001,0.0,0.0,0.0,0.0,0.0,0.009,0.164,0.439,0.642,0.376,0.537,0.409,0.004,0.422,0.469,0.465,0.041,0.012,0.306,0.152,0.163,0.354,0.251,0.328,0.361,0.245,0.269,0.434,0.191,0.17,0.069,0.014,0.001,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.006,0.662,0.578,0.737,0.684,0.765,0.302,0.302,0.208,1.0,0.549,0.094,0.002,0.245,0.908,0.869,0.737,0.174,0.741,0.818,0.474,0.315,0.048,0.957,0.555,0.163,0.485,0.785,0.792,0.573,0.536,0.37,0.036,0.908,0.688,0.486,0.131,0.002,0.182,0.133,0.907,0.969,0.46,0.008,0.751,0.792,0.861,0.592,0.067,0.21,0.313,0.472,0.403,0.268,0.259,0.187,0.082,0.011,0.0,0.0,0.0,0.0],"drama3-morte-strref-24176.mp3":[0.228,0.271,0.899,0.813,0.608,0.106,0.042,0.335,0.517,0.472,0.24,0.089,0.045,0.015,0.006,0.011,0.011,0.013,0.026,0.001,0.619,0.877,0.55,0.159,0.118,0.747,0.636,0.683,0.773,0.721,0.463,0.509,0.685,0.603,0.058,0.104,0.677,0.691,0.439,0.247,0.645,0.83,0.551,0.611,0.611,0.391,0.879,0.983,0.137,0.581,0.813,0.661,0.065,0.223,0.581,0.517,0.277,0.841,1.0,0.762,0.798,0.535,0.108,0.164,0.143,0.1,0.05,0.041,0.019,0.001,0.002,0.002,0.002,0.003,0.004,0.004,0.007,0.014,0.002,0.811,0.928,0.874,0.622,0.398,0.332,0.31,0.218,0.251,0.741,0.772,0.265,0.376,0.269,0.588,0.582,0.402,0.392,0.276,0.149,0.048,0.198,0.621,0.447,0.077,0.041,0.672,0.935,0.535,0.306,0.15,0.078,0.042,0.022,0.011,0.001,0.0,0.0,0.0,0.0,0.0],"drama3-nameless-one-strref-303.mp3":[0.056,0.101,0.071,0.143,0.181,0.171,0.231,0.229,0.193,0.144,0.189,0.199,0.257,0.31,0.345,0.311,0.459,0.356,0.285,0.417,0.3,0.256,0.272,0.265,0.269,0.299,0.291,0.327,0.325,0.269,0.244,0.227,0.241,0.258,0.407,0.357,0.4,0.47,0.595,0.591,0.586,0.641,0.731,0.601,0.591,0.497,0.508,0.429,0.36,0.307,0.086,0.052,0.044,0.055,0.074,0.046,0.044,0.042,0.035,0.013,0.004,0.006,0.012,0.099,0.111,0.358,0.536,0.809,1.0,0.878,0.843,0.484,0.429,0.372,0.233,0.208,0.066,0.067,0.101,0.096,0.142,0.213,0.213,0.263,0.318,0.259,0.259,0.276,0.341,0.193,0.228,0.21,0.243,0.184,0.123,0.106,0.068,0.043,0.033,0.015,0.006,0.001,0.001,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"drama3-nordom-strref-61790.mp3":[0.112,0.155,0.899,0.971,0.82,0.468,0.239,0.109,0.073,0.029,0.493,0.396,0.134,0.035,0.218,0.26,0.086,0.098,0.054,0.017,0.004,0.002,0.002,0.002,0.002,0.002,0.002,0.408,0.968,0.498,0.097,0.384,0.286,0.201,0.064,0.009,0.004,0.001,0.002,0.002,0.002,0.002,0.001,0.002,0.003,0.005,0.007,0.009,0.01,0.008,0.005,0.002,0.047,1.0,0.681,0.767,0.677,0.365,0.513,0.358,0.169,0.142,0.451,0.505,0.693,0.741,0.488,0.601,0.277,0.056,0.045,0.33,0.283,0.094,0.445,0.643,0.395,0.119,0.3,0.342,0.469,0.191,0.07,0.017,0.017,0.078,0.71,0.687,0.853,0.706,0.273,0.117,0.45,0.745,0.795,0.415,0.202,0.072,0.314,0.131,0.07,0.02,0.538,0.458,0.143,0.087,0.102,0.052,0.012,0.017,0.038,0.045,0.032,0.009,0.002,0.001,0.0,0.0,0.0,0.0],"drama3-vhailor-strref-56209.mp3":[0.183,0.982,0.845,0.507,0.481,0.359,0.082,0.2,0.122,1.0,0.809,0.421,0.277,0.856,0.55,0.067,0.262,0.641,0.124,0.121,0.742,0.645,0.552,0.324,0.231,0.179,0.147,0.144,0.145,0.348,0.261,0.191,0.176,0.152,0.043,0.413,0.38,0.08,0.267,0.503,0.441,0.182,0.182,0.195,0.153,0.077,0.572,0.27,0.053,0.128,0.08,0.354,0.367,0.356,0.379,0.227,0.331,0.292,0.182,0.1,0.136,0.211,0.134,0.374,0.482,0.249,0.205,0.249,0.291,0.258,0.318,0.186,0.212,0.11,0.122,0.092,0.042,0.042,0.044,0.031,0.034,0.022,0.018,0.018,0.151,0.112,0.047,0.137,0.108,0.14,0.314,0.323,0.196,0.253,0.358,0.265,0.164,0.201,0.237,0.225,0.322,0.221,0.056,0.199,0.146,0.093,0.082,0.123,0.104,0.081,0.042,0.031,0.023,0.018,0.017,0.015,0.01,0.0,0.0,0.0],"drama3-vrischika-strref-50622.mp3":[0.708,0.475,0.62,0.541,0.482,0.452,0.578,0.55,0.587,0.11,0.499,0.439,0.526,0.502,0.385,0.289,0.271,0.895,0.6,0.391,0.477,0.563,0.674,0.532,0.656,0.541,0.533,0.548,0.608,0.519,0.432,0.076,0.515,0.504,0.675,0.544,0.528,0.479,0.556,0.516,0.415,0.47,0.417,0.22,0.193,0.619,0.735,0.651,0.577,0.697,0.493,0.562,0.514,0.206,0.0,0.845,0.807,0.684,0.446,0.686,0.341,0.479,0.139,0.897,0.815,0.933,0.833,0.511,0.52,0.153,0.917,0.789,0.668,0.667,0.614,0.697,0.874,0.602,0.674,0.1,0.933,0.943,0.755,0.943,0.33,0.689,0.375,0.792,0.39,1.0,0.617,0.9,0.848,0.596,0.596,0.591,0.813,0.662,0.768,0.584,0.121,0.027,0.982,0.689,0.773,0.563,0.539,0.663,0.888,0.886,0.752,0.973,0.856,0.92,0.811,0.822,0.728,0.869,0.485,0.255]};
+
 const copy = {
   pl: {
     documentTitle: "Planescape: Torment: Enhanced Edition — Pełne polskie audio",
@@ -35,6 +37,7 @@ const copy = {
     heroPrimary: "Pobierz mod 0.1.1",
     heroSecondary: "Posłuchaj próbek",
     heroNexus: "Poznaj Voice Studio",
+    heroSupport: "Wesprzyj projekt",
     reportQuickLink: "Chcesz zgłosić problem?",
     fanDisclaimer: "Fanowska inicjatywa dla polskiej wersji gry.<br>Niepowiązana z właścicielami praw do <i>Planescape: Torment</i>.",
     scrollCue: "POZNAJ OPOWIEŚĆ",
@@ -91,6 +94,9 @@ const copy = {
     audioKicker: "06 <span>·</span> PRÓBKI GŁOSÓW",
     audioTitle: "Najpierw <em>posłuchaj.</em>",
     audioSamplesLabel: "Próbki polskiego audio",
+    playSample: "Odtwórz",
+    pauseSample: "Wstrzymaj",
+    seekSample: "Pozycja nagrania",
     sampleNamelessLabel: "BEZIMIENNY · STRREF 303",
     sampleNamelessTitle: "Kim jesteś?",
     sampleMorteLabel: "MORTE · STRREF 24176",
@@ -224,6 +230,7 @@ const copy = {
     heroPrimary: "Download mod 0.1.1",
     heroSecondary: "Listen to samples",
     heroNexus: "Explore Voice Studio",
+    heroSupport: "Support the project",
     reportQuickLink: "Want to report a problem?",
     fanDisclaimer: "A fan project for the Polish edition of the game.<br>Not affiliated with the rights holders of <i>Planescape: Torment</i>.",
     scrollCue: "DISCOVER THE STORY",
@@ -280,6 +287,9 @@ const copy = {
     audioKicker: "06 <span>·</span> VOICE SAMPLES",
     audioTitle: "Listen <em>first.</em>",
     audioSamplesLabel: "Polish audio samples",
+    playSample: "Play",
+    pauseSample: "Pause",
+    seekSample: "Recording position",
     sampleNamelessLabel: "THE NAMELESS ONE · STRREF 303",
     sampleNamelessTitle: "Who are you?",
     sampleMorteLabel: "MORTE · STRREF 24176",
@@ -631,6 +641,162 @@ const applyScreenshots = (screenshots) => {
   });
 };
 
+const formatAudioTime = (seconds) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const wholeSeconds = Math.floor(seconds);
+  return `${Math.floor(wholeSeconds / 60)}:${String(wholeSeconds % 60).padStart(2, "0")}`;
+};
+
+const drawAudioWaveform = (canvas, peaks, progress) => {
+  const context = canvas.getContext("2d");
+  if (!context) return;
+
+  const width = 960;
+  const height = 44;
+  const center = height / 2;
+  const slot = width / peaks.length;
+  canvas.width = width;
+  canvas.height = height;
+  context.clearRect(0, 0, width, height);
+
+  peaks.forEach((peak, index) => {
+    const barHeight = Math.max(2, peak * 38);
+    const x = index * slot + slot * 0.25;
+    context.fillStyle = index / peaks.length <= progress ? "#e2ca96" : "rgba(201, 169, 111, .36)";
+    context.fillRect(x, center - barHeight / 2, Math.max(1, slot * 0.5), barHeight);
+  });
+};
+
+const updateWaveformPlayer = (player, audio, card, peaks) => {
+  const button = player.querySelector(".waveform-play");
+  const track = player.querySelector(".waveform-track");
+  const canvas = player.querySelector("canvas");
+  const currentTime = player.querySelector("[data-current-time]");
+  const durationTime = player.querySelector("[data-duration-time]");
+  const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+  const progress = duration > 0 ? audio.currentTime / duration : 0;
+  const title = card.querySelector("h3")?.textContent.trim() ?? "";
+  const playing = !audio.paused && !audio.ended;
+
+  if (button) {
+    button.textContent = playing ? "Ⅱ" : "▶";
+    button.setAttribute("aria-label", `${playing ? copy[currentLanguage].pauseSample : copy[currentLanguage].playSample}: ${title}`);
+  }
+  if (track) {
+    track.setAttribute("aria-label", copy[currentLanguage].seekSample);
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", String(duration));
+    track.setAttribute("aria-valuenow", String(audio.currentTime || 0));
+    track.setAttribute("aria-valuetext", `${formatAudioTime(audio.currentTime)} / ${formatAudioTime(duration)}`);
+  }
+  if (currentTime) currentTime.textContent = formatAudioTime(audio.currentTime);
+  if (durationTime) durationTime.textContent = formatAudioTime(duration);
+  if (canvas) drawAudioWaveform(canvas, peaks, progress);
+};
+
+const initializeWaveformPlayers = () => {
+  document.querySelectorAll("[data-audio-sample]").forEach((card) => {
+    const audio = card.querySelector("[data-audio-player]");
+    const host = card.querySelector(".sample-player");
+    const filename = decodeURIComponent((audio?.src ?? "").split("?")[0].split("/").pop() ?? "");
+    const peaks = waveformPeaks[filename];
+    if (!audio || !host || !Array.isArray(peaks) || peaks.length === 0) return;
+
+    const player = document.createElement("div");
+    player.className = "waveform-player";
+    const button = document.createElement("button");
+    button.className = "waveform-play";
+    button.type = "button";
+    button.setAttribute("aria-label", copy[currentLanguage].playSample);
+    const track = document.createElement("div");
+    track.className = "waveform-track";
+    track.setAttribute("role", "slider");
+    track.setAttribute("aria-label", copy[currentLanguage].seekSample);
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "0");
+    track.setAttribute("aria-valuenow", "0");
+    track.setAttribute("aria-valuetext", "0:00 / 0:00");
+    track.tabIndex = 0;
+    const canvas = document.createElement("canvas");
+    canvas.setAttribute("aria-hidden", "true");
+    track.append(canvas);
+    const timeGroup = document.createElement("span");
+    timeGroup.className = "waveform-time";
+    const currentTime = document.createElement("span");
+    currentTime.className = "waveform-current";
+    currentTime.dataset.currentTime = "true";
+    currentTime.textContent = "0:00";
+    const separator = document.createElement("span");
+    separator.className = "waveform-time-separator";
+    separator.setAttribute("aria-hidden", "true");
+    separator.textContent = "/";
+    const durationTime = document.createElement("span");
+    durationTime.className = "waveform-duration";
+    durationTime.dataset.durationTime = "true";
+    durationTime.textContent = "0:00";
+    timeGroup.append(currentTime, separator, durationTime);
+    player.append(button, track, timeGroup);
+    host.append(player);
+
+    audio.controls = false;
+    audio.classList.add("waveform-audio");
+    audio.setAttribute("aria-hidden", "true");
+    audio.tabIndex = -1;
+
+    const update = () => updateWaveformPlayer(player, audio, card, peaks);
+    const seek = (clientX) => {
+      if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      const bounds = track.getBoundingClientRect();
+      if (bounds.width <= 0) return;
+      const fraction = Math.max(0, Math.min(1, (clientX - bounds.left) / bounds.width));
+      audio.currentTime = fraction * audio.duration;
+      update();
+    };
+
+    button.addEventListener("click", () => {
+      if (!audio.paused) {
+        audio.pause();
+        return;
+      }
+      document.querySelectorAll("[data-audio-player]").forEach((otherAudio) => {
+        if (otherAudio !== audio) otherAudio.pause();
+      });
+      audio.play().catch(update);
+    });
+    track.addEventListener("pointerdown", (event) => {
+      track.setPointerCapture(event.pointerId);
+      seek(event.clientX);
+    });
+    track.addEventListener("pointermove", (event) => {
+      if (event.buttons === 1) seek(event.clientX);
+    });
+    track.addEventListener("keydown", (event) => {
+      const step = event.shiftKey ? 10 : 5;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        audio.currentTime = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + (event.key === "ArrowRight" ? step : -step)));
+        update();
+      } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        audio.currentTime = event.key === "Home" ? 0 : audio.duration || 0;
+        update();
+      }
+    });
+    ["durationchange", "loadedmetadata", "timeupdate", "play", "pause", "ended"].forEach((eventName) => audio.addEventListener(eventName, update));
+    update();
+  });
+};
+
+const refreshWaveformPlayers = () => {
+  document.querySelectorAll(".waveform-player").forEach((player) => {
+    const card = player.closest("[data-audio-sample]");
+    const audio = card?.querySelector("[data-audio-player]");
+    const filename = decodeURIComponent((audio?.src ?? "").split("?")[0].split("/").pop() ?? "");
+    const peaks = waveformPeaks[filename];
+    if (card && audio && Array.isArray(peaks)) updateWaveformPlayer(player, audio, card, peaks);
+  });
+};
+
 const applyAudioSamples = (audioSamples) => {
   document.querySelectorAll("[data-audio-sample]").forEach((card, index) => {
     const entry = audioSamples[index];
@@ -719,6 +885,7 @@ const setLanguage = (language) => {
     const translated = strings[element.dataset.i18n];
     if (typeof translated === "string") element.innerHTML = translated;
   });
+  refreshWaveformPlayers();
 
   document.querySelectorAll("[data-i18n-aria-label]").forEach((element) => {
     const translated = strings[element.dataset.i18nAriaLabel];
@@ -765,6 +932,7 @@ document.querySelector("#displateShuffle")?.addEventListener("click", () => {
 });
 
 let initialLanguage = new URLSearchParams(window.location.search).get("lang");
+initializeWaveformPlayers();
 if (!copy[initialLanguage]) {
   try {
     initialLanguage = localStorage.getItem("sigil-voices-language");
