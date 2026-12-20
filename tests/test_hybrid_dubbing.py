@@ -13,6 +13,10 @@ from app.asr_runtime import AsrModelRuntime
 from app.hybrid_dubbing import LocalWhisperTranscriber, compose_candidate_wav, model_directory_status, propose_hybrid_segments, read_transcriptions, segments_match_target, validate_hybrid_segments
 
 
+def _mock_asr_dependencies(monkeypatch):
+    monkeypatch.setattr("app.asr_runtime.importlib.util.find_spec", lambda _name: object())
+
+
 def test_whisper_controls_have_a_dedicated_statistics_section():
     html = (Path(__file__).parents[1] / "web" / "index.html").read_text(encoding="utf-8")
 
@@ -55,7 +59,8 @@ def test_whisper_controls_have_a_dedicated_statistics_section():
     assert {"hybridModelSection", "hybridModelState", "hybridModelDevice", "hybridModelRevision", "hybridModelSize", "hybridModelDisk"} <= parser.model_ids
 
 
-def test_asr_runtime_reports_missing_model_and_starts_explicit_install(tmp_path):
+def test_asr_runtime_reports_missing_model_and_starts_explicit_install(tmp_path, monkeypatch):
+    _mock_asr_dependencies(monkeypatch)
     runtime = AsrModelRuntime(tmp_path / "whisper", download_fn=lambda path, progress, cancelled: progress({"downloaded_bytes": 100, "total_bytes": 100, "percent": 100}))
 
     assert runtime.status()["state"] == "missing"
@@ -67,9 +72,10 @@ def test_asr_runtime_reports_missing_model_and_starts_explicit_install(tmp_path)
     assert "brakuje wymaganych plików modelu" in runtime.status()["error"]
 
 
-def test_asr_runtime_download_can_be_cancelled_before_worker_starts(tmp_path):
+def test_asr_runtime_download_can_be_cancelled_before_worker_starts(tmp_path, monkeypatch):
     import threading
 
+    _mock_asr_dependencies(monkeypatch)
     started = threading.Event()
     release = threading.Event()
 
@@ -89,7 +95,8 @@ def test_asr_runtime_download_can_be_cancelled_before_worker_starts(tmp_path):
     assert runtime.status()["state"] == "cancelled"
 
 
-def test_asr_runtime_installs_only_to_model_directory_and_reports_ready(tmp_path):
+def test_asr_runtime_installs_only_to_model_directory_and_reports_ready(tmp_path, monkeypatch):
+    _mock_asr_dependencies(monkeypatch)
     model_path = tmp_path / "asr" / "whisper"
 
     def download(path, progress, cancelled):
@@ -109,7 +116,8 @@ def test_asr_runtime_installs_only_to_model_directory_and_reports_ready(tmp_path
     assert status["progress"]["percent"] == 100
 
 
-def test_asr_runtime_loads_and_unloads_model_on_request(tmp_path):
+def test_asr_runtime_loads_and_unloads_model_on_request(tmp_path, monkeypatch):
+    _mock_asr_dependencies(monkeypatch)
     model_path = tmp_path / "whisper"
     model_path.mkdir()
     for filename in ("config.json", "generation_config.json", "preprocessor_config.json", "tokenizer.json", "model.safetensors"):

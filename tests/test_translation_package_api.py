@@ -1637,9 +1637,11 @@ def test_reference_audio_catalog_resolves_each_audio_directory_once(monkeypatch,
     outside_audio = tmp_path / "outside.wav"
     outside_audio.write_bytes(b"outside")
     lines.append({**source, "id": "circlez-inventory-traversal", "strref": 992100, "resref": "INVBAD", "original_audio": "../outside.wav"})
+    has_symlink = False
     try:
         (audio_dir / "escape.wav").symlink_to(outside_audio)
         lines.append({**source, "id": "circlez-inventory-symlink", "strref": 992101, "resref": "INVSYM", "original_audio": "voices/escape.wav"})
+        has_symlink = True
     except OSError:
         pass
     monkeypatch.setattr(server, "MOD_ROOT", mod_root)
@@ -1671,7 +1673,8 @@ def test_reference_audio_catalog_resolves_each_audio_directory_once(monkeypatch,
 
     assert result["total"] == 24
     assert len(result["options"]) == 1
-    assert len(audio_resolve_calls) <= 1
+    # One resolve validates the selected audio file; an escaping symlink also needs a resolve to reject it.
+    assert len(audio_resolve_calls) <= 1 + int(has_symlink)
     assert len(audio_directory_scans) == 1
 
 

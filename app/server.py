@@ -6008,6 +6008,8 @@ def _watch_hybrid_batch_cancel(job_id: str, cancel_event: threading.Event, stop_
 
 
 def _hybrid_candidate_directory(line_id: str, *, create: bool = False) -> Path:
+    if not isinstance(line_id, str) or line_id not in LINE_BY_ID:
+        raise ValueError("Nieprawidłowy katalog lokalnego kandydata hybrydowego.")
     root = HYBRID_CANDIDATE_DIR.resolve()
     directory = (root / line_id).resolve()
     if not directory.is_relative_to(root):

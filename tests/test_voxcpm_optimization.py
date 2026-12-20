@@ -4,7 +4,7 @@ import types
 from app import server
 
 
-def test_model_load_endpoint_enables_voxcpm_compile_optimization(monkeypatch):
+def test_model_load_endpoint_enables_voxcpm_compile_optimization(monkeypatch, tmp_path):
     calls = []
     fake_torch = types.ModuleType("torch")
     fake_torch.cuda = types.SimpleNamespace(is_available=lambda: True, current_device=lambda: 0)
@@ -30,6 +30,7 @@ def test_model_load_endpoint_enables_voxcpm_compile_optimization(monkeypatch):
     monkeypatch.setattr(server, "TTS_MODEL", None)
     monkeypatch.setattr(server, "MODEL_STATUS", {"status": "unloaded", "loaded_at": None, "device": None, "last_error": None})
     monkeypatch.setattr(server, "MODEL_LOCK", threading.Lock())
+    monkeypatch.setattr(server, "_validated_hub_snapshot", lambda *_args: tmp_path / "snapshot")
 
     response = server.start_model_load()
 
