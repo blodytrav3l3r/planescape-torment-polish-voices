@@ -128,7 +128,8 @@ const copy = {
     releaseKicker: "07 <span>·</span> MOD I INSTALACJA",
     releaseStatus: "DOSTĘPNY NA NEXUS MODS",
     releaseTitle: "Ścieżka do<br><em>nowego brzmienia.</em>",
-    releaseBody: "Pobierz moda i sprawdź instrukcję instalacji na stronie Nexus Mods.",
+    releaseBody: "Pobierz moda bezpośrednio z GitHub Releases albo sprawdź jego stronę i instrukcję instalacji na Nexus Mods.",
+    downloadButton: "Pobierz mod 0.1.1",
     nexusButton: "Zobacz mod na Nexus Mods",
     releaseStepsLabel: "Kolejne etapy projektu",
     stageOneLabel: "ETAP 01",
@@ -299,7 +300,8 @@ const copy = {
     releaseKicker: "07 <span>·</span> MOD AND INSTALLATION",
     releaseStatus: "AVAILABLE ON NEXUS MODS",
     releaseTitle: "The path to<br><em>a new sound.</em>",
-    releaseBody: "Download the mod and read its installation guide on Nexus Mods.",
+    releaseBody: "Download the mod directly from GitHub Releases, or view its Nexus Mods page and installation guide.",
+    downloadButton: "Download mod 0.1.1",
     nexusButton: "View the mod on Nexus Mods",
     releaseStepsLabel: "Project milestones",
     stageOneLabel: "STAGE 01",
@@ -638,7 +640,7 @@ const applyLinks = (links) => {
         if (action) action.textContent = copy[currentLanguage].visitPage;
 
         const releaseStatus = link.closest(".release-copy")?.querySelector("[data-i18n='releaseStatus']");
-        if (releaseStatus) releaseStatus.textContent = copy[currentLanguage].nexusStatusActive;
+        if (service === "nexus" && releaseStatus) releaseStatus.textContent = copy[currentLanguage].nexusStatusActive;
 
         const buttonLabel = link.querySelector("[data-i18n='nexusButton']");
         if (buttonLabel) buttonLabel.textContent = copy[currentLanguage].nexusActive;

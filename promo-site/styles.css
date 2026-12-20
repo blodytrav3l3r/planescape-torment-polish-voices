@@ -222,6 +222,7 @@ h2 { margin-bottom: 0; font-size: clamp(2.55rem, 4.7vw, 4.15rem); }
 .status-dot { width: 7px; height: 7px; border: 1px solid var(--gold); border-radius: 50%; }
 .release-copy h2 { margin-bottom: 18px; font-size: clamp(2.35rem, 4vw, 3.5rem); }
 .release-copy > p:not(.release-label) { margin-bottom: 23px; color: var(--paper-muted); font-size: .9rem; }
+.release-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .release-link[aria-disabled="true"] { border-color: rgba(201, 169, 111, .3); background: transparent; color: #bfb4a1; cursor: default; }
 .release-steps { align-self: center; padding: 30px 40px; }
 .release-step { display: grid; grid-template-columns: 37px 1fr auto; gap: 15px; align-items: center; padding-block: 21px; border-bottom: 1px solid var(--line); }
