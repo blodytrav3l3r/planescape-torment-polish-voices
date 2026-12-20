@@ -616,7 +616,9 @@ const applyVideo = (videoId) => {
   if (iframe) {
     iframe.title = copy[currentLanguage].youtubeTitle;
     iframe.hidden = false;
-    const source = `https://www.youtube-nocookie.com/embed/${resolvedVideoId}?rel=0`;
+    const parameters = new URLSearchParams({ rel: "0" });
+    if (/^[A-Za-z0-9_-]{16}$/.test(iframe.dataset.shareCode ?? "")) parameters.set("si", iframe.dataset.shareCode);
+    const source = `https://www.youtube.com/embed/${resolvedVideoId}?${parameters.toString()}`;
     if (iframe.src !== source) iframe.src = source;
     return;
   }
@@ -636,7 +638,7 @@ const applyVideo = (videoId) => {
     player.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
     player.allowFullscreen = true;
     player.title = copy[currentLanguage].youtubeTitle;
-    player.src = `https://www.youtube-nocookie.com/embed/${resolvedVideoId}?autoplay=1&rel=0`;
+    player.src = `https://www.youtube.com/embed/${resolvedVideoId}?autoplay=1&rel=0`;
     videoFrame.append(player);
     videoPlaceholder.hidden = true;
   });
@@ -664,6 +666,150 @@ const applyScreenshots = (screenshots) => {
     const defaultCaptionKey = ["screenshotCaptionOne", "screenshotCaptionTwo", "screenshotCaptionThree"][index];
     if (caption && entry.caption) caption.textContent = localizedValue(entry.caption, copy[currentLanguage][defaultCaptionKey]);
   });
+};
+
+const initializeHeroAtmosphere = () => {
+  const canvas = document.querySelector(".support-atmosphere");
+  const hero = canvas?.closest(".hero");
+  const context = canvas?.getContext("2d");
+  if (!canvas || !hero || !context) return;
+
+  const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let prefersReducedMotion = motionPreference.matches;
+  const random = (minimum, maximum) => minimum + Math.random() * (maximum - minimum);
+  let dimensions = { width: 0, height: 0, ratio: 1 };
+  let wisps = [];
+  let sparks = [];
+  let frame = null;
+  let previousTime = 0;
+  let visible = true;
+
+  const drawWisp = (wisp) => {
+    context.save();
+    context.translate(wisp.x, wisp.y);
+    context.scale(wisp.radiusX, wisp.radiusY);
+    const glow = context.createRadialGradient(0, 0, 0, 0, 0, 1);
+    glow.addColorStop(0, `rgba(${wisp.color},0.12)`);
+    glow.addColorStop(.38, `rgba(${wisp.color},0.075)`);
+    glow.addColorStop(1, `rgba(${wisp.color},0)`);
+    context.fillStyle = glow;
+    context.fillRect(-1, -1, 2, 2);
+    context.restore();
+  };
+
+  const drawSpark = (spark) => {
+    context.beginPath();
+    context.moveTo(spark.x - spark.speed * .16, spark.y + spark.rise * .12);
+    context.lineTo(spark.x, spark.y);
+    context.lineWidth = .8;
+    context.strokeStyle = "rgba(226,202,150,.22)";
+    context.stroke();
+    const glow = context.createRadialGradient(spark.x, spark.y, 0, spark.x, spark.y, spark.radius * 3.5);
+    glow.addColorStop(0, `rgba(${spark.color},.78)`);
+    glow.addColorStop(.24, `rgba(${spark.color},.28)`);
+    glow.addColorStop(1, `rgba(${spark.color},0)`);
+    context.fillStyle = glow;
+    context.fillRect(spark.x - spark.radius * 3.5, spark.y - spark.radius * 3.5, spark.radius * 7, spark.radius * 7);
+  };
+
+  const drawFrame = (timestamp, delta) => {
+    const { width, height } = dimensions;
+    context.clearRect(0, 0, width, height);
+    context.globalCompositeOperation = "screen";
+    wisps = wisps.map((wisp) => {
+      const nextX = wisp.x + wisp.speed * delta;
+      const next = { ...wisp, x: nextX > width + wisp.radiusX ? -wisp.radiusX : nextX, y: wisp.baseY + Math.sin(timestamp * .00018 + wisp.phase) * wisp.sway };
+      drawWisp(next);
+      return next;
+    });
+    sparks = sparks.map((spark) => {
+      let x = spark.x + spark.speed * delta;
+      let y = spark.y - spark.rise * delta + Math.sin(timestamp * .001 + spark.phase) * .2;
+      if (x > width + 24 || y < height * .2) {
+        x = x > width + 24 ? -12 : x;
+        y = height * (.55 + (spark.phase % 1) * .25);
+      }
+      const next = { ...spark, x, y };
+      drawSpark(next);
+      return next;
+    });
+    context.globalCompositeOperation = "source-over";
+  };
+
+  const resize = () => {
+    const bounds = hero.getBoundingClientRect();
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    dimensions = { width: bounds.width, height: bounds.height, ratio };
+    canvas.width = Math.max(1, Math.round(bounds.width * ratio));
+    canvas.height = Math.max(1, Math.round(bounds.height * ratio));
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    wisps = Array.from({ length: 10 }, (_, index) => ({
+      x: random(-bounds.width * .2, bounds.width),
+      baseY: random(bounds.height * .48, bounds.height * .83),
+      y: 0,
+      radiusX: random(bounds.width * .11, bounds.width * .24),
+      radiusY: random(bounds.height * .1, bounds.height * .22),
+      speed: random(35, 90),
+      sway: random(10, 34),
+      phase: index * 1.7,
+      color: ["201,169,111", "128,107,159", "166,78,50", "46,75,74"][index % 4]
+    }));
+    sparks = Array.from({ length: 34 }, (_, index) => ({
+      x: random(0, bounds.width),
+      y: random(bounds.height * .45, bounds.height * .86),
+      speed: random(25, 70),
+      rise: random(25, 58),
+      radius: random(1.2, 2.4),
+      phase: index * .83,
+      color: index % 4 === 0 ? "166,78,50" : "226,202,150"
+    }));
+    drawFrame(0, 0);
+  };
+
+  const animate = (timestamp) => {
+    if (!visible || document.hidden) return;
+    const delta = previousTime ? Math.min((timestamp - previousTime) / 1000, .05) : 0;
+    previousTime = timestamp;
+    drawFrame(timestamp, delta);
+    frame = window.requestAnimationFrame(animate);
+  };
+
+  const start = () => {
+    if (prefersReducedMotion || frame !== null || !visible || document.hidden) return;
+    previousTime = 0;
+    frame = window.requestAnimationFrame(animate);
+  };
+
+  const stop = () => {
+    if (frame !== null) window.cancelAnimationFrame(frame);
+    frame = null;
+    previousTime = 0;
+  };
+
+  motionPreference.addEventListener("change", (event) => {
+    prefersReducedMotion = event.matches;
+    if (prefersReducedMotion) {
+      stop();
+      drawFrame(0, 0);
+      return;
+    }
+    start();
+  });
+
+  resize();
+  if ("ResizeObserver" in window) new ResizeObserver(resize).observe(hero);
+  else window.addEventListener("resize", resize, { passive: true });
+  document.addEventListener("visibilitychange", () => document.hidden ? stop() : start());
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      if (visible) start();
+      else stop();
+    }).observe(hero);
+  } else {
+    start();
+  }
+  if (!prefersReducedMotion) start();
 };
 
 const formatAudioTime = (seconds) => {
@@ -957,6 +1103,7 @@ document.querySelector("#displateShuffle")?.addEventListener("click", () => {
 });
 
 let initialLanguage = new URLSearchParams(window.location.search).get("lang");
+initializeHeroAtmosphere();
 initializeWaveformPlayers();
 if (!copy[initialLanguage]) {
   try {
