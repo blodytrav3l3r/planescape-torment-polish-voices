@@ -211,6 +211,8 @@
               <div class="toolbar-selection-group" aria-label="Zaznaczanie kwestii">
                 <span class="toolbar-group-label">ZAZNACZ</span>
                 <button id="selectPageButton" class="button button-quiet">Zaznacz stronę</button>
+                <button id="selectAllResultsButton" class="button button-quiet" title="Zaznacza wszystkie strony pasujące do bieżących filtrów">Zaznacz wszystkie wyniki</button>
+                <button id="selectPendingAudioButton" class="button button-quiet" title="Zaznacza zapisane nagrania oczekujące na akceptację, także podczas generowania. Pozostałe filtry ograniczają zakres; filtr ukrywania polskiego audio jest pomijany.">Zaznacz audio do akceptacji</button>
                 <button id="selectWithoutAudioButton" class="button button-quiet" title="Zastąp zaznaczenie w bieżącym zakresie kwestiami gotowymi do paczki, które nie mają zapisanego polskiego audio">Zaznacz bez polskiego audio</button>
                 <button id="selectMixedWithoutAudioButton" class="button button-quiet" title="AI wygeneruje oba segmenty osobnymi głosami. Chroniony dubbing zostanie pominięty.">Zaznacz mieszane bez audio</button>
                 <button id="clearAllSelectionButton" class="button button-quiet" hidden>Odznacz całość</button>
@@ -218,6 +220,7 @@
               </div>
               <div class="toolbar-review-group" aria-label="Zatwierdzanie nagrań">
                 <span class="toolbar-group-label">ZATWIERDŹ DO ODSŁUCHU</span>
+                <button id="approveAllPendingAudioButton" class="button button-quiet">Zatwierdź wszystkie oczekujące nagrania</button>
                 <button id="approveSelectedButton" class="button button-quiet" hidden>Zatwierdź wszystkie zaznaczone</button>
                 <button id="approveScopeButton" class="button button-quiet" hidden></button>
               </div>
@@ -823,7 +826,7 @@
         <footer><button type="button" class="button button-quiet" id="cancelVoiceLocalFileRename">Anuluj</button><button type="submit" class="button button-primary">Zapisz nazwę</button></footer>
       </form>
     </dialog>
-    <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small>Operacja może chwilę potrwać.</small></div>
+    <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small id="operationProgressDetail">Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
   <script src="/static/i18n.js?v=40" defer></script>

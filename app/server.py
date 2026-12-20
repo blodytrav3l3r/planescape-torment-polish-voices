@@ -758,6 +758,10 @@ W4A8_MOVE_JOBS_LOCK = threading.RLock()
 W4A8_MOVE_JOBS: dict[str, dict[str, Any]] = {}
 W4A8_MOVE_JOB_HISTORY_LIMIT = 100
 W4A8_MOVE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="w4a8-model-move")
+REVIEW_BULK_JOB_HISTORY_LIMIT = 24
+REVIEW_BULK_JOBS_LOCK = threading.RLock()
+REVIEW_BULK_JOBS: dict[str, dict[str, Any]] = {}
+REVIEW_BULK_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bulk-audio-review")
 RUNTIME_STATS_LOCK = threading.Lock()
 GPU_STATS_LOCK = threading.Lock()
 GPU_STATS_CACHE: dict[str, Any] = {"available": None, "name": None, "total_bytes": None, "free_bytes": None, "allocated_bytes": None, "reserved_bytes": None, "error": None}
@@ -7055,6 +7059,90 @@ def update_selection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return {"selected": len(updated["selected_ids"]), "skipped": len(candidate_ids) - len(selectable_ids) if selected else 0, "character_selection": selection_summary}
 
 
+@app.put("/api/selection/filtered")
+def select_filtered_dialogues(payload: dict[str, Any] = Body(...)) -> dict[str, int]:
+    selected = payload.get("selected")
+    if not isinstance(selected, bool):
+        raise HTTPException(status_code=400, detail="Wymagane jest pole selected (bool).")
+    filters = _validated_dialogue_selection_filters(payload)
+    state = dialogue_state_snapshot()
+    replacement_strrefs = {int(value) for value in state.get("replace_original_strrefs", [])}
+    result = query_dialogues(
+        speaker_id=filters["speaker_id"] or None,
+        group_id=filters["group_id"] or None,
+        query=filters["q"].strip().casefold(),
+        missing_only=filters["missing_only"],
+        dubbing=filters["dubbing"],
+        hide_polish_audio=filters["hide_polish_audio"],
+        long_resref_only=filters["long_resref_only"],
+        audio_status=filters["audio_status"],
+        voice_structure=filters["voice_structure"],
+        page=1,
+        page_size=max(1, len(LINES)),
+        state=state,
+        replacement_strrefs=replacement_strrefs,
+        excluded_strrefs=excluded_strrefs(state, replacement_strrefs),
+        dependencies=_dialogue_query_dependencies(),
+    )
+    target_ids = {line["id"] for line in result.items}
+    actionable_ids = {
+        line_id for line_id in target_ids
+        if line_is_selectable_for_package(LINE_BY_ID[line_id], state)
+        or has_saved_generated_audio(LINE_BY_ID[line_id], state)
+    }
+
+    def transform(current: dict[str, Any]) -> dict[str, Any]:
+        existing_ids = set(current["selected_ids"])
+        selected_ids = existing_ids | actionable_ids if selected else existing_ids - target_ids
+        return {**current, "selected_ids": sorted(selected_ids)}
+
+    updated = update_state(transform)
+    selected_in_scope = len(actionable_ids & set(updated["selected_ids"]))
+    return {
+        "selected": len(updated["selected_ids"]),
+        "matched": len(target_ids),
+        "selected_in_scope": selected_in_scope,
+        "skipped": len(target_ids - actionable_ids) if selected else 0,
+    }
+
+
+def _validated_dialogue_selection_filters(payload: dict[str, Any]) -> dict[str, Any]:
+    filters = {
+        "speaker_id": payload.get("speaker_id", ""),
+        "group_id": payload.get("group_id", ""),
+        "q": payload.get("q", ""),
+        "missing_only": payload.get("missing_only", False),
+        "hide_polish_audio": payload.get("hide_polish_audio", False),
+        "long_resref_only": payload.get("long_resref_only", False),
+        "audio_status": payload.get("audio_status", ""),
+        "dubbing": payload.get("dubbing", ""),
+        "voice_structure": payload.get("voice_structure", ""),
+    }
+    if any(not isinstance(filters[key], str) for key in ("speaker_id", "group_id", "q", "audio_status", "dubbing", "voice_structure")):
+        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry zaznaczania.")
+    if filters["speaker_id"] and filters["speaker_id"] not in CHARACTER_BY_ID:
+        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
+    if filters["group_id"] and filters["group_id"] not in {"companions", "key_npcs", "side_npcs", "minor_npcs", "silent"}:
+        raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
+    if len(filters["q"]) > 500:
+        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry zaznaczania.")
+    if any(not isinstance(filters[key], bool) for key in ("missing_only", "hide_polish_audio", "long_resref_only")):
+        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry zaznaczania.")
+    normalized = {
+        **filters,
+        "audio_status": filters["audio_status"] or None,
+        "dubbing": filters["dubbing"] or None,
+        "voice_structure": filters["voice_structure"] or None,
+    }
+    if normalized["audio_status"] not in {None, "review", "approved"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
+    if normalized["dubbing"] not in {None, "original", "protected", "override", "none"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
+    if normalized["voice_structure"] not in {None, "mixed", "narrator", "character"}:
+        raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
+    return normalized
+
+
 @app.put("/api/selection/without-audio")
 def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[str, int]:
     speaker_id = payload.get("speaker_id", "")
@@ -9655,10 +9743,21 @@ def review_line(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, 
 
 @app.post("/api/review/bulk")
 def review_lines_bulk(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    track_progress = payload.get("track_progress", False)
+    if not isinstance(track_progress, bool):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy tryb raportowania postępu.")
+    candidate_lines = review_bulk_candidate_lines(payload, state_snapshot())
+    if track_progress:
+        return JSONResponse(start_review_bulk_job(candidate_lines), status_code=202)
+    return perform_bulk_audio_review(candidate_lines)
+
+
+def review_bulk_candidate_lines(payload: dict[str, Any], state: dict[str, Any]) -> list[dict[str, Any]]:
     scope = payload.get("scope")
-    state = state_snapshot()
     if scope == "selected":
         candidate_ids = set(state["selected_ids"])
+    elif scope == "all":
+        candidate_ids = {line["id"] for line in LINES}
     elif scope == "speaker":
         speaker_id = payload.get("speaker_id")
         if not isinstance(speaker_id, str) or speaker_id not in LINES_BY_CHARACTER:
@@ -9675,35 +9774,131 @@ def review_lines_bulk(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
     if not candidate_ids:
         raise HTTPException(status_code=400, detail="Nie ma zaznaczonych kwestii do sprawdzenia.")
-    candidate_lines = [LINE_BY_ID[line_id] for line_id in candidate_ids if line_id in LINE_BY_ID]
+    return [LINE_BY_ID[line_id] for line_id in candidate_ids if line_id in LINE_BY_ID]
 
+
+def perform_bulk_audio_review(
+    candidate_lines: list[dict[str, Any]],
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, int]:
+    candidate_count = len(candidate_lines)
+    candidate_ids = {line["id"] for line in candidate_lines}
     with JOB_LOCK:
         current = state_snapshot()
         before = set(current["approved_ids"])
-        eligible_ids = {
-            line["id"]
-            for line in candidate_lines
-            if line["id"] not in current["approved_ids"]
-            and LINE_JOB_STATUS.get(line["id"]) not in {"queued", "generating"}
-            and has_saved_generated_audio(line, current)
-        }
-        def approve_scope(current: dict[str, Any]) -> dict[str, Any]:
-            legacy = {line_id for line_id in eligible_ids
-                      if legacy_model_audio(LINE_BY_ID[line_id], current.get("tts_engine", "voxcpm2"), current)}
-            return {**current, "approved_ids": sorted(set(current["approved_ids"]) | eligible_ids),
-                    "legacy_approved_ids": sorted(set(current.get("legacy_approved_ids", [])) | legacy)}
+        eligible_ids = set()
+        check_interval = max(1, candidate_count // 100)
+        for index, line in enumerate(candidate_lines, start=1):
+            if (
+                line["id"] not in current["approved_ids"]
+                and LINE_JOB_STATUS.get(line["id"]) not in {"queued", "generating"}
+                and has_saved_generated_audio(line, current)
+            ):
+                eligible_ids.add(line["id"])
+            if progress_callback and (index % check_interval == 0 or index == candidate_count):
+                progress_callback({
+                    "phase": "checking", "processed": index, "total": candidate_count,
+                    "eligible_total": len(eligible_ids), "approved": 0, "failed": 0,
+                    "progress": min(30, round(index * 30 / max(1, candidate_count))),
+                })
+
+        eligible_lines = [line for line in candidate_lines if line["id"] in eligible_ids]
+        approve_interval = max(1, len(eligible_lines) // 100)
+        reviewed_ids = set()
+        failed_count = 0
+        for index, line in enumerate(eligible_lines, start=1):
+            try:
+                review_model_audio(line, True, current)
+                reviewed_ids.add(line["id"])
+            except Exception:
+                failed_count += 1
+                LOGGER.exception("Nie udało się zapisać zatwierdzenia audio dla StrRef %s.", line["strref"])
+            if progress_callback and (index % approve_interval == 0 or index == len(eligible_lines)):
+                progress_callback({
+                    "phase": "approving", "processed": index, "total": candidate_count,
+                    "eligible_total": len(eligible_lines), "approved": len(reviewed_ids),
+                    "failed": failed_count,
+                    "progress": min(99, 30 + round(index * 69 / max(1, len(eligible_lines)))),
+                })
+
+        def approve_scope(current_state: dict[str, Any]) -> dict[str, Any]:
+            legacy = {line_id for line_id in reviewed_ids
+                      if legacy_model_audio(LINE_BY_ID[line_id], current_state.get("tts_engine", "voxcpm2"), current_state)}
+            return {**current_state, "approved_ids": sorted(set(current_state["approved_ids"]) | reviewed_ids),
+                    "legacy_approved_ids": sorted(set(current_state.get("legacy_approved_ids", [])) | legacy)}
 
         updated = update_state(approve_scope)
-        for line in candidate_lines:
-            if line["id"] in eligible_ids:
-                review_model_audio(line, True, updated)
     after = set(updated["approved_ids"])
     approved_count = len((after - before) & candidate_ids)
-    return {
+    result = {
         "approved": approved_count,
-        "skipped": max(0, len(candidate_ids) - approved_count),
-        "requested": len(candidate_ids),
+        "skipped": max(0, candidate_count - approved_count - failed_count),
+        "requested": candidate_count,
     }
+    if failed_count:
+        result["failed"] = failed_count
+    return result
+
+
+def start_review_bulk_job(candidate_lines: list[dict[str, Any]]) -> dict[str, str]:
+    operation_id = uuid.uuid4().hex
+    job = {
+        "operation_id": operation_id, "status": "queued", "phase": "checking",
+        "processed": 0, "total": len(candidate_lines), "eligible_total": 0,
+        "approved": 0, "failed": 0, "progress": 0,
+    }
+    with REVIEW_BULK_JOBS_LOCK:
+        if any(item["status"] in {"queued", "running"} for item in REVIEW_BULK_JOBS.values()):
+            raise HTTPException(status_code=409, detail="Trwa już zbiorcze zatwierdzanie nagrań.")
+        REVIEW_BULK_JOBS[operation_id] = job
+        terminal_ids = [
+            key for key, item in REVIEW_BULK_JOBS.items()
+            if item["status"] in {"completed", "failed"}
+        ]
+        for old_id in terminal_ids[:-REVIEW_BULK_JOB_HISTORY_LIMIT]:
+            REVIEW_BULK_JOBS.pop(old_id, None)
+    REVIEW_BULK_EXECUTOR.submit(run_review_bulk_job, operation_id, candidate_lines)
+    return {"operation_id": operation_id, "status": "queued"}
+
+
+def run_review_bulk_job(operation_id: str, candidate_lines: list[dict[str, Any]]) -> None:
+    update_review_bulk_job(operation_id, status="running")
+    try:
+        result = perform_bulk_audio_review(
+            candidate_lines,
+            progress_callback=lambda progress: update_review_bulk_job(operation_id, **progress),
+        )
+    except Exception as error:
+        LOGGER.exception("Zbiorowe zatwierdzanie nagrań nie powiodło się (%s).", operation_id)
+        update_review_bulk_job(operation_id, status="failed", error=str(error))
+        return
+    update_review_bulk_job(
+        operation_id,
+        status="completed",
+        phase="completed",
+        processed=result["requested"],
+        eligible_total=result["approved"] + result.get("failed", 0),
+        approved=result["approved"],
+        failed=result.get("failed", 0),
+        progress=100,
+        result=result,
+    )
+
+
+def update_review_bulk_job(operation_id: str, **changes: Any) -> None:
+    with REVIEW_BULK_JOBS_LOCK:
+        current = REVIEW_BULK_JOBS.get(operation_id)
+        if current is not None:
+            REVIEW_BULK_JOBS[operation_id] = {**current, **changes}
+
+
+@app.get("/api/review/bulk/{operation_id}")
+def get_review_bulk_job(operation_id: str) -> dict[str, Any]:
+    with REVIEW_BULK_JOBS_LOCK:
+        job = REVIEW_BULK_JOBS.get(operation_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono zadania zatwierdzania nagrań.")
+    return dict(job)
 
 
 @app.post("/api/generation")

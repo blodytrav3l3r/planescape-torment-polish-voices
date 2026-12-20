@@ -49,6 +49,42 @@ def test_summary_defers_model_version_catalog_by_default():
         browser.close()
 
 
+def test_pending_audio_selection_remains_available_during_generation():
+    with playwright.sync_playwright() as runtime:
+        browser, page = open_studio(runtime)
+        result = page.evaluate("""async () => {
+            ui.jobId = 'job-1';
+            ui.selectionBulkInProgress = false;
+            ui.total = 14404;
+            window.selectionRequest = null;
+            window.api = async (path, options) => {
+                window.selectionRequest = {path, body:JSON.parse(options.body)};
+                return {selected:2, matched:2, selected_in_scope:2, skipped:0};
+            };
+            refreshDialogues = async () => {};
+            refreshCharacters = async () => {};
+            renderDialoguePageControls();
+            const pendingDisabled = byId('selectPendingAudioButton').disabled;
+            const allResultsDisabled = byId('selectAllResultsButton').disabled;
+            byId('selectPendingAudioButton').click();
+            const startedAt = performance.now();
+            while (!window.selectionRequest && performance.now() - startedAt < 1000) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            while (!byId('toast').textContent.includes('Zaznaczono 2') && performance.now() - startedAt < 1000) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            return {pendingDisabled, allResultsDisabled, request:window.selectionRequest, toast:byId('toast').textContent};
+        }""")
+        browser.close()
+
+    assert result["pendingDisabled"] is False, result
+    assert result["allResultsDisabled"] is True, result
+    assert result["request"]["path"] == "/api/selection/filtered", result
+    assert result["request"]["body"]["audio_status"] == "review", result
+    assert "Zaznaczono 2" in result["toast"], result
+
+
 def test_package_entry_refreshes_cached_model_version_catalog():
     with playwright.sync_playwright() as runtime:
         browser, page = open_studio(runtime)

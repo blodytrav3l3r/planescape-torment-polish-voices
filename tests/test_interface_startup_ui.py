@@ -63,6 +63,67 @@ def test_restored_generation_poll_does_not_hold_completed_interface_overlay():
     assert result["pollCalled"] is True
 
 
+def test_slow_summary_runs_after_the_initial_interface_is_available():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+
+        def serve(route):
+            path = urlparse(route.request.url).path
+            if path == "/":
+                return route.fulfill(path=WEB / "index.html")
+            if path == "/static/app.js":
+                script = (WEB / "app.js").read_text(encoding="utf-8").rsplit("\ninit();", 1)[0]
+                return route.fulfill(body=script + "\nwindow.runInitForTest = init;", content_type="text/javascript")
+            if path.startswith("/static/") and (WEB / Path(path).name).is_file():
+                return route.fulfill(path=WEB / Path(path).name)
+            return route.fulfill(json={"ok": True})
+
+        page.route("**/*", serve)
+        page.goto("http://studio.local/")
+        result = page.evaluate("""async () => {
+          window.matchMedia = () => ({matches:true});
+          window.startupTaskDefinitions = () => [
+            ['runtime', 'status silnika', async () => {}],
+            ['summary', 'podsumowanie', progress => new Promise(resolve => {
+              window.finishSummary = resolve;
+              progress(25, 'Indeksuję pliki audio: 3 600 / 14 404');
+            })],
+          ];
+          window.restoreActiveGeneration = async () => false;
+          window.restoreActiveAudioVersionDeletion = async () => false;
+          window.restoreActiveAudioVersionSelection = async () => false;
+          window.restoreActiveHybridDubbing = async () => false;
+          const startup = runInitForTest();
+          const startedAt = performance.now();
+          while ((!byId('interfaceLoading').hidden || !window.finishSummary) && performance.now() - startedAt < 4000) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          const beforeFinish = {
+            overlayHidden:byId('interfaceLoading').hidden,
+            progressVisible:!byId('operationProgress').hidden,
+            label:byId('operationProgressLabel').textContent,
+            detail:byId('operationProgressDetail').textContent,
+          };
+          window.finishSummary({total:14404});
+          await startup;
+          while (!byId('operationProgress').hidden) await new Promise(resolve => setTimeout(resolve, 10));
+          return beforeFinish;
+        }""")
+        browser.close()
+
+    assert result["overlayHidden"] is True, result
+    assert result["progressVisible"] is True, result
+    assert result["label"] == "Wczytuję podsumowanie aplikacji…", result
+    assert "Indeksuję pliki audio: 3 600 / 14 404" in result["detail"], result
+
+
 def test_interface_progress_tracks_reported_startup_work():
     with playwright.sync_playwright() as runtime:
         try:

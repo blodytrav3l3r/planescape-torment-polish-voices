@@ -93,6 +93,129 @@ def test_speaker_filter_preserves_manifest_order_and_pagination(monkeypatch, tmp
     assert response["items"][0]["id"] == expected_lines[0]["id"]
 
 
+def test_bulk_select_filtered_results_then_approve_saved_audio(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    speaker_id = "circlez"
+    state = server.state_snapshot()
+    line = next(line for line in server.LINES_BY_CHARACTER[speaker_id] if server.line_is_selectable_for_package(line, state))
+    query = str(line["strref"])
+    page = server.dialogues(speaker_id=speaker_id, q=query, page=1, page_size=100)
+    expected_ids = {
+        item["id"] for item in page["items"]
+        if server.line_is_selectable_for_package(server.LINE_BY_ID[item["id"]], state)
+    }
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.put("/api/selection/filtered", json={"speaker_id": speaker_id, "q": query, "selected": True})
+
+    assert response.status_code == 200
+    assert set(server.state_snapshot()["selected_ids"]) == expected_ids
+    assert response.json()["selected_in_scope"] == len(expected_ids)
+
+    saved_id = next(iter(expected_ids))
+    monkeypatch.setattr(server, "has_saved_generated_audio", lambda candidate, _state: candidate["id"] == saved_id)
+    monkeypatch.setattr(server, "review_model_audio", lambda *_args: None)
+    approved = client.post("/api/review/bulk", json={"scope": "selected"})
+
+    assert approved.status_code == 200
+    assert approved.json() == {"approved": 1, "skipped": len(expected_ids) - 1, "requested": len(expected_ids)}
+
+
+def test_bulk_select_includes_saved_audio_even_when_not_package_selectable(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = server.LINES[0]
+    query = str(line["strref"])
+    page = server.dialogues(q=query, page=1, page_size=10)
+    assert [item["id"] for item in page["items"]] == [line["id"]]
+    monkeypatch.setattr(server, "line_is_selectable_for_package", lambda *_args: False)
+    monkeypatch.setattr(server, "has_saved_generated_audio", lambda candidate, _state: candidate["id"] == line["id"])
+    monkeypatch.setattr(server, "review_model_audio", lambda *_args: None)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    selected = client.put("/api/selection/filtered", json={"q": query, "selected": True})
+    approved = client.post("/api/review/bulk", json={"scope": "selected"})
+
+    assert selected.status_code == 200
+    assert selected.json()["selected_in_scope"] == 1
+    assert selected.json()["skipped"] == 0
+    assert server.state_snapshot()["selected_ids"] == [line["id"]]
+    assert approved.status_code == 200
+    assert approved.json() == {"approved": 1, "skipped": 0, "requested": 1}
+
+
+def test_bulk_approve_all_pending_saved_audio_without_selection(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    first, second = server.LINES[:2]
+    monkeypatch.setattr(server, "has_saved_generated_audio", lambda candidate, _state: candidate["id"] in {first["id"], second["id"]})
+    monkeypatch.setattr(server, "review_model_audio", lambda *_args: None)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.post("/api/review/bulk", json={"scope": "all"})
+
+    assert response.status_code == 200
+    assert response.json() == {"approved": 2, "skipped": len(server.LINES) - 2, "requested": len(server.LINES)}
+    assert set(server.state_snapshot()["approved_ids"]) == {first["id"], second["id"]}
+
+
+def test_bulk_review_progress_endpoint_reports_approved_count_while_running(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    first, second = server.LINES[:2]
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "selected_ids": [first["id"], second["id"]]})
+    monkeypatch.setattr(server, "has_saved_generated_audio", lambda candidate, _state: candidate["id"] in {first["id"], second["id"]})
+    second_review_started = threading.Event()
+    finish_second_review = threading.Event()
+    review_count = 0
+
+    def wait_on_second_review(*_args):
+        nonlocal review_count
+        review_count += 1
+        if review_count == 2:
+            second_review_started.set()
+            assert finish_second_review.wait(timeout=5)
+
+    monkeypatch.setattr(server, "review_model_audio", wait_on_second_review)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    started = client.post("/api/review/bulk", json={"scope": "selected", "track_progress": True})
+    assert started.status_code == 202
+    operation_id = started.json()["operation_id"]
+    try:
+        assert second_review_started.wait(timeout=2)
+        progress = client.get(f"/api/review/bulk/{operation_id}")
+        assert progress.status_code == 200
+        assert progress.json()["status"] == "running"
+        assert progress.json()["phase"] == "approving"
+        assert progress.json()["approved"] == 1
+        assert progress.json()["total"] == 2
+        assert progress.json()["eligible_total"] == 2
+    finally:
+        finish_second_review.set()
+
+    finished = client.get(f"/api/review/bulk/{operation_id}")
+    assert finished.status_code == 200
+    assert finished.json()["status"] == "completed"
+    assert finished.json()["result"] == {"approved": 2, "skipped": 0, "requested": 2}
+
+
+def test_bulk_review_counts_only_audio_with_saved_approval_metadata(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    first, second = server.LINES[:2]
+    selected_ids = {first["id"], second["id"]}
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "selected_ids": list(selected_ids)})
+    monkeypatch.setattr(server, "has_saved_generated_audio", lambda candidate, _state: candidate["id"] in selected_ids)
+
+    def fail_second(candidate, *_args):
+        if candidate["id"] == second["id"]:
+            raise OSError("marker is locked")
+
+    monkeypatch.setattr(server, "review_model_audio", fail_second)
+
+    result = server.review_lines_bulk({"scope": "selected"})
+
+    assert result == {"approved": 1, "skipped": 0, "requested": 2, "failed": 1}
+    assert set(server.state_snapshot()["approved_ids"]) == selected_ids - {second["id"]}
+
+
 def test_dubbing_filter_reuses_replacement_index_for_page_and_cards(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
 

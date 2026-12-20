@@ -1114,21 +1114,47 @@ async function saveModelsLocation() {
 
 async function runWithProgress(message, operation) {
   const operationId = ++ui.progressSequence;
-  ui.progressOperations = [...ui.progressOperations, { id: operationId, message }];
+  const startedAt = Date.now();
+  ui.progressOperations = [...ui.progressOperations, { id: operationId, message, detail: "", progress: null, startedAt, lastProgressAt: startedAt, elapsedSeconds: 0, staleSeconds: 0 }];
   ui.progressCount = ui.progressOperations.length;
-  byId("operationProgressLabel").textContent = message;
-  byId("operationProgress").hidden = false;
+  renderOperationProgress();
+  const timer = window.setInterval(() => {
+    ui.progressOperations = ui.progressOperations.map((item) => item.id === operationId
+      ? { ...item, elapsedSeconds: Math.floor((Date.now() - item.startedAt) / 1000), staleSeconds: Math.floor((Date.now() - item.lastProgressAt) / 1000) }
+      : item);
+    renderOperationProgress();
+  }, 1000);
   try {
-    return await operation();
+    return await operation((detail, progress = null) => updateOperationProgress(operationId, detail, progress));
   } finally {
+    window.clearInterval(timer);
     ui.progressOperations = ui.progressOperations.filter((item) => item.id !== operationId);
     ui.progressCount = ui.progressOperations.length;
-    if (ui.progressCount) {
-      byId("operationProgressLabel").textContent = ui.progressOperations.at(-1).message;
-    } else {
-      byId("operationProgress").hidden = true;
-    }
+    renderOperationProgress();
   }
+}
+
+function updateOperationProgress(operationId, detail, progress = null) {
+  ui.progressOperations = ui.progressOperations.map((item) => item.id === operationId
+    ? { ...item, detail: String(detail || ""), progress: Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : null, lastProgressAt: Date.now() }
+    : item);
+  renderOperationProgress();
+}
+
+function renderOperationProgress() {
+  const current = ui.progressOperations.at(-1);
+  const panel = byId("operationProgress");
+  panel.hidden = !current;
+  if (!current) return;
+  byId("operationProgressLabel").textContent = current.message;
+  const activity = current.detail || "Operacja może chwilę potrwać.";
+  const elapsed = current.elapsedSeconds ? " · czas: " + current.elapsedSeconds + " s" : "";
+  const stale = current.staleSeconds >= 3 ? " · bez aktualizacji: " + current.staleSeconds + " s" : "";
+  byId("operationProgressDetail").textContent = activity + elapsed + stale;
+  const track = panel.querySelector(".progress-track");
+  const fill = track.querySelector("span");
+  track.classList.toggle("is-determinate", current.progress !== null);
+  fill.style.width = current.progress === null ? "" : current.progress + "%";
 }
 
 function renderListLoadingPopup() {
@@ -5627,6 +5653,8 @@ function renderDialoguePageControls() {
   const selectable = selectablePageLines();
   byId("selectPageButton").disabled = !selectable.length;
   byId("selectPageButton").textContent = selectable.length && selectable.every((item) => item.selected) ? "Odznacz stronę" : "Zaznacz stronę";
+  byId("selectAllResultsButton").disabled = !ui.total || Boolean(ui.jobId) || Boolean(ui.selectionBulkInProgress);
+  byId("selectPendingAudioButton").disabled = Boolean(ui.selectionBulkInProgress);
 }
 
 function renderActingDirectionPanel(line, expandedLines) {
@@ -5887,6 +5915,10 @@ function renderSelectionCount() {
 }
 
 function renderBulkReviewControls() {
+  const allPendingButton = byId("approveAllPendingAudioButton");
+  allPendingButton.disabled = Boolean(ui.jobId) || ui.reviewBulkInProgress;
+  allPendingButton.title = "Zatwierdza wszystkie zapisane nagrania oczekujące na odsłuch w projekcie. Pominie nagrania już zatwierdzone, brakujące i aktualnie generowane.";
+
   const selectedButton = byId("approveSelectedButton");
   selectedButton.hidden = ui.selected === 0;
   selectedButton.disabled = ui.selected === 0 || Boolean(ui.jobId) || ui.reviewBulkInProgress;
@@ -5926,6 +5958,63 @@ async function updateSelection(ids, selected, speakerId, progressMessage) {
   });
 }
 
+async function selectAllFilteredResults(audioStatus = ui.audioStatus, pendingAudioOnly = false) {
+  if (ui.selectionBulkInProgress) return;
+  ui.selectionBulkInProgress = true;
+  renderDialoguePageControls();
+  try {
+    return await runWithProgress("Zaznaczam wszystkie wyniki filtrów…", async (reportProgress) => {
+    const query = byId("dialogueSearch").value.trim();
+    const payload = {
+      speaker_id: ui.speakerId,
+      group_id: ui.groupId,
+      q: query,
+      missing_only: ui.missingOnly,
+      hide_polish_audio: pendingAudioOnly ? false : ui.hidePolishAudio,
+      long_resref_only: ui.longResrefOnly,
+      audio_status: audioStatus,
+      voice_structure: byId("voiceStructureFilter").value,
+      dubbing: byId("dubbingFilter").value,
+      selected: true,
+    };
+    reportProgress("Stosuję filtry na serwerze · bez pobierania stron dialogów.", 10);
+    let result;
+    try {
+      result = await api("/api/selection/filtered", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch (error) {
+      if (error.status === 404 && error.message === "Not Found") {
+        throw new Error("Szybkie zaznaczanie listy wymaga ponownego uruchomienia serwera aplikacji.");
+      }
+      throw error;
+    }
+    ui.selected = result.selected;
+    renderSelectionCount();
+    if (result.character_selection) {
+      ui.characters = ui.characters.map((character) => result.character_selection[character.speaker_id]
+        ? { ...character, ...result.character_selection[character.speaker_id] }
+        : character);
+      renderCharacters();
+      renderCharacterSelectionButton();
+    }
+    reportProgress("Odświeżam widoczne kwestie…", 96);
+    if (result.character_selection) {
+      await refreshDialogues();
+    } else {
+      await Promise.all([refreshDialogues(), refreshCharacters()]);
+    }
+    const skippedMessage = result.skipped ? "; " + localizedText("pominięto ") + formatNumber(result.skipped) + localizedText(" kwestii niedostępnych dla paczki") : "";
+    showToast(localizedText("Zaznaczono ") + formatNumber(result.selected_in_scope) + localizedText(" z ") + formatNumber(result.matched) + localizedText(" wyników filtra") + skippedMessage + ".");
+    });
+  } finally {
+    ui.selectionBulkInProgress = false;
+    renderDialoguePageControls();
+  }
+}
+
 async function selectWithoutPolishAudio(voiceStructure = "") {
   return runWithProgress("Szukam dialogów bez polskiego audio…", async () => {
     ui.search = byId("dialogueSearch").value.trim();
@@ -5956,7 +6045,20 @@ async function selectWithoutPolishAudio(voiceStructure = "") {
 async function updateCharacterSelection(selected) {
   const character = activeCharacter();
   if (!character) return;
-  await updateSelection([], selected, character.speaker_id);
+  await runWithProgress("Zaznaczam kwestie postaci: " + character.speaker_name + "…", async (reportProgress) => {
+    const selectable = Number(character.package_selectable || character.character_selectable || 0);
+    reportProgress("Wysyłam zaznaczenie dla " + formatNumber(selectable) + " kwalifikujących się kwestii do serwera.", null);
+    const result = await api("/api/selection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ speaker_id: character.speaker_id, selected }) });
+    ui.selected = result.selected;
+    for (const [speakerId, counts] of Object.entries(result.character_selection || {})) {
+      ui.characters = ui.characters.map((item) => item.speaker_id === speakerId ? { ...item, ...counts } : item);
+    }
+    renderSelectionCount();
+    renderCharacters();
+    renderCharacterSelectionButton();
+    reportProgress("Zaznaczono " + formatNumber(result.character_selection?.[character.speaker_id]?.package_selected || result.selected) + " kwestii · odświeżam listę.", 92);
+    await refreshDialogues();
+  });
   const latest = activeCharacter();
   showToast(selected
     ? "Zaznaczono " + formatNumber(latest?.package_selected || 0) + " kwestii postaci do paczki."
@@ -6201,17 +6303,39 @@ function updateDialogueReviewControls(card, item, result) {
 async function reviewBulk(scope, id, label) {
   if (ui.reviewBulkInProgress) return;
   ui.reviewBulkInProgress = true;
-  const payload = scope === "selected" ? { scope } : { scope, [scope === "speaker" ? "speaker_id" : "group_id"]: id };
+  const payload = scope === "selected" || scope === "all" ? { scope } : { scope, [scope === "speaker" ? "speaker_id" : "group_id"]: id };
+  byId("approveAllPendingAudioButton").disabled = true;
   byId("approveSelectedButton").disabled = true;
   byId("approveScopeButton").disabled = true;
   try {
-    await runWithProgress("Zatwierdzam nagrania" + (label ? ": " + label : "…"), async () => {
-      const result = await api("/api/review/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    await runWithProgress("Zatwierdzam nagrania" + (label ? ": " + label : "…"), async (reportProgress) => {
+      const started = await api("/api/review/bulk", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, track_progress: true }),
+      });
+      let job;
+      while (true) {
+        job = await api("/api/review/bulk/" + encodeURIComponent(started.operation_id));
+        const total = formatNumber(job.total || 0);
+        const approved = formatNumber(job.approved || 0);
+        const detail = job.phase === "checking"
+          ? "Sprawdzam " + formatNumber(job.processed || 0) + " / " + total + " · kwalifikuje się " + formatNumber(job.eligible_total || 0)
+          : "Zatwierdzono " + approved + " / " + formatNumber(job.eligible_total || 0) + " · sprawdzono " + total;
+        reportProgress(detail, job.progress);
+        if (job.status === "completed") break;
+        if (job.status === "failed") {
+          await Promise.all([refreshSummary(), refreshDialogues(), refreshCharacters()]);
+          throw new Error(job.error || "Nie udało się zatwierdzić nagrań.");
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 300));
+      }
+      const result = job.result;
       await Promise.all([refreshSummary(), refreshDialogues(), refreshCharacters()]);
       const message = result.approved
         ? "Zatwierdzono " + formatNumber(result.approved) + " nagrań. Pominięto " + formatNumber(result.skipped) + " bez aktualnego statusu „do odsłuchu”."
         : "Brak aktualnych nagrań oczekujących na odsłuch w tym zakresie.";
-      showToast(message);
+      const completeMessage = message + (result.failed ? " Błędy zapisu: " + formatNumber(result.failed) + "." : "");
+      showToast(completeMessage, Boolean(result.failed));
     });
   } catch (error) { showToast(error.message, true); }
   finally {
@@ -6786,6 +6910,8 @@ byId("selectPageButton").addEventListener("click", () => {
   const selected = !selectable.every((item) => item.selected);
   updateSelection(selectable.map((item) => item.id), selected).catch((error) => showToast(error.message, true));
 });
+byId("selectAllResultsButton").addEventListener("click", () => selectAllFilteredResults().catch((error) => showToast(error.message, true)));
+byId("selectPendingAudioButton").addEventListener("click", () => selectAllFilteredResults("review", true).catch((error) => showToast(error.message, true)));
 byId("selectWithoutAudioButton").addEventListener("click", () => selectWithoutPolishAudio().catch((error) => showToast(error.message, true)));
 byId("selectMixedWithoutAudioButton").addEventListener("click", () => selectWithoutPolishAudio("mixed").catch((error) => showToast(error.message, true)));
 byId("selectCharacterButton").addEventListener("click", () => {
@@ -6834,6 +6960,7 @@ byId("omnivoiceOpenFolder").addEventListener("click", async () => {
   }
 });
 byId("approveSelectedButton").addEventListener("click", (event) => reviewBulk("selected", undefined, event.currentTarget.textContent));
+byId("approveAllPendingAudioButton").addEventListener("click", (event) => reviewBulk("all", undefined, event.currentTarget.textContent));
 byId("approveScopeButton").addEventListener("click", (event) => {
   const button = event.currentTarget;
   reviewBulk(button.dataset.reviewScope, button.dataset.reviewScopeId, button.textContent);
@@ -7547,6 +7674,16 @@ async function init() {
   for (const [key, , load] of deferredStartupTasks) {
     if (key === "characters") {
       loadCharacterRosterInBackground();
+      continue;
+    }
+    if (key === "summary") {
+      runWithProgress("Wczytuję podsumowanie aplikacji…", (reportProgress) => withStartupTimeout(
+        () => load((percent, detail) => reportProgress(
+          typeof detail === "string" && detail ? detail : "Obliczam podsumowanie projektu…",
+          Number.isFinite(percent) ? percent : null,
+        )),
+        "podsumowanie",
+      )).catch((error) => showToast(error.message, true));
       continue;
     }
     load().catch((error) => {

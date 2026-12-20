@@ -26,6 +26,22 @@ def studio_route(route):
         return route.fulfill(json={"protected_originals": 112, "blockers": [], "ready": False})
     if path == "/api/dialogues/dubbing-protection":
         return route.fulfill(json={"updated": 1, "matched": 1, "replace_original": True, "selected": 0})
+    if path == "/api/selection/filtered":
+        return route.fulfill(json={"selected": 7, "matched": 9, "selected_in_scope": 7, "skipped": 2})
+    if path == "/api/review/bulk":
+        if route.request.method == "POST":
+            return route.fulfill(status=202, json={"operation_id": "review-default", "status": "queued"})
+        return route.fulfill(json={
+            "status": "completed", "phase": "completed", "processed": 7, "total": 7,
+            "approved": 5, "progress": 100,
+            "result": {"approved": 5, "skipped": 2, "requested": 7},
+        })
+    if path.startswith("/api/review/bulk/"):
+        return route.fulfill(json={
+            "status": "completed", "phase": "completed", "processed": 7, "total": 7,
+            "approved": 5, "progress": 100,
+            "result": {"approved": 5, "skipped": 2, "requested": 7},
+        })
     return route.fulfill(json={"ok": True})
 
 
@@ -130,6 +146,129 @@ def test_original_filter_preview_and_override(width):
         browser.close()
 
 
+@pytest.mark.parametrize("width", [390, 1366])
+def test_select_all_filtered_results_and_approve_selected_audio(width):
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.set_default_timeout(3000)
+        page.route("**/*", studio_route)
+        page.goto("http://studio.local/")
+        page.evaluate("""() => {
+          byId('interfaceLoading').hidden = true;
+          refreshDialogues = async () => {};
+          refreshCharacters = async () => {};
+          refreshSummary = async () => {};
+          ui.groupId = 'companions';
+          ui.speakerId = '';
+          byId('dialogueSearch').value = 'Dakkon';
+          ui.missingOnly = true;
+          ui.hidePolishAudio = true;
+          ui.longResrefOnly = true;
+          ui.audioStatus = 'review';
+          byId('voiceStructureFilter').value = 'mixed';
+          byId('dubbingFilter').value = 'override';
+          ui.total = 9;
+          renderDialoguePageControls();
+        }""")
+
+        with page.expect_request("**/api/selection/filtered") as selection:
+            page.click("#selectAllResultsButton")
+        assert selection.value.post_data_json == {
+            "speaker_id": "", "group_id": "companions", "q": "Dakkon",
+            "missing_only": True, "hide_polish_audio": True, "long_resref_only": True,
+            "audio_status": "review", "voice_structure": "mixed", "dubbing": "override",
+            "selected": True,
+        }
+        page.wait_for_function("() => byId('selectedLabel').textContent === '7'")
+        assert page.locator("#selectedLabel").inner_text() == "7"
+
+        with page.expect_request("**/api/selection/filtered") as pending_audio:
+            page.click("#selectPendingAudioButton")
+        assert pending_audio.value.post_data_json["audio_status"] == "review"
+        assert pending_audio.value.post_data_json["hide_polish_audio"] is False
+
+        with page.expect_request("**/api/review/bulk") as approval:
+            page.click("#approveSelectedButton")
+        assert approval.value.post_data_json == {"scope": "selected", "track_progress": True}
+        page.wait_for_function("() => byId('toast').textContent.includes('Zatwierdzono 5 nagrań')")
+        assert "Zatwierdzono 5 nagrań" in page.locator("#toast").inner_text()
+
+        with page.expect_request("**/api/review/bulk") as approve_all:
+            page.click("#approveAllPendingAudioButton")
+        assert approve_all.value.post_data_json == {"scope": "all", "track_progress": True}
+        browser.close()
+
+
+def test_bulk_audio_review_displays_live_approved_count():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.set_default_timeout(3000)
+        status_reads = 0
+        progress_route_requests = []
+
+        def progress_route(route):
+            path = urlparse(route.request.url).path
+            progress_route_requests.append((path, route.request.method))
+            if path == "/" or path.startswith("/static/"):
+                return studio_route(route)
+            if path == "/api/review/bulk" and route.request.method == "POST":
+                return route.fulfill(status=202, json={"operation_id": "review-progress", "status": "queued"})
+            if path == "/api/review/bulk/review-progress":
+                nonlocal status_reads
+                status_reads += 1
+                if status_reads == 1:
+                    return route.fulfill(json={
+                        "status": "running", "phase": "approving", "processed": 12,
+                        "total": 100, "eligible_total": 80, "approved": 12, "progress": 38,
+                    })
+                return route.fulfill(json={
+                    "status": "completed", "phase": "completed", "processed": 100,
+                    "total": 100, "eligible_total": 80, "approved": 80, "progress": 100,
+                    "result": {"approved": 80, "skipped": 20, "requested": 100},
+                })
+            return studio_route(route)
+
+        page.route("**/*", progress_route)
+        page.goto("http://studio.local/")
+        page.evaluate("""() => {
+          byId('interfaceLoading').hidden = true;
+          refreshSummary = async () => {};
+          refreshDialogues = async () => {};
+          refreshCharacters = async () => {};
+          ui.selected = 100;
+          renderBulkReviewControls();
+          window.progressTextHistory = [];
+          new MutationObserver(() => window.progressTextHistory.push(byId('operationProgressDetail').textContent))
+            .observe(byId('operationProgressDetail'), {childList:true, characterData:true, subtree:true});
+        }""")
+        page.click("#approveAllPendingAudioButton")
+        page.wait_for_timeout(700)
+
+        assert "Zatwierdzono 80 nagrań" in page.locator("#toast").inner_text(), {
+            "toast": page.locator("#toast").inner_text(),
+            "requests": progress_route_requests,
+            "history": page.evaluate("() => progressTextHistory"),
+        }
+        assert ("/api/review/bulk", "POST") in progress_route_requests
+        assert ("/api/review/bulk/review-progress", "GET") in progress_route_requests
+        assert any("Zatwierdzono 12 / 80" in text for text in page.evaluate("() => progressTextHistory"))
+        browser.close()
+
+
 def test_override_cards_highlight_immediately_and_bulk_action_uses_active_filters():
     with playwright.sync_playwright() as runtime:
         try:
@@ -193,4 +332,43 @@ def test_override_cards_highlight_immediately_and_bulk_action_uses_active_filter
             "dubbing": "protected",
             "voice_structure": "mixed",
         }
+        browser.close()
+
+
+def test_missing_bulk_filter_endpoint_fails_without_loading_all_dialogue_pages():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip(str(error))
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.set_default_timeout(3000)
+
+        dialogue_requests = []
+
+        def legacy_route(route):
+            path = urlparse(route.request.url).path
+            if path == "/api/selection/filtered":
+                return route.fulfill(status=404, json={"detail": "Not Found"})
+            if path == "/api/dialogues":
+                dialogue_requests.append(route.request.url)
+            return studio_route(route)
+
+        page.route("**/*", legacy_route)
+        page.goto("http://studio.local/")
+        page.evaluate("""() => {
+          byId('interfaceLoading').hidden = true;
+          refreshDialogues = async () => {};
+          refreshCharacters = async () => {};
+          refreshSummary = async () => {};
+          ui.audioStatus = 'review';
+          ui.hidePolishAudio = true;
+        }""")
+
+        page.click("#selectPendingAudioButton")
+        page.wait_for_function("() => byId('toast').textContent.includes('wymaga ponownego uruchomienia')")
+        assert dialogue_requests == []
         browser.close()
