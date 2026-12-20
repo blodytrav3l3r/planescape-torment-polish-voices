@@ -90,6 +90,10 @@ const copy = {
     videoFallbackTitle: "Film o polskim audio",
     videoFallbackBody: "Jeśli odtwarzanie w tym oknie jest niedostępne, obejrzyj film na YouTube.",
     videoFallbackLink: "Obejrzyj na YouTube",
+    localVideoKicker: "PODGLĄD Z PLIKU",
+    localVideoBody: "YouTube wymaga adresu strony HTTP(S). Otwórz wersję online, aby odtwarzać film wbudowany na stronie.",
+    localVideoSiteAction: "Otwórz wersję online",
+    localVideoYoutubeAction: "Otwórz na YouTube",
     youtubeTitle: "Film o polskim audio do Planescape: Torment",
     audioKicker: "06 <span>·</span> PRÓBKI GŁOSÓW",
     audioTitle: "Najpierw <em>posłuchaj.</em>",
@@ -283,6 +287,10 @@ const copy = {
     videoFallbackTitle: "A video about Polish audio",
     videoFallbackBody: "If playback is unavailable here, watch the video on YouTube.",
     videoFallbackLink: "Watch on YouTube",
+    localVideoKicker: "LOCAL FILE PREVIEW",
+    localVideoBody: "YouTube requires an HTTP(S) page address. Open the online site to play the video embedded on the page.",
+    localVideoSiteAction: "Open the online site",
+    localVideoYoutubeAction: "Open on YouTube",
     youtubeTitle: "Polish audio for Planescape: Torment — video",
     audioKicker: "06 <span>·</span> VOICE SAMPLES",
     audioTitle: "Listen <em>first.</em>",
@@ -591,13 +599,30 @@ const applyVideo = (videoId) => {
   if (!videoFrame) return;
 
   const iframe = videoFrame.querySelector("iframe");
+  const resolvedVideoId = videoId ?? iframe?.dataset.videoId;
+  const localNotice = document.querySelector("#youtubeLocalNotice");
+  if (!/^[A-Za-z0-9_-]{11}$/.test(resolvedVideoId ?? "")) return;
+
+  if (window.location.protocol === "file:") {
+    if (iframe) {
+      iframe.hidden = true;
+      iframe.removeAttribute("src");
+    }
+    if (localNotice) localNotice.hidden = false;
+    return;
+  }
+
+  if (localNotice) localNotice.hidden = true;
   if (iframe) {
     iframe.title = copy[currentLanguage].youtubeTitle;
+    iframe.hidden = false;
+    const source = `https://www.youtube-nocookie.com/embed/${resolvedVideoId}?rel=0`;
+    if (iframe.src !== source) iframe.src = source;
     return;
   }
 
   const videoPlaceholder = document.querySelector("#youtubePlaceholder");
-  if (!videoPlaceholder || !/^[A-Za-z0-9_-]{11}$/.test(videoId ?? "")) return;
+  if (!videoPlaceholder) return;
 
   const previewLink = videoPlaceholder.querySelector(".video-preview-link");
   if (!previewLink || previewLink.dataset.videoLoadBound === "true") return;
@@ -611,7 +636,7 @@ const applyVideo = (videoId) => {
     player.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
     player.allowFullscreen = true;
     player.title = copy[currentLanguage].youtubeTitle;
-    player.src = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0`;
+    player.src = `https://www.youtube-nocookie.com/embed/${resolvedVideoId}?autoplay=1&rel=0`;
     videoFrame.append(player);
     videoPlaceholder.hidden = true;
   });
