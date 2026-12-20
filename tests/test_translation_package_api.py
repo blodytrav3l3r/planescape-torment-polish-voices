@@ -774,6 +774,42 @@ def test_update_release_requires_a_saved_base_and_a_higher_semver(monkeypatch, t
     assert huge_semver.status_code == 400
 
 
+def test_open_package_folder_opens_only_the_managed_packages_directory(monkeypatch, tmp_path):
+    root = tmp_path / "project"
+    package_dir = root / "generated" / "packages"
+    root.mkdir()
+    opened = []
+    monkeypatch.setattr(server, "ROOT", root)
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_dir)
+    monkeypatch.setattr(server.subprocess, "Popen", lambda command, **kwargs: opened.append((command, kwargs)))
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.post("/api/package/open-folder")
+
+    assert response.status_code == 200
+    assert response.json()["path"] == str(package_dir.resolve())
+    assert package_dir.is_dir()
+    assert len(opened) == 1
+    assert str(package_dir.resolve()) in opened[0][0]
+
+
+def test_open_package_folder_rejects_a_directory_outside_the_project(monkeypatch, tmp_path):
+    root = tmp_path / "project"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    opened = []
+    monkeypatch.setattr(server, "ROOT", root)
+    monkeypatch.setattr(server, "PACKAGE_DIR", outside)
+    monkeypatch.setattr(server.subprocess, "Popen", lambda *_args, **_kwargs: opened.append(True))
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.post("/api/package/open-folder")
+
+    assert response.status_code == 400
+    assert opened == []
+
+
 def test_package_build_starts_without_running_full_readiness_scan_in_request(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     package_root = tmp_path / "packages"

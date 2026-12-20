@@ -2972,8 +2972,17 @@ function renderPackageReleaseHistory() {
     const date = release.created_at ? new Date(release.created_at).toLocaleString(currentLocale()) : "Data nieznana";
     const downloadUrl = "/api/package/download/" + encodeURIComponent(release.archive || "");
     const updateButton = '<button type="button" class="button button-quiet" data-package-update-from="' + escapeHtml(release.id) + '">Utwórz aktualizację</button>';
-    return '<article class="mod-release-card"><div class="mod-release-card-heading"><div><span class="label">' + typeLabel + '</span><h4>v' + escapeHtml(release.version) + '</h4></div><span class="mod-release-size">' + formatAudioSize(release.bytes || 0) + '</span></div><div class="mod-release-metadata"><span>' + escapeHtml(date) + '</span><span>' + formatNumber(release.line_count || 0) + ' kwestii</span>' + (release.base_version ? '<span>Baza: v' + escapeHtml(release.base_version) + '</span>' : '') + '</div>' + (release.notes ? '<p>' + escapeHtml(release.notes) + '</p>' : '') + '<div class="mod-release-checksum">SHA-256 · ' + escapeHtml(String(release.sha256 || "").slice(0, 16)) + '…</div><div class="mod-release-actions"><a class="button button-quiet" href="' + downloadUrl + '">Pobierz ZIP</a>' + updateButton + '</div></article>';
+    const openFolderButton = '<button type="button" class="button button-quiet" data-package-open-folder>' + escapeHtml(localizedText("Otwórz folder moda")) + '</button>';
+    return '<article class="mod-release-card"><div class="mod-release-card-heading"><div><span class="label">' + typeLabel + '</span><h4>v' + escapeHtml(release.version) + '</h4></div><span class="mod-release-size">' + formatAudioSize(release.bytes || 0) + '</span></div><div class="mod-release-metadata"><span>' + escapeHtml(date) + '</span><span>' + formatNumber(release.line_count || 0) + ' kwestii</span>' + (release.base_version ? '<span>Baza: v' + escapeHtml(release.base_version) + '</span>' : '') + '</div>' + (release.notes ? '<p>' + escapeHtml(release.notes) + '</p>' : '') + '<div class="mod-release-checksum">SHA-256 · ' + escapeHtml(String(release.sha256 || "").slice(0, 16)) + '…</div><div class="mod-release-actions"><a class="button button-quiet" href="' + downloadUrl + '">Pobierz ZIP</a>' + updateButton + openFolderButton + '</div></article>';
   }).join("");
+  byId("packageReleaseHistory").querySelectorAll("[data-package-open-folder]").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const result = await api("/api/package/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      showToast(localizedText("Otworzono folder moda:") + " " + result.path);
+    } catch (error) { showToast(error.message, true); }
+    finally { button.disabled = false; }
+  }));
   byId("packageReleaseHistory").querySelectorAll("[data-package-update-from]").forEach((button) => button.addEventListener("click", () => {
     const releaseId = button.dataset.packageUpdateFrom;
     const release = ui.packageReleases.find((item) => item.id === releaseId);

@@ -5388,6 +5388,25 @@ def get_package_releases() -> dict[str, Any]:
     return {"releases": sorted(releases, key=lambda item: str(item.get("created_at") or ""), reverse=True)}
 
 
+@app.post("/api/package/open-folder")
+def open_package_folder() -> dict[str, str]:
+    try:
+        project_root = ROOT.resolve()
+        package_directory = PACKAGE_DIR.resolve()
+        package_directory.relative_to(project_root)
+        package_directory.mkdir(parents=True, exist_ok=True)
+        package_directory = PACKAGE_DIR.resolve()
+        package_directory.relative_to(project_root)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise HTTPException(status_code=400, detail="Nieprawidłowa ścieżka folderu wydań moda.") from error
+    command = ["explorer", str(package_directory)] if os.name == "nt" else ["xdg-open", str(package_directory)]
+    try:
+        subprocess.Popen(command, cwd=project_root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        raise HTTPException(status_code=500, detail=f"Nie udało się otworzyć folderu moda: {error}") from error
+    return {"path": str(package_directory)}
+
+
 @app.get("/api/package/jobs")
 def get_package_build_jobs(since: float | None = None, version: str | None = None, request_id: str | None = None) -> dict[str, Any]:
     with JOB_LOCK:

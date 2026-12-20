@@ -1537,6 +1537,8 @@
     "Baza: v": "Base: v",
     "Pobierz ZIP": "Download ZIP",
     "Utwórz aktualizację": "Create update",
+    "Otwórz folder moda": "Open mod folder",
+    "Otworzono folder moda:": "Opened mod folder:",
     "Przygotowuję wydanie…": "Preparing release…",
     "Sprawdzam snapshot wydania…": "Checking release snapshot…",
     "Przygotowuję audio i pliki WeiDU…": "Preparing audio and WeiDU files…",

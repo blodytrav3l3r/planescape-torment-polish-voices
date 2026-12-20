@@ -42,6 +42,8 @@ def studio_route(route):
             "approved": 5, "progress": 100,
             "result": {"approved": 5, "skipped": 2, "requested": 7},
         })
+    if path == "/api/package/open-folder":
+        return route.fulfill(json={"path": "I:/Planescape/generated/packages"})
     return route.fulfill(json={"ok": True})
 
 
@@ -266,6 +268,35 @@ def test_bulk_audio_review_displays_live_approved_count():
         assert ("/api/review/bulk", "POST") in progress_route_requests
         assert ("/api/review/bulk/review-progress", "GET") in progress_route_requests
         assert any("Zatwierdzono 12 / 80" in text for text in page.evaluate("() => progressTextHistory"))
+        browser.close()
+
+
+def test_package_release_card_opens_the_mod_folder():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.set_default_timeout(3000)
+        page.route("**/*", studio_route)
+        page.goto("http://studio.local/")
+        page.evaluate("byId('interfaceLoading').hidden = true")
+        page.evaluate("""() => {
+          byId('modBuildView').hidden = false;
+          byId('interfaceLoading').hidden = true;
+          ui.packageReleases = [{id:'release-1', version:'0.1.1', release_type:'full', archive:'voice.zip', bytes:10, line_count:2}];
+          renderPackageReleaseHistory();
+        }""")
+
+        with page.expect_request("**/api/package/open-folder") as open_folder:
+            page.locator("[data-package-open-folder]").click()
+
+        assert open_folder.value.method == "POST"
+        assert open_folder.value.post_data_json == {}
         browser.close()
 
 
