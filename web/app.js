@@ -1621,8 +1621,7 @@ async function refreshPackageModelVersions() {
   return ui.modelAudioCounts;
 }
 
-function renderRuntimeLoadHealth(model) {
-  const health = byId("runtimeLoadHealth");
+function renderRuntimeLoadHealth(model, health = byId("runtimeLoadHealth")) {
   const age = Math.max(0, Number(model.load_progress_age_seconds) || 0);
   const elapsed = Math.max(0, Number(model.load_elapsed_seconds) || 0);
   health.hidden = false;
@@ -1644,6 +1643,26 @@ function renderRuntimeLoadHealth(model) {
   health.textContent = `${stateText} · ${localizedText("sygnał")} ${age} s temu · ${localizedText("ładowanie trwa")} ${elapsed} s.`;
 }
 
+function renderModelLoadingDialog(model) {
+  const dialog = byId("modelLoadDialog");
+  if (!dialog) return;
+  if (model.status !== "loading") {
+    dialog.dataset.dismissed = "false";
+    if (dialog.open) dialog.close();
+    return;
+  }
+  const percent = Math.max(0, Math.min(99, Number(model.load_progress) || 0));
+  const engineName = selectedEngineName(model.engine_id || ui.engineId || "voxcpm2");
+  byId("modelLoadDialogTitle").textContent = localizedText("Wczytuję model") + " · " + engineName;
+  byId("modelLoadDialogStage").textContent = model.load_stage || localizedText("Przygotowanie modelu");
+  byId("modelLoadDialogPercent").textContent = percent + "%";
+  byId("modelLoadDialogBar").value = percent;
+  byId("modelLoadDialogDescription").textContent = localizedText("Ładowanie trwa") + " " + formatDuration(model.load_elapsed_seconds || 0) + ". " + localizedText("Etapy i sygnał procesu są aktualizowane na żywo.");
+  const health = byId("modelLoadDialogHealth");
+  renderRuntimeLoadHealth({ ...model, load_stage: model.load_stage || localizedText("Przygotowanie modelu") }, health);
+  if (dialog.dataset.dismissed !== "true" && !dialog.open) dialog.showModal();
+}
+
 function renderRuntime(data) {
   ui.supportsGenerationRecovery = data.capabilities?.generation_recovery === true;
   const model = data.model || {};
@@ -1655,6 +1674,7 @@ function renderRuntime(data) {
   ui.engineId = engineId;
   const statusLabels = { loaded: engineName + " załadowany", loading: "Ładowanie " + engineName + "…", unloading: "Zwalnianie pamięci GPU…", error: "Błąd modelu " + engineName, unloaded: engineName + " niezaładowany" };
   const status = statusLabels[model.status] ? model.status : "unloaded";
+  renderModelLoadingDialog(model);
   const loadProgress = byId("runtimeLoadProgress");
   loadProgress.hidden = status !== "loading";
   if (status === "loading") {
@@ -6952,6 +6972,14 @@ window.addEventListener("pointerdown", unlockGenerationCompletionAudio, { once: 
 window.addEventListener("keydown", unlockGenerationCompletionAudio, { once: true });
 byId("loadModelButton").addEventListener("click", () => changeModelState(true));
 byId("unloadModelButton").addEventListener("click", () => changeModelState(false));
+byId("modelLoadDialogHide").addEventListener("click", () => {
+  const dialog = byId("modelLoadDialog");
+  dialog.dataset.dismissed = "true";
+  dialog.close();
+});
+byId("modelLoadDialog").addEventListener("cancel", () => {
+  byId("modelLoadDialog").dataset.dismissed = "true";
+});
 byId("engineSelector").addEventListener("change", (event) => changeSelectedEngine(event.target.value));
 byId("omnivoiceInstall").addEventListener("click", installOmniVoiceModel);
 byId("omnivoiceCancel").addEventListener("click", cancelOmniVoiceInstallation);

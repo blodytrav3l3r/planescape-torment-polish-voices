@@ -393,6 +393,27 @@ select::-ms-expand{display:none}
 .runtime-load-health[data-state="active"] { color: var(--soft); }
 .runtime-load-health[data-state="waiting"] { color: var(--gold); }
 .runtime-load-health[data-state="stalled"] { color: var(--red); }
+.model-load-dialog {
+  width: min(440px, calc(100vw - 32px));
+  max-width: none;
+  padding: 0;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel2);
+  box-shadow: 0 24px 80px #0009;
+}
+.model-load-dialog::backdrop { background: #080d0bd9; backdrop-filter: blur(4px); }
+.model-load-dialog-content { display: grid; gap: 16px; padding: 24px; text-align: center; }
+.model-load-dialog-content > .label { color: var(--gold); }
+.model-load-dialog-content h2 { margin: 0; font: 600 22px/1.2 var(--serif); }
+.model-load-dialog-content p { margin: 0; color: var(--soft); font-size: 12px; line-height: 1.5; }
+.model-load-dialog-progress { margin: 0; text-align: left; }
+.model-load-dialog-content > button { justify-self: center; }
+@media (max-width: 520px) {
+  .model-load-dialog-content { gap: 12px; padding: 18px; }
+  .model-load-dialog-content h2 { font-size: 19px; }
+}
 
 .nameless-view { padding: 24px; display: grid; gap: 16px; }
 .nameless-view[hidden], [data-studio-tab][hidden] { display: none; }

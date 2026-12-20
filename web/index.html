@@ -89,6 +89,19 @@
           <progress id="runtimeLoadBar" max="100" value="0" aria-label="Postęp ładowania modelu"></progress>
           <small id="runtimeLoadHealth" class="runtime-load-health" hidden aria-live="polite"></small>
         </div>
+        <dialog class="model-load-dialog" id="modelLoadDialog" aria-labelledby="modelLoadDialogTitle" aria-describedby="modelLoadDialogDescription">
+          <div class="model-load-dialog-content">
+            <span class="label">PLANESCAPE · VOICE STUDIO</span>
+            <h2 id="modelLoadDialogTitle">Wczytuję model</h2>
+            <p id="modelLoadDialogDescription">Pierwsze uruchomienie może potrwać dłużej.</p>
+            <div class="runtime-load-progress model-load-dialog-progress">
+              <div class="runtime-load-heading"><span id="modelLoadDialogStage">Przygotowanie modelu</span><strong id="modelLoadDialogPercent">0%</strong></div>
+              <progress id="modelLoadDialogBar" max="100" value="0" aria-label="Postęp wczytywania modelu"></progress>
+              <small id="modelLoadDialogHealth" class="runtime-load-health" hidden aria-live="polite"></small>
+            </div>
+            <button type="button" class="button button-quiet" id="modelLoadDialogHide">Ukryj okno</button>
+          </div>
+        </dialog>
         <div class="runtime-details" id="runtimeDetails">
         <div class="runtime-metrics">
           <div><small>URZĄDZENIE</small><strong id="runtimeGpu">—</strong></div>
