@@ -20,6 +20,36 @@ def next_version(current: str) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
+def bump_site_version(root: Path) -> str | None:
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "--", "promo-site"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    if not any(path != "promo-site/VERSION" for path in staged):
+        return None
+
+    version_path = root / "promo-site" / "VERSION"
+    html_path = root / "promo-site" / "index.html"
+    updated = next_version(version_path.read_text(encoding="utf-8"))
+    html = html_path.read_text(encoding="utf-8")
+    version_markup, replacements = re.subn(
+        r'(<span id="siteVersion">)[^<]*(</span>)',
+        rf"\g<1>{updated}\g<2>",
+        html,
+    )
+    if replacements != 1:
+        raise ValueError("Nie znaleziono dokładnie jednego znacznika wersji strony w promo-site/index.html.")
+
+    version_path.write_text(updated + "\n", encoding="utf-8", newline="\n")
+    html_path.write_text(version_markup, encoding="utf-8", newline="\n")
+    subprocess.run(["git", "add", "--", "promo-site/VERSION", "promo-site/index.html"], cwd=root, check=True)
+    print(f"Wersja strony: {updated}", file=sys.stderr)
+    return updated
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     version_path = root / "VERSION"
@@ -27,6 +57,7 @@ def main() -> int:
         updated = next_version(version_path.read_text(encoding="utf-8"))
         version_path.write_text(updated + "\n", encoding="utf-8", newline="\n")
         subprocess.run(["git", "add", "--", "VERSION"], cwd=root, check=True)
+        bump_site_version(root)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Nie udało się zaktualizować wersji projektu: {error}", file=sys.stderr)
         return 1

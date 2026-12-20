@@ -16,4 +16,4 @@ if ($LASTEXITCODE -ne 0) {
     throw "Nie udało się skonfigurować lokalnych hooków Git."
 }
 
-Write-Host "Hooki projektu są aktywne. Przy każdym commicie wersja patch w VERSION zostanie zwiększona i dodana do commita."
+Write-Host "Hooki projektu są aktywne. Każdy commit zwiększy wersję patch aplikacji; commity zawierające zmiany promo-site zwiększą też wersję promo-site/VERSION."
