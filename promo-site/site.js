@@ -605,10 +605,10 @@ const applyVideo = (videoId) => {
 
   if (window.location.protocol === "file:") {
     if (iframe) {
-      iframe.hidden = true;
-      iframe.removeAttribute("src");
+      iframe.hidden = false;
+      iframe.src = "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/youtube-embed.html";
     }
-    if (localNotice) localNotice.hidden = false;
+    if (localNotice) localNotice.hidden = true;
     return;
   }
 
@@ -685,12 +685,18 @@ const initializeHeroAtmosphere = () => {
   let visible = true;
 
   const drawWisp = (wisp) => {
+    const fadeIn = Math.min(wisp.age / 2.8, 1);
+    const fadeOut = Math.min((wisp.lifetime - wisp.age) / 5.5, 1);
+    const opacity = Math.max(0, fadeIn * fadeOut * wisp.alpha);
+    const growth = .82 + Math.min(wisp.age / wisp.lifetime, 1) * .34;
     context.save();
+    context.globalAlpha = opacity;
     context.translate(wisp.x, wisp.y);
-    context.scale(wisp.radiusX, wisp.radiusY);
+    context.scale(wisp.radiusX * growth, wisp.radiusY * growth);
     const glow = context.createRadialGradient(0, 0, 0, 0, 0, 1);
     glow.addColorStop(0, `rgba(${wisp.color},0.12)`);
-    glow.addColorStop(.38, `rgba(${wisp.color},0.075)`);
+    glow.addColorStop(.34, `rgba(${wisp.color},0.065)`);
+    glow.addColorStop(.72, `rgba(${wisp.color},0.018)`);
     glow.addColorStop(1, `rgba(${wisp.color},0)`);
     context.fillStyle = glow;
     context.fillRect(-1, -1, 2, 2);
@@ -699,17 +705,17 @@ const initializeHeroAtmosphere = () => {
 
   const drawSpark = (spark) => {
     context.beginPath();
-    context.moveTo(spark.x - spark.speed * .16, spark.y + spark.rise * .12);
+    context.moveTo(spark.x - spark.speed * .09, spark.y + spark.rise * .06);
     context.lineTo(spark.x, spark.y);
-    context.lineWidth = .8;
-    context.strokeStyle = "rgba(226,202,150,.22)";
+    context.lineWidth = .45;
+    context.strokeStyle = "rgba(226,202,150,.11)";
     context.stroke();
-    const glow = context.createRadialGradient(spark.x, spark.y, 0, spark.x, spark.y, spark.radius * 3.5);
-    glow.addColorStop(0, `rgba(${spark.color},.78)`);
-    glow.addColorStop(.24, `rgba(${spark.color},.28)`);
+    const glow = context.createRadialGradient(spark.x, spark.y, 0, spark.x, spark.y, spark.radius * 1.8);
+    glow.addColorStop(0, `rgba(${spark.color},.42)`);
+    glow.addColorStop(.3, `rgba(${spark.color},.12)`);
     glow.addColorStop(1, `rgba(${spark.color},0)`);
     context.fillStyle = glow;
-    context.fillRect(spark.x - spark.radius * 3.5, spark.y - spark.radius * 3.5, spark.radius * 7, spark.radius * 7);
+    context.fillRect(spark.x - spark.radius * 1.8, spark.y - spark.radius * 1.8, spark.radius * 3.6, spark.radius * 3.6);
   };
 
   const drawFrame = (timestamp, delta) => {
@@ -718,7 +724,15 @@ const initializeHeroAtmosphere = () => {
     context.globalCompositeOperation = "screen";
     wisps = wisps.map((wisp) => {
       const nextX = wisp.x + wisp.speed * delta;
-      const next = { ...wisp, x: nextX > width + wisp.radiusX ? -wisp.radiusX : nextX, y: wisp.baseY + Math.sin(timestamp * .00018 + wisp.phase) * wisp.sway };
+      const age = wisp.age + delta;
+      if (age >= wisp.lifetime || nextX > width + wisp.radiusX * 2) {
+        const phase = random(0, Math.PI * 2);
+        const baseY = random(height * .66, height * .9);
+        const recycled = { ...wisp, x: -wisp.radiusX - random(0, width * .06), baseY, y: baseY + Math.sin(phase) * wisp.turbulence, age: 0, lifetime: random(15, 28), phase };
+        drawWisp(recycled);
+        return recycled;
+      }
+      const next = { ...wisp, x: nextX, y: wisp.baseY - wisp.rise * age + Math.sin(timestamp * .00042 + wisp.phase) * wisp.turbulence, age };
       drawWisp(next);
       return next;
     });
@@ -743,23 +757,28 @@ const initializeHeroAtmosphere = () => {
     canvas.width = Math.max(1, Math.round(bounds.width * ratio));
     canvas.height = Math.max(1, Math.round(bounds.height * ratio));
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    wisps = Array.from({ length: 10 }, (_, index) => ({
-      x: random(-bounds.width * .2, bounds.width),
-      baseY: random(bounds.height * .48, bounds.height * .83),
+    wisps = Array.from({ length: 46 }, (_, index) => ({
+      x: random(0, bounds.width),
+      baseY: random(bounds.height * .66, bounds.height * .9),
       y: 0,
-      radiusX: random(bounds.width * .11, bounds.width * .24),
-      radiusY: random(bounds.height * .1, bounds.height * .22),
-      speed: random(35, 90),
-      sway: random(10, 34),
+      age: random(0, 17),
+      lifetime: random(15, 28),
+      radiusX: random(Math.max(32, bounds.width * .035), Math.max(70, bounds.width * .09)),
+      radiusY: random(Math.max(20, bounds.height * .035), Math.max(42, bounds.height * .075)),
+      speed: random(34, 82),
+      rise: random(4, 10),
+      turbulence: random(7, 18),
+      alpha: random(.16, .34),
       phase: index * 1.7,
-      color: ["201,169,111", "128,107,159", "166,78,50", "46,75,74"][index % 4]
+      color: ["201,169,111", "128,107,159", "166,78,50", "92,111,101"][index % 4]
     }));
-    sparks = Array.from({ length: 34 }, (_, index) => ({
+    wisps = wisps.map((wisp) => ({ ...wisp, y: wisp.baseY - wisp.rise * wisp.age + Math.sin(wisp.phase) * wisp.turbulence }));
+    sparks = Array.from({ length: 26 }, (_, index) => ({
       x: random(0, bounds.width),
       y: random(bounds.height * .45, bounds.height * .86),
       speed: random(25, 70),
       rise: random(25, 58),
-      radius: random(1.2, 2.4),
+      radius: random(.55, 1.05),
       phase: index * .83,
       color: index % 4 === 0 ? "166,78,50" : "226,202,150"
     }));
