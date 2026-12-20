@@ -1,8 +1,10 @@
 import importlib.util
 from pathlib import Path
 
-import torch
-from safetensors.torch import save_file
+import pytest
+
+torch = pytest.importorskip("torch")
+save_file = pytest.importorskip("safetensors.torch").save_file
 
 ROOT = Path(__file__).resolve().parents[1]
 PATCH_MODULE = ROOT / "scripts" / "drama3-w4a8-patches" / "expert_cache.py"
