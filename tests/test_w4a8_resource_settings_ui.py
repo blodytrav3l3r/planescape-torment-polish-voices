@@ -41,17 +41,19 @@ def test_w4a8_resource_budget_loads_saves_and_explains_enforcement(width):
               saved.push(JSON.parse(options.body));
               return {...saved[0], ram_budget_enforced:false};
             }
-            return {vram_cache_gb:18, ram_budget_gb:32, storage_mode:'pageable_ram', ram_budget_enforced:false};
+            return {vram_cache_gb:18, ram_budget_gb:32, storage_mode:'pageable_ram', disk_cache_gb:4, ram_budget_enforced:false};
           };
           await refreshW4a8ResourceSettings();
           const initial = {
             vram: form.elements.namedItem('vram_cache_gb').value,
             ram: form.elements.namedItem('ram_budget_gb').value,
             mode: form.elements.namedItem('storage_mode').value,
+            diskCache: form.elements.namedItem('disk_cache_gb').value,
           };
           form.elements.namedItem('vram_cache_gb').value = '18';
           form.elements.namedItem('ram_budget_gb').value = '34';
           form.elements.namedItem('storage_mode').value = 'pageable_ram';
+          form.elements.namedItem('disk_cache_gb').value = '3';
           form.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true}));
           await new Promise(resolve => setTimeout(resolve, 0));
           return {
@@ -61,9 +63,30 @@ def test_w4a8_resource_budget_loads_saves_and_explains_enforcement(width):
           };
         }""")
 
-        assert result["initial"] == {"vram": "18", "ram": "32", "mode": "pageable_ram"}
-        assert result["saved"] == {"vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram"}
+        assert result["initial"] == {"vram": "18", "ram": "32", "mode": "pageable_ram", "diskCache": "4"}
+        assert result["saved"] == {"vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram", "disk_cache_gb": 3}
         assert "stronic" in result["text"].lower()
         assert result["formScrollWidth"] <= result["formWidth"]
         assert result["panelScrollWidth"] <= result["panelWidth"]
+        browser.close()
+
+
+def test_w4a8_resource_ui_offers_disk_cache_without_removing_ram_modes():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.goto("about:blank")
+        page.set_content((WEB / "index.html").read_text(encoding="utf-8"))
+        options = page.locator("#w4a8StorageMode option").all_text_contents()
+        assert any("przypięte w ram" in option.lower() for option in options)
+        assert any("nieprzypięte w ram" in option.lower() for option in options)
+        assert any("dysk" in option.lower() for option in options)
+        assert page.locator('[name="disk_cache_gb"]').count() == 1
+        assert page.locator("#w4a8DiskCacheField").is_hidden()
         browser.close()

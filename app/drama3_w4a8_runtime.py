@@ -30,7 +30,7 @@ W4A8_MODEL_SIZE = 24_603_575_736
 W4A8_CODEC_SIZE = 1_565_647_484
 REFERENCE_AUDIO_MAX_BYTES = 128 * 1024**2
 W4A8_ENGINE_ID = "drama3-w4a8"
-W4A8_RESOURCE_DEFAULTS = {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram"}
+W4A8_RESOURCE_DEFAULTS = {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram", "disk_cache_gb": 4}
 # A single ComfyUI prompt keeps the shared W4A8 expert bank, codec, and voice
 # references alive across four independent Generate nodes. STRREF audio stays separate.
 MAX_PROMPT_LINES = 4
@@ -46,9 +46,9 @@ def normalize_w4a8_resource_settings(values: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Nieznane ustawienie zasobów W4A8.")
     settings = {**W4A8_RESOURCE_DEFAULTS, **values}
     storage_mode = "pageable_ram" if settings["storage_mode"] == "disk_mmap" else settings["storage_mode"]
-    if not isinstance(storage_mode, str) or storage_mode not in {"pinned_ram", "pageable_ram"}:
-        raise ValueError("storage_mode musi mieć wartość pinned_ram albo pageable_ram.")
-    for key, low, high in (("vram_cache_gb", 0, 18), ("ram_budget_gb", 16, 128)):
+    if not isinstance(storage_mode, str) or storage_mode not in {"pinned_ram", "pageable_ram", "disk_cache"}:
+        raise ValueError("storage_mode musi mieć wartość pinned_ram, pageable_ram albo disk_cache.")
+    for key, low, high in (("vram_cache_gb", 0, 18), ("ram_budget_gb", 16, 128), ("disk_cache_gb", 1, 16)):
         value = settings[key]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise ValueError(f"{key} musi być liczbą całkowitą z zakresu {low}–{high} GB.")
@@ -301,7 +301,7 @@ def inspect_w4a8(root: Path, loaded: bool = False, progress: Any = None) -> dict
     report(30, "Sprawdzam zmiany w środowisku ComfyUI")
     comfy_source_clean = paths_safe and _tracked_python_source_clean(paths["comfy"])
     report(38, "Sprawdzam zmiany w węźle Drama 3")
-    nodes_source_clean = paths_safe and _tracked_python_source_clean(paths["nodes"])
+    nodes_source_clean = paths_safe and _w4a8_disk_patch_status(paths["nodes"]) in {"clean", "installed"}
     report(46, "Sprawdzam dodatkowy kod środowiska")
     custom_comfy_clean = paths_safe and _ignored_custom_node_code_clean(paths["comfy"])
     custom_nodes_clean = paths_safe and _ignored_custom_node_code_clean(paths["nodes"])
@@ -330,6 +330,89 @@ def inspect_w4a8(root: Path, loaded: bool = False, progress: Any = None) -> dict
         "codec_path": str(paths["codec"]), "runtime_path": str(paths["comfy"]),
         "model_root": str(paths["model_root"]),
     }
+
+
+def install_w4a8_disk_patch(root: Path) -> None:
+    """Install the audited W4A8 disk-cache patch into the pinned, otherwise clean Drama 3 checkout."""
+    paths = w4a8_paths(root)
+    nodes = paths["nodes"]
+    if not _path_chain_is_safe(root, nodes) or not nodes.is_dir():
+        raise ValueError("Niebezpieczna lub brakująca ścieżka węzła Drama 3.")
+    revision = subprocess.run(["git", "-C", str(nodes), "rev-parse", "HEAD"], capture_output=True,
+                              timeout=5, check=False)
+    if revision.returncode != 0 or revision.stdout.decode("ascii", errors="replace").strip() != DRAMA3_NODE_REVISION:
+        raise ValueError("Tryb dyskowy wymaga przypiętej rewizji ComfyUI-Drama3.")
+    status = _w4a8_disk_patch_status(nodes)
+    if status == "installed":
+        return
+    if status != "clean":
+        raise ValueError("Węzeł Drama 3 zawiera nieznane zmiany. Nie nadpisano plików.")
+    patch_path = root / "scripts" / "drama3-w4a8-patches" / "comfyui-drama3.patch"
+    helper_path = root / "scripts" / "drama3-w4a8-patches" / "expert_cache.py"
+    if not all(_path_chain_is_safe(root, asset) for asset in (patch_path, helper_path)):
+        raise ValueError("Niebezpieczna ścieżka plików patcha W4A8.")
+    patch = patch_path.read_bytes()
+    helper = helper_path.read_bytes()
+    checked = subprocess.run(["git", "-C", str(nodes), "apply", "--check", "--binary", "-"], input=patch,
+                             capture_output=True, timeout=15, check=False)
+    if checked.returncode != 0:
+        raise ValueError("Patch dyskowego cache’u nie pasuje do przypiętego węzła Drama 3.")
+    target = nodes / "drama3" / "expert_cache.py"
+    if target.exists() or not _path_chain_is_safe(nodes, target):
+        raise ValueError("Plik helpera cache’u W4A8 już istnieje lub ma niebezpieczną ścieżkę.")
+    temporary_path = None
+    applied = False
+    try:
+        with tempfile.NamedTemporaryFile("wb", dir=target.parent, prefix=".expert-cache-", suffix=".tmp",
+                                         delete=False) as handle:
+            temporary_path = Path(handle.name)
+            handle.write(helper)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary_path.replace(target)
+        temporary_path = None
+        result = subprocess.run(["git", "-C", str(nodes), "apply", "--binary", "-"], input=patch,
+                                capture_output=True, timeout=30, check=False)
+        if result.returncode != 0:
+            raise RuntimeError("Nie udało się zastosować patcha W4A8: " + result.stderr.decode("utf-8", errors="replace"))
+        applied = True
+        if _w4a8_disk_patch_status(nodes) != "installed":
+            raise RuntimeError("Weryfikacja patcha W4A8 po instalacji nie powiodła się.")
+    except Exception:
+        if applied:
+            subprocess.run(["git", "-C", str(nodes), "apply", "--reverse", "--binary", "-"], input=patch,
+                           capture_output=True, timeout=30, check=False)
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def _w4a8_disk_patch_status(nodes: Path) -> str:
+    """Return clean/installed only when the node checkout matches the exact project patch."""
+    try:
+        diff = subprocess.run(["git", "-C", str(nodes), "diff", "--binary", "HEAD"], capture_output=True,
+                              timeout=5, check=False)
+        untracked = subprocess.run(["git", "-C", str(nodes), "ls-files", "--others", "--exclude-standard"],
+                                   capture_output=True, text=True, timeout=5, check=False)
+        project_root = Path(__file__).resolve().parents[1]
+        patch = (project_root / "scripts" / "drama3-w4a8-patches" / "comfyui-drama3.patch").read_bytes()
+        helper = (project_root / "scripts" / "drama3-w4a8-patches" / "expert_cache.py").read_bytes()
+    except (OSError, subprocess.TimeoutExpired):
+        return "modified"
+    if diff.returncode != 0 or untracked.returncode != 0:
+        return "modified"
+    untracked_files = set(untracked.stdout.splitlines())
+    code_files = {item for item in untracked_files
+                  if Path(item).suffix.lower() in {".py", ".pyw", ".pyd", ".dll", ".exe"}}
+    helper_file = nodes / "drama3" / "expert_cache.py"
+    if not diff.stdout and not code_files:
+        return "clean"
+    if (diff.stdout == patch and code_files == {"drama3/expert_cache.py"}
+            and helper_file.is_file() and not _has_redirect(helper_file) and helper_file.read_bytes() == helper):
+        return "installed"
+    return "modified"
 
 
 def _available_loopback_port() -> int:
@@ -516,6 +599,8 @@ class Drama3W4A8Adapter:
         if self._process is not None and self._process.poll() is None and self._base_url:
             self._cancel_idle_unload_locked()
             return
+        if self.resource_settings["storage_mode"] == "disk_cache":
+            install_w4a8_disk_patch(self.root)
         status = inspect_w4a8(self.root, progress=progress)
         if not status["files_ready"]:
             raise RuntimeError(f"Brak plików Drama 3 W4A8 lub kodeka. Wymagane katalogi: {status['path']} oraz {status['codec_path']}.")
@@ -675,9 +760,11 @@ class Drama3W4A8Adapter:
             pinExperts = self._pinExperts
         prompt: dict[str, Any] = {
             "1": {"class_type": "Drama3Loader", "inputs": {
-                "model_name": W4A8_MODEL_NAME, "experts": "in RAM",
+            "model_name": W4A8_MODEL_NAME, "experts": "in RAM",
                 "expert_cache_gb": float(self.resource_settings["vram_cache_gb"]),
                 "second_gpu": "none", "split_layer": 0, "pin_experts": pinExperts,
+                "disk_experts": self.resource_settings["storage_mode"] == "disk_cache",
+                "disk_cache_gb": float(self.resource_settings["disk_cache_gb"]),
             }},
             "2": {"class_type": "Drama3CodecLoader", "inputs": {"codec_name": W4A8_CODEC_NAME}},
         }

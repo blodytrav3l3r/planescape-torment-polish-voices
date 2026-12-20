@@ -2345,7 +2345,13 @@ async function refreshW4a8ResourceSettings() {
   form.elements.namedItem("vram_cache_gb").value = String(settings.vram_cache_gb);
   form.elements.namedItem("ram_budget_gb").value = String(settings.ram_budget_gb);
   form.elements.namedItem("storage_mode").value = settings.storage_mode || "pinned_ram";
+  form.elements.namedItem("disk_cache_gb").value = String(settings.disk_cache_gb || 4);
+  byId("w4a8DiskCacheField").hidden = settings.storage_mode !== "disk_cache";
 }
+
+byId("w4a8StorageMode").addEventListener("change", (event) => {
+  byId("w4a8DiskCacheField").hidden = event.currentTarget.value !== "disk_cache";
+});
 
 byId("w4a8ResourceForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2359,7 +2365,8 @@ byId("w4a8ResourceForm").addEventListener("submit", async (event) => {
     const saved = await api("/api/drama3/w4a8/resources", {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
     });
-    if (!saved.ram_budget_enforced) showToast("Zapisano tryb ekspertów i budżet. Limit RAM pozostaje celem, nie twardym ograniczeniem.");
+    if (saved.storage_mode === "disk_cache") showToast("Włączono odczyt ekspertów z dysku z limitem cache’u RAM " + saved.disk_cache_gb + " GB. Zmiana działa po ponownym wczytaniu W4A8.");
+    else if (!saved.ram_budget_enforced) showToast("Zapisano tryb ekspertów i budżet. Limit RAM pozostaje celem, nie twardym ograniczeniem.");
     else showToast("Zapisano budżet zasobów W4A8.");
   } catch (error) { showToast(error.message, true); }
   finally { button.disabled = false; }

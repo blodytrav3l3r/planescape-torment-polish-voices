@@ -712,9 +712,10 @@
             </section>
             <section id="w4a8ResourcePanel" class="local-model-download-info w4a8-resource-panel" hidden aria-labelledby="w4a8ResourceTitle">
               <header><div><span class="label">ZASOBY · DRAMA 3 W4A8</span><h4 id="w4a8ResourceTitle">Budżet pamięci</h4></div></header>
-              <p>Wybierz sposób przechowywania ekspertów, limit cache’u VRAM i planowany budżet RAM. Runtime nadal nie egzekwuje twardego limitu RAM ani własnego, ograniczonego cache’u RAM.</p>
+              <p>Wybierz sposób przechowywania ekspertów oraz osobne limity cache’u VRAM i RAM. Budżet całego procesu RAM nadal jest informacyjny; tryb dyskowy ogranicza wyłącznie swój cache ekspertów.</p>
               <form id="w4a8ResourceForm" class="w4a8-resource-form">
-                <label for="w4a8StorageMode"><span class="label">EKSPERCI · TRYB PAMIĘCI</span><select id="w4a8StorageMode" name="storage_mode"><option value="pinned_ram">Przypięte w RAM · szybciej</option><option value="pageable_ram">Nieprzypięte w RAM · stronicowanie systemu</option></select><small>Oba tryby ładują cały bank ekspertów do RAM. Nieprzypięta pamięć może być stronicowana przez system; nie oznacza odczytu ekspertów z dysku ani limitu RAM.</small></label>
+                <label for="w4a8StorageMode"><span class="label">EKSPERCI · TRYB PAMIĘCI</span><select id="w4a8StorageMode" name="storage_mode"><option value="pinned_ram">Przypięte w RAM · szybciej</option><option value="pageable_ram">Nieprzypięte w RAM · stronicowanie systemu</option><option value="disk_cache">Dysk · ograniczony cache RAM</option></select><small>Tryby RAM przechowują cały bank ekspertów w pamięci. Tryb dyskowy odczytuje eksperta z wag safetensors przy braku w cache’u VRAM, trzyma najnowsze wpisy w ograniczonym cache’u RAM; system może dodatkowo buforować plik.</small></label>
+                <label for="w4a8DiskCacheGb" id="w4a8DiskCacheField"><span class="label">CACHE EKSPERTÓW · RAM (GB)</span><input id="w4a8DiskCacheGb" name="disk_cache_gb" type="number" min="1" max="16" step="1" required><small>Limit cache’u w aplikacji. Nie obejmuje odzyskiwalnego cache’u pliku Windows.</small></label>
                 <label for="w4a8VramCacheGb"><span class="label">CACHE EKSPERTÓW · VRAM (GB)</span><input id="w4a8VramCacheGb" name="vram_cache_gb" type="number" min="0" max="18" step="1" required><small>Limit cache’u przekazywany do ComfyUI. Maksimum 18 GB zostawia miejsce na model, kodek i pozostałe procesy GPU.</small></label>
                 <label for="w4a8RamBudgetGb"><span class="label">BUDŻET RAM · PLANOWANY (GB)</span><input id="w4a8RamBudgetGb" name="ram_budget_gb" type="number" min="16" max="128" step="1" required><small>Cel informacyjny. Nie stanowi twardego limitu pamięci procesu.</small></label>
                 <button class="button button-quiet" type="submit">Zapisz budżet zasobów</button>
@@ -834,6 +835,6 @@
   <script src="/static/drama-reference-live.js?v=1" defer></script>
   <script src="/static/drama-reference-presets.js?v=1" defer></script>
   <script src="/static/startup-task-policy.js?v=1" defer></script>
-  <script src="/static/app.js?v=112" defer></script>
+  <script src="/static/app.js?v=113" defer></script>
 </body>
 </html>

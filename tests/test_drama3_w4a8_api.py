@@ -113,9 +113,46 @@ def test_w4a8_resource_budget_settings_are_persisted_and_explain_ram_limit(monke
     assert updated.status_code == 200
     assert updated.json()["ram_budget_gb"] == 34
     assert server.state_snapshot()["w4a8_resource_settings"] == {
-        "vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram",
+        "vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram", "disk_cache_gb": 4,
     }
     assert '"ram_budget_gb": 34' in (tmp_path / "state.json").read_text(encoding="utf-8")
+
+
+def test_w4a8_disk_cache_mode_persists_bounded_ram_cache_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "w4a8_resource_settings": {
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram", "disk_cache_gb": 4,
+    }})
+    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.put("/api/drama3/w4a8/resources", json={
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "disk_cache", "disk_cache_gb": 3,
+    })
+
+    assert response.status_code == 200
+    assert response.json()["storage_mode"] == "disk_cache"
+    assert response.json()["disk_cache_gb"] == 3
+    assert response.json()["disk_cache_enforced"] is True
+    assert server.state_snapshot()["w4a8_resource_settings"]["disk_cache_gb"] == 3
+
+
+def test_w4a8_disk_mode_rejects_unknown_runtime_patch_without_saving_settings(monkeypatch):
+    original = {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram", "disk_cache_gb": 4}
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "w4a8_resource_settings": original})
+
+    def reject_patch(_root):
+        raise ValueError("Nieznane zmiany w przypiętym runtime.")
+
+    monkeypatch.setattr(server, "install_w4a8_disk_patch", reject_patch)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.put("/api/drama3/w4a8/resources", json={
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "disk_cache", "disk_cache_gb": 3,
+    })
+
+    assert response.status_code == 409
+    assert "Nieznane zmiany" in response.json()["detail"]
+    assert server.state_snapshot()["w4a8_resource_settings"] == original
 
 
 def test_w4a8_resource_settings_reject_out_of_range_budgets(monkeypatch):
@@ -124,9 +161,13 @@ def test_w4a8_resource_settings_reject_out_of_range_budgets(monkeypatch):
 
     vram = client.put("/api/drama3/w4a8/resources", json={"vram_cache_gb": 24, "ram_budget_gb": 32})
     ram = client.put("/api/drama3/w4a8/resources", json={"vram_cache_gb": 18, "ram_budget_gb": 0})
+    disk = client.put("/api/drama3/w4a8/resources", json={
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "disk_cache", "disk_cache_gb": 0,
+    })
 
     assert vram.status_code == 400
     assert ram.status_code == 400
+    assert disk.status_code == 400
 
 
 def test_w4a8_resource_settings_reject_unsupported_storage_mode(monkeypatch):
@@ -147,7 +188,7 @@ def test_w4a8_resource_settings_migrate_legacy_disk_mmap_state():
         "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "disk_mmap",
     })
 
-    assert settings == {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pageable_ram"}
+    assert settings == {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pageable_ram", "disk_cache_gb": 4}
 
 
 def test_w4a8_resource_settings_are_passed_to_runtime_loader(monkeypatch):
@@ -312,6 +353,19 @@ def test_w4a8_prompt_shares_loader_codec_and_reference_between_lines(tmp_path, m
     assert sum(node["class_type"] == "SaveAudio" for node in prompt.values()) == 2
     assert set(save_nodes) == {"line-1", "line-2"}
     assert set(output_prefixes) == {"line-1", "line-2"}
+
+
+def test_w4a8_disk_mode_passes_disk_cache_settings_to_loader(tmp_path):
+    adapter = Drama3W4A8Adapter(tmp_path, resource_settings={
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "disk_cache", "disk_cache_gb": 3,
+    })
+    prompt, _save_nodes, _output_prefixes = adapter._build_prompt([])
+
+    loader = next(node for node in prompt.values() if node["class_type"] == "Drama3Loader")
+    assert loader["inputs"]["experts"] == "in RAM"
+    assert loader["inputs"]["disk_experts"] is True
+    assert loader["inputs"]["disk_cache_gb"] == 3.0
+    assert loader["inputs"]["pin_experts"] is False
 
 
 def test_w4a8_batches_four_real_lines_in_one_workflow_and_maps_each_output(monkeypatch, tmp_path):

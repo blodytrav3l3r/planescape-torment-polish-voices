@@ -79,7 +79,7 @@ from app.drama3_runtime import (
     normalize_drama3_settings,
 )
 from app.drama3_w4a8_runtime import (
-    Drama3W4A8Adapter, W4A8_ENGINE_ID, inspect_w4a8, move_w4a8_models,
+    Drama3W4A8Adapter, W4A8_ENGINE_ID, inspect_w4a8, install_w4a8_disk_patch, move_w4a8_models,
     normalize_w4a8_resource_settings,
 )
 from app.voxcpm2_lora import VOXCPM2_LORA_MAX_BYTES, import_voxcpm2_lora_archive, inspect_voxcpm2_lora_adapter, remove_voxcpm2_lora_adapter, remove_voxcpm2_lora_adapter_store, validate_voxcpm2_adapter_store
@@ -10743,6 +10743,8 @@ def w4a8_resource_settings_response(settings: dict[str, Any]) -> dict[str, Any]:
         **settings,
         "ram_budget_enforced": False,
         "ram_budget_message": "Budżet RAM jest celem informacyjnym. Wyłączenie pinowania pozwala systemowi stronicować pamięć, ale cały bank ekspertów nadal jest ładowany do RAM; nie ma twardego limitu ani cache'u RAM.",
+        "disk_cache_enforced": settings["storage_mode"] == "disk_cache",
+        "disk_cache_message": "Tryb dyskowy używa odczytu ekspertów z pliku i ograniczonego cache'u RAM; system może dodatkowo buforować odczyty.",
         "vram_cache_message": "VRAM określa limit cache ekspertów w runtime, nie całkowity limit użycia GPU.",
     }
 
@@ -10769,6 +10771,11 @@ def update_w4a8_resource_settings(payload: dict[str, Any] = Body(...)) -> dict[s
                 set_model_status("unloading", engine_id=W4A8_ENGINE_ID)
                 release_tts_model()
                 set_model_status("unloaded", engine_id=W4A8_ENGINE_ID, loaded_at=None, device=None, last_error=None)
+            if settings["storage_mode"] == "disk_cache":
+                try:
+                    install_w4a8_disk_patch(ROOT)
+                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    raise HTTPException(status_code=409, detail=f"Nie można włączyć trybu dyskowego W4A8: {error}") from error
             update_state(lambda current: {**current, "w4a8_resource_settings": settings})
         finally:
             GENERATION_LOCK.release()

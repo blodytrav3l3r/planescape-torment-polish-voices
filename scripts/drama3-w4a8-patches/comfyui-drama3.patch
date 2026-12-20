@@ -1,0 +1,186 @@
+diff --git a/drama3/loader.py b/drama3/loader.py
+index 77ecccf..bb40b52 100644
+--- a/drama3/loader.py
++++ b/drama3/loader.py
+@@ -103,12 +103,15 @@ def auto_split(model, first_device, second_device):
+     return best[1]
+ 
+ 
+-def load_drama3(path, second_device=None, split=0, experts_in_ram=False, expert_cache_gb=0.0, pin_experts=True):
++def load_drama3(path, second_device=None, split=0, experts_in_ram=False, expert_cache_gb=0.0, pin_experts=True,
++                disk_experts=False, disk_cache_gb=4.0):
+     state, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
+     if not metadata or "drama3_config" not in metadata:
+         raise ValueError(f"{os.path.basename(path)} is not a converted Drama 3 file (tools/convert.py model)")
+     config = parse_config(json.loads(metadata["drama3_config"]))
+     config.fp8_experts = metadata.get("drama3_format") == "fp8"
++    if disk_experts and metadata.get("drama3_format") != "w4a8":
++        raise ValueError("Disk expert caching is supported only for W4A8 Drama 3 checkpoints")
+     line_head = state.pop(LINE_HEAD_KEY) if LINE_HEAD_KEY in state else comfy.utils.load_torch_file(LINE_HEAD_PATH)["weight"]
+     quant_config = comfy.utils.detect_layer_quantization(state, "")
+     dtype = torch.bfloat16
+@@ -123,13 +126,19 @@ def load_drama3(path, second_device=None, split=0, experts_in_ram=False, expert_
+     if result.unexpected_keys or result.missing_keys:
+         raise ValueError(f"Drama 3 checkpoint keys: unexpected {result.unexpected_keys[:6]}, missing {result.missing_keys[:6]}")
+     experts = None
+-    if experts_in_ram:
+-        experts = ExpertStore(int(expert_cache_gb * 1024 ** 3), pin_experts)
++    if experts_in_ram or disk_experts:
++        if disk_experts and not patcher.is_dynamic():
++            raise RuntimeError("Disk expert mode requires dynamic safetensors loading to preserve file-backed expert weights")
++        experts = ExpertStore(int(expert_cache_gb * 1024 ** 3), pin_experts and not disk_experts,
++                              int(disk_cache_gb * 1024 ** 3) if disk_experts else 0)
+         for layer in model.model.layers:
+             layer.mlp.experts = experts.add(layer.mlp.experts)
+         model.model.embed_tokens = HostEmbedding(model.model.embed_tokens)
+         model.evictable = []
+-        if pin_experts:
++        if disk_experts:
++            logging.info("Drama 3 W4A8: file-backed experts, bounded %.1f GiB pageable host cache, VRAM cache %.1f GiB.",
++                         disk_cache_gb, expert_cache_gb)
++        elif pin_experts:
+             logging.info("Drama 3: %d GB of experts pinned in host memory.",
+                          sum(t.nbytes for banks in experts.banks for bank in banks for t in bank.fields.values()) // 1024 ** 3)
+         else:
+diff --git a/drama3/offload.py b/drama3/offload.py
+index e2efce9..808211d 100644
+--- a/drama3/offload.py
++++ b/drama3/offload.py
+@@ -24,6 +24,7 @@ import comfy.model_management
+ import comfy.ops
+ from comfy.quant_ops import QuantizedTensor
+ from . import kernels
++from .expert_cache import DiskExpertCache
+ 
+ # VRAM a generation needs besides the model and the cache: a prompt's pass and the KV caches grow with the rows
+ # (0.29 MiB per row on prompts of 200 to 3,900 rows), on top of the kernels' and graphs' own memory
+@@ -205,15 +206,19 @@ class HostBank:
+ 
+     kernel = None
+ 
+-    def __init__(self, num_experts, fields, pin):
++    def __init__(self, num_experts, fields, pin, disk_cache=None, bank_key=None):
+         self.num_experts = num_experts
+-        self.fields = {n: pinned(t, pin) for n, t in fields.items()}
++        self.disk_cache = disk_cache
++        self.bank_key = bank_key
++        self.fields = fields if disk_cache is not None else {n: pinned(t, pin) for n, t in fields.items()}
+ 
+     def rows(self, name):
+         return self.fields[name].shape[0] // self.num_experts
+ 
+     def take(self, fields, first, last):
+         """Experts [first, last) of `fields`, host or device, laid out like this bank's."""
++        if self.disk_cache is not None and fields is self.fields:
++            return self.disk_cache.take(self.bank_key, fields, self.num_experts, first, last)
+         return {n: t[first * self.rows(n):last * self.rows(n)] for n, t in fields.items()}
+ 
+     def to_device(self, first, last, device):
+@@ -223,12 +228,12 @@ class HostBank:
+ class QuantHostBank(HostBank):
+     """A flat `comfy.ops.MoEExperts` bank (int8 ConvRot, W4A8, W6A8); its experts run as QuantizedTensors."""
+ 
+-    def __init__(self, module, pin):
++    def __init__(self, module, pin, disk_cache=None, bank_key=None):
+         weight = module.weight
+         if not isinstance(weight, QuantizedTensor) or weight._qdata.ndim != 2:
+             raise ValueError("Drama 3 keeps only flat quantized or FP8 expert banks in host memory")
+         fields = per_row_fields(weight)
+-        super().__init__(module.num_experts, fields, pin)
++        super().__init__(module.num_experts, fields, pin, disk_cache, bank_key)
+         self.shared = {n: v for n, v in tensor_fields(weight).items() if n not in fields}
+         self.shared_on = {}
+         self.layout, self.params, self.in_features = weight._layout_cls, weight._params, weight._params.orig_shape[-1]
+@@ -236,7 +241,8 @@ class QuantHostBank(HostBank):
+         if found is not None:
+             self.kernel = found[0]
+             # the CPU's matmul takes its scales in the input's dtype
+-            self.scale_bf16 = self.fields["scale"].view(-1).to(torch.bfloat16)
++            if self.disk_cache is None:
++                self.scale_bf16 = self.fields["scale"].view(-1).to(torch.bfloat16)
+ 
+     def codebook(self, device):
+         """The bank's 4-bit codebook on `device` (W4A8), else None."""
+@@ -245,8 +251,10 @@ class QuantHostBank(HostBank):
+     def cpu_linear(self, x, expert):
+         """Rows x [M, K] (bfloat16, rotated) through int8 expert `expert` on the CPU, from host memory: [M, N]."""
+         rows = self.rows("_qdata")
++        scale = (self.fields["scale"][expert * rows:(expert + 1) * rows].view(-1).to(torch.bfloat16)
++                 if self.disk_cache is not None else self.scale_bf16[expert * rows:(expert + 1) * rows])
+         return torch._weight_int8pack_mm(x, self.fields["_qdata"][expert * rows:(expert + 1) * rows],
+-                                         self.scale_bf16[expert * rows:(expert + 1) * rows])
++                                         scale)
+ 
+     def _shared(self, device):
+         # a CPU codebook would send every W4A8 matmul down comfy_kitchen's eager path
+@@ -300,13 +308,14 @@ class CpuSide:
+ 
+ 
+ class ExpertStore:
+-    def __init__(self, cache_bytes, pin):
++    def __init__(self, cache_bytes, pin, disk_cache_bytes=0):
+         """`cache_bytes` 0 sizes the expert cache to the VRAM free when a generation starts. `pin` keeps the banks in
+         pinned host memory, which is what lets the kernels read them from a decode step."""
+         self.banks = []
+         self.cache = None
+         self.cache_bytes = cache_bytes
+         self.pin = pin
++        self.disk_cache = DiskExpertCache(disk_cache_bytes) if disk_cache_bytes else None
+         # set per generation: decode runs the kernels, never waiting on the host
+         self.sync_free = False
+         self.cpu = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="drama3-experts")
+@@ -322,11 +331,13 @@ class ExpertStore:
+ 
+     def add(self, experts):
+         """Take a layer's experts into host memory; returns the module that replaces them in the model."""
++        layer = len(self.banks)
+         if isinstance(experts, FP8Experts):
+             banks = (FP8HostBank(experts.gate_up_weight, experts.gate_up_scale, self.pin),
+                      FP8HostBank(experts.down_weight, experts.down_scale, self.pin))
+         else:
+-            banks = (QuantHostBank(experts.gate_up_proj, self.pin), QuantHostBank(experts.down_proj, self.pin))
++            banks = (QuantHostBank(experts.gate_up_proj, self.pin, self.disk_cache, (layer, "gate_up")),
++                     QuantHostBank(experts.down_proj, self.pin, self.disk_cache, (layer, "down")))
+         self.banks.append(banks)
+         return OffloadedExperts(self, len(self.banks) - 1)
+ 
+@@ -377,6 +388,8 @@ class ExpertStore:
+             yield
+         finally:
+             self.cache.report()
++            if self.disk_cache is not None:
++                self.disk_cache.report()
+             self.cache = None
+             self.sync_free = False
+             self.cpu_experts = False
+diff --git a/nodes.py b/nodes.py
+index 22f85ad..2e2c4d6 100644
+--- a/nodes.py
++++ b/nodes.py
+@@ -98,19 +98,24 @@ class Drama3Loader(io.ComfyNode):
+                                          "`lines_at_once` need. Off, a cache miss copies its expert to the VRAM instead, and those two "
+                                          "stay off. Costs the file's size in locked system RAM while the model is loaded; ComfyUI's "
+                                          "--disable-pinned-memory does not decide it, this input does."),
++                io.Boolean.Input("disk_experts", default=False, advanced=True,
++                                 tooltip="Keep expert weights file-backed and fetch only requested experts into a bounded host cache."),
++                io.Float.Input("disk_cache_gb", default=4.0, min=1.0, max=16.0, step=1.0, advanced=True,
++                               tooltip="Maximum host cache for experts read from the safetensors checkpoint."),
+             ],
+             outputs=[Drama3Model.Output()],
+         )
+ 
+     @classmethod
+     def execute(cls, model_name, experts="in RAM", expert_cache_gb=0.0, second_gpu="none", split_layer=0,
+-                pin_experts=True) -> io.NodeOutput:
++                pin_experts=True, disk_experts=False, disk_cache_gb=4.0) -> io.NodeOutput:
+         path = folder_paths.get_full_path_or_raise("diffusion_models", model_name)
+         second = None if second_gpu == "none" else torch.device(second_gpu)
+         if second is not None and second == comfy.model_management.get_torch_device():
+             raise ValueError(f"Drama 3: the second GPU must differ from ComfyUI's main device {second}")
+         return io.NodeOutput(load_drama3(path, second, split_layer, experts_in_ram=experts == "in RAM",
+-                                         expert_cache_gb=expert_cache_gb, pin_experts=pin_experts))
++                                         expert_cache_gb=expert_cache_gb, pin_experts=pin_experts,
++                                         disk_experts=disk_experts, disk_cache_gb=disk_cache_gb))
+ 
+ 
+ class Drama3CodecLoader(io.ComfyNode):
