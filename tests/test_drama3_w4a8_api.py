@@ -119,6 +119,7 @@ def test_w4a8_resource_budget_settings_are_persisted_and_explain_ram_limit(monke
 
 
 def test_w4a8_disk_cache_mode_persists_bounded_ram_cache_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "install_w4a8_disk_patch", lambda _root: None)
     monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "w4a8_resource_settings": {
         "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram", "disk_cache_gb": 4,
     }})
