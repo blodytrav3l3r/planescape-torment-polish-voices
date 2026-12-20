@@ -26,8 +26,8 @@
     <link rel="preload" href="./assets/fonts/Cinzel-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="preload" href="./assets/fonts/CrimsonPro-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="icon" href="./assets/sigil-voices-mark.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="./styles.css?v=1.0.6">
-    <script src="./site.js?v=1.0.6" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=1.0.7">
+    <script src="./site.js?v=1.0.7" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main" data-i18n="skipLink">Przejdź do treści</a>
@@ -63,9 +63,9 @@
           <h1 id="hero-title" data-i18n="heroTitle">Każdy głos<br>ma <em>swoją historię.</em></h1>
           <p class="hero-lede" data-i18n="heroLede">Polskie nagrania do <i>Planescape: Torment Enhanced Edition</i> — tworzone z myślą o świecie, w którym każde słowo zostaje na dłużej.</p>
           <div class="hero-actions">
-            <a class="button button-gold" href="#projekt" data-i18n="heroPrimary">Odkryj projekt</a>
-            <a class="button button-quiet" href="#pracownia" data-i18n="heroSecondary">Zobacz pracownię audio</a>
-            <a class="button button-outline" data-link="nexus" href="https://www.nexusmods.com/planescapetormentenhancededition/mods/28" target="_blank" rel="noopener noreferrer"><span data-i18n="heroNexus">Strona projektu na Nexus Mods</span><span aria-hidden="true">↗</span></a>
+            <a class="button button-gold" href="#mod" data-i18n="heroPrimary">Pobierz mod 0.1.1</a>
+            <a class="button button-quiet" href="#probki-audio" data-i18n="heroSecondary">Posłuchaj próbek</a>
+            <a class="button button-outline" href="#pracownia" data-i18n="heroNexus">Poznaj Voice Studio</a>
           </div>
           <a class="report-quicklink" href="#zglos-blad"><span data-i18n="reportQuickLink">Chcesz zgłosić problem?</span> <span aria-hidden="true">↗</span></a>
           <div class="hero-note"><span class="note-seal" aria-hidden="true">✦</span><span data-i18n="fanDisclaimer">Fanowska inicjatywa dla polskiej wersji gry.<br>Niepowiązana z właścicielami praw do <i>Planescape: Torment</i>.</span></div>
@@ -139,6 +139,7 @@
             <div class="release-step"><span class="step-mark">I</span><div><small data-i18n="stageOneLabel">ETAP 01</small><strong data-i18n="stageOneTitle">14 303 polskie kwestie</strong><p data-i18n="stageOneBody">Nagrania są gotowe do pobrania w paczce 0.1.1.</p></div><span class="step-state" data-i18n="stageOneStatus">GOTOWE</span></div>
             <div class="release-step"><span class="step-mark">II</span><div><small data-i18n="stageTwoLabel">ETAP 02</small><strong data-i18n="stageTwoTitle">Instalator WeiDU</strong><p data-i18n="stageTwoBody">Wybierz grupy głosów podczas instalacji moda.</p></div><span class="step-state" data-i18n="stageTwoStatus">GOTOWE</span></div>
             <div class="release-step"><span class="step-mark">III</span><div><small data-i18n="stageThreeLabel">ETAP 03</small><strong data-i18n="stageThreeTitle">GitHub Releases</strong><p data-i18n="stageThreeBody">Pełny mod 0.1.1 można pobrać bezpośrednio z GitHuba.</p></div><span class="step-state" data-i18n="stageThreeStatus">OPUBLIKOWANO</span></div>
+            <div class="release-step"><span class="step-mark">IV</span><div><small data-i18n="stageFourLabel">ETAP 04</small><strong data-i18n="stageFourTitle">Poprawki i kolejne wydania</strong><p data-i18n="stageFourBody">Zgłoszenia graczy pomogą dopracować nagrania i przygotować aktualizacje.</p></div><span class="step-state" data-i18n="stageFourStatus">W TOKU</span></div>
           </div>
         </div>
       </section>
@@ -181,7 +182,7 @@
         <div class="section-kicker" data-i18n="galleryKicker">04 <span>·</span> MIGAWKI Z SIGIL</div>
         <div class="media-heading">
           <h2 id="gallery-title" data-i18n="galleryTitle">Świat i <em>pracownia głosów.</em></h2>
-          <p data-i18n="galleryBody">Zobacz grafikę projektu oraz pełne widoki Voice Studio w polskiej i angielskiej wersji interfejsu.</p>
+          <p data-i18n="galleryBody">Wybrane sceny z Planescape: Torment: Enhanced Edition.</p>
         </div>
         <div class="screenshot-grid" role="group" aria-label="Grafiki projektu i Voice Studio" data-i18n-aria-label="galleryLabel">
           <figure class="screenshot-card">
@@ -207,17 +208,7 @@
             <p data-i18n="videoBody">Zobacz materiał o projekcie pełnego polskiego audio do Planescape: Torment.</p>
           </div>
           <div class="video-frame" id="youtubeFrame" role="group" aria-labelledby="video-title">
-            <div class="video-placeholder" id="youtubePlaceholder">
-              <a class="video-preview-link" href="https://www.youtube.com/watch?v=Qybq_vJH6fc" target="_blank" rel="noopener noreferrer" aria-label="Obejrzyj film na YouTube" data-i18n-aria-label="videoFallbackLink">
-                <img src="https://i.ytimg.com/vi/Qybq_vJH6fc/maxresdefault.jpg" alt="" width="480" height="360" loading="lazy" decoding="async">
-                <span class="video-preview-play" aria-hidden="true">▶</span>
-              </a>
-              <div class="video-fallback-copy">
-                <strong data-i18n="videoFallbackTitle">Film o polskim audio</strong>
-                <span class="video-fallback-body" data-i18n="videoFallbackBody">Jeśli odtwarzanie w tym oknie jest niedostępne, obejrzyj film na YouTube.</span>
-                <a class="button button-outline" href="https://www.youtube.com/watch?v=Qybq_vJH6fc" target="_blank" rel="noopener noreferrer" data-i18n="videoFallbackLink">Obejrzyj na YouTube</a>
-              </div>
-            </div>
+            <iframe src="https://www.youtube-nocookie.com/embed/Qybq_vJH6fc?rel=0" title="Film o polskim audio do Planescape: Torment" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
           </div>
         </div>
       </section>
@@ -383,7 +374,7 @@
         <p data-i18n="footerDisclaimer"><i>Planescape: Torment</i> jest znakiem i własnością jego właścicieli. Ta niezależna inicjatywa fanowska nie jest z nimi powiązana ani przez nich wspierana.</p>
         <a class="footer-github" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="footerGithub">GitHub</span> <span aria-hidden="true">↗</span></a>
       </div>
-      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span class="footer-version"><span data-i18n="footerVersionLabel">Wersja strony</span> <span id="siteVersion">1.0.6</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
+      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span class="footer-version"><span data-i18n="footerVersionLabel">Wersja strony</span> <span id="siteVersion">1.0.7</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
     </footer>
 
     <div class="quick-nav is-visible" id="quickNav">

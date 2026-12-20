@@ -32,9 +32,9 @@ const copy = {
     heroEyebrow: "NIEKOŃCZĄCA SIĘ OPOWIEŚĆ · POLSKI PROJEKT FANOWSKI",
     heroTitle: "Każdy głos<br>ma <em>swoją historię.</em>",
     heroLede: "Polskie nagrania do <i>Planescape: Torment Enhanced Edition</i> — tworzone z myślą o świecie, w którym każde słowo zostaje na dłużej.",
-    heroPrimary: "Odkryj projekt",
-    heroSecondary: "Zobacz pracownię audio",
-    heroNexus: "Strona projektu na Nexus Mods",
+    heroPrimary: "Pobierz mod 0.1.1",
+    heroSecondary: "Posłuchaj próbek",
+    heroNexus: "Poznaj Voice Studio",
     reportQuickLink: "Chcesz zgłosić problem?",
     fanDisclaimer: "Fanowska inicjatywa dla polskiej wersji gry.<br>Niepowiązana z właścicielami praw do <i>Planescape: Torment</i>.",
     scrollCue: "POZNAJ OPOWIEŚĆ",
@@ -71,7 +71,7 @@ const copy = {
     studioNote: "Narzędzie uruchamia się lokalnie na komputerze twórcy. Nie jest częścią strony internetowej.",
     galleryKicker: "04 <span>·</span> MIGAWKI Z SIGIL",
     galleryTitle: "Świat i <em>pracownia głosów.</em>",
-    galleryBody: "Wędrówka, rozmowa i walka — trzy kadry z gry, która zainspirowała projekt polskiego audio.",
+    galleryBody: "Wybrane sceny z Planescape: Torment: Enhanced Edition.",
     galleryLabel: "Zrzuty z Planescape: Torment Enhanced Edition",
     galleryArtAlt: "Drużyna przechodzi obok ognistej kuźni w Planescape: Torment EE",
     galleryDialogueAlt: "Okno dialogu z Dustmanem w Planescape: Torment EE",
@@ -156,6 +156,10 @@ const copy = {
     stageThreeTitle: "GitHub Releases",
     stageThreeBody: "Pełny mod 0.1.1 można pobrać bezpośrednio z GitHuba.",
     stageThreeStatus: "OPUBLIKOWANO",
+    stageFourLabel: "ETAP 04",
+    stageFourTitle: "Poprawki i kolejne wydania",
+    stageFourBody: "Zgłoszenia graczy pomogą dopracować nagrania i przygotować aktualizacje.",
+    stageFourStatus: "W TOKU",
     supportKicker: "08 <span>·</span> NIECH OPOWIEŚĆ TRWA",
     supportTitle: "Wspieraj <em>niezależną pracę.</em>",
     supportBody: "Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.",
@@ -217,9 +221,9 @@ const copy = {
     heroEyebrow: "AN ENDLESS STORY · POLISH FAN PROJECT",
     heroTitle: "Every voice<br>has a <em>story.</em>",
     heroLede: "Polish recordings for <i>Planescape: Torment Enhanced Edition</i> — made for a world where every word lingers.",
-    heroPrimary: "Explore the project",
-    heroSecondary: "Visit the audio studio",
-    heroNexus: "Project page on Nexus Mods",
+    heroPrimary: "Download mod 0.1.1",
+    heroSecondary: "Listen to samples",
+    heroNexus: "Explore Voice Studio",
     reportQuickLink: "Want to report a problem?",
     fanDisclaimer: "A fan project for the Polish edition of the game.<br>Not affiliated with the rights holders of <i>Planescape: Torment</i>.",
     scrollCue: "DISCOVER THE STORY",
@@ -256,7 +260,7 @@ const copy = {
     studioNote: "The tool runs locally on the creator’s computer. It is not part of this website.",
     galleryKicker: "04 <span>·</span> GLIMPSES OF SIGIL",
     galleryTitle: "The world and <em>the voice studio.</em>",
-    galleryBody: "Exploration, conversation, and combat — three moments from the game that inspired this Polish audio project.",
+    galleryBody: "Selected scenes from Planescape: Torment: Enhanced Edition.",
     galleryLabel: "Planescape: Torment game screenshots",
     galleryArtAlt: "The party passes an infernal forge in Planescape: Torment EE",
     galleryDialogueAlt: "A dialogue window with the Dustman in Planescape: Torment EE",
@@ -341,6 +345,10 @@ const copy = {
     stageThreeTitle: "GitHub Releases",
     stageThreeBody: "Download the complete 0.1.1 mod directly from GitHub.",
     stageThreeStatus: "PUBLISHED",
+    stageFourLabel: "STAGE 04",
+    stageFourTitle: "Fixes and future releases",
+    stageFourBody: "Player feedback will help refine the recordings and guide updates.",
+    stageFourStatus: "IN PROGRESS",
     supportKicker: "08 <span>·</span> KEEP THE STORY ALIVE",
     supportTitle: "Support <em>independent work.</em>",
     supportBody: "If you’d like to help the project grow, you can support the creator through one of these services. Every contribution helps make time for more lines and polish the mod.",
@@ -570,15 +578,16 @@ const applyDisplate = (artworks, showOtherWork = false) => {
 
 const applyVideo = (videoId) => {
   const videoFrame = document.querySelector("#youtubeFrame");
-  const videoPlaceholder = document.querySelector("#youtubePlaceholder");
-
-  if (!videoFrame || !videoPlaceholder || !/^[A-Za-z0-9_-]{11}$/.test(videoId ?? "")) return;
+  if (!videoFrame) return;
 
   const iframe = videoFrame.querySelector("iframe");
   if (iframe) {
     iframe.title = copy[currentLanguage].youtubeTitle;
     return;
   }
+
+  const videoPlaceholder = document.querySelector("#youtubePlaceholder");
+  if (!videoPlaceholder || !/^[A-Za-z0-9_-]{11}$/.test(videoId ?? "")) return;
 
   const previewLink = videoPlaceholder.querySelector(".video-preview-link");
   if (!previewLink || previewLink.dataset.videoLoadBound === "true") return;
