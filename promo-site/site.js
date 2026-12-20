@@ -703,19 +703,14 @@ const initializeHeroAtmosphere = () => {
     context.restore();
   };
 
-  const drawSpark = (spark) => {
-    context.beginPath();
-    context.moveTo(spark.x - spark.speed * .09, spark.y + spark.rise * .06);
-    context.lineTo(spark.x, spark.y);
-    context.lineWidth = .45;
-    context.strokeStyle = "rgba(226,202,150,.11)";
-    context.stroke();
-    const glow = context.createRadialGradient(spark.x, spark.y, 0, spark.x, spark.y, spark.radius * 1.8);
-    glow.addColorStop(0, `rgba(${spark.color},.42)`);
-    glow.addColorStop(.3, `rgba(${spark.color},.12)`);
+  const drawSpark = (spark, timestamp) => {
+    const twinkle = .36 + (Math.sin(timestamp * .003 + spark.phase) + 1) * .19;
+    const glow = context.createRadialGradient(spark.x, spark.y, 0, spark.x, spark.y, spark.radius * 1.7);
+    glow.addColorStop(0, `rgba(${spark.color},${twinkle})`);
+    glow.addColorStop(.32, `rgba(${spark.color},${twinkle * .22})`);
     glow.addColorStop(1, `rgba(${spark.color},0)`);
     context.fillStyle = glow;
-    context.fillRect(spark.x - spark.radius * 1.8, spark.y - spark.radius * 1.8, spark.radius * 3.6, spark.radius * 3.6);
+    context.fillRect(spark.x - spark.radius * 1.7, spark.y - spark.radius * 1.7, spark.radius * 3.4, spark.radius * 3.4);
   };
 
   const drawFrame = (timestamp, delta) => {
@@ -744,7 +739,7 @@ const initializeHeroAtmosphere = () => {
         y = height * (.55 + (spark.phase % 1) * .25);
       }
       const next = { ...spark, x, y };
-      drawSpark(next);
+      drawSpark(next, timestamp);
       return next;
     });
     context.globalCompositeOperation = "source-over";
@@ -773,12 +768,12 @@ const initializeHeroAtmosphere = () => {
       color: ["201,169,111", "128,107,159", "166,78,50", "92,111,101"][index % 4]
     }));
     wisps = wisps.map((wisp) => ({ ...wisp, y: wisp.baseY - wisp.rise * wisp.age + Math.sin(wisp.phase) * wisp.turbulence }));
-    sparks = Array.from({ length: 26 }, (_, index) => ({
+    sparks = Array.from({ length: 20 }, (_, index) => ({
       x: random(0, bounds.width),
       y: random(bounds.height * .45, bounds.height * .86),
       speed: random(25, 70),
       rise: random(25, 58),
-      radius: random(.55, 1.05),
+      radius: random(.5, .9),
       phase: index * .83,
       color: index % 4 === 0 ? "166,78,50" : "226,202,150"
     }));
