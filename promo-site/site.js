@@ -27,7 +27,7 @@ const copy = {
     languageLabel: "Wybór języka",
     menuOpenLabel: "Otwórz menu nawigacji",
     menuCloseLabel: "Zamknij menu nawigacji",
-    navCta: "Poznaj projekt",
+    navCta: "Pobierz mod",
     heroImageAlt: "Malarska panorama Sigil z kamiennymi mostami i samotnym wędrowcem o zmierzchu",
     heroEyebrow: "NIEKOŃCZĄCA SIĘ OPOWIEŚĆ · POLSKI PROJEKT FANOWSKI",
     heroTitle: "Każdy głos<br>ma <em>swoją historię.</em>",
@@ -54,7 +54,7 @@ const copy = {
     featureVoiceTitle: "Głosy postaci",
     featureVoiceBody: "Pracownia pomaga dobierać i oceniać próbki głosowe.",
     featureModTitle: "Mod WeiDU",
-    featureModBody: "Docelowo łatwy w instalacji dodatek do wersji Enhanced Edition.",
+    featureModBody: "Bezpłatny, odwracalny instalator dla Planescape: Torment EE.",
     studioArtLabel: "PRACOWNIA GŁOSÓW",
     studioArtCaption: "Tekst. Postać. Brzmienie.",
     studioScreenshotAlt: "Zrzut Voice Studio w polskiej wersji interfejsu — postęp nagrań, silnik audio i widok dialogów.",
@@ -70,14 +70,15 @@ const copy = {
     studioLink: "Pracownia audio i instrukcja",
     studioNote: "Narzędzie uruchamia się lokalnie na komputerze twórcy. Nie jest częścią strony internetowej.",
     galleryKicker: "04 <span>·</span> MIGAWKI Z SIGIL",
-    galleryTitle: "Świat, który<br><em>warto zobaczyć.</em>",
-    galleryBody: "Zrzuty ekranu pokażą grę, polskie kwestie i gotowe brzmienie moda. Wybierz kadry, które najlepiej oddają atmosferę tej opowieści.",
-    galleryLabel: "Galeria zrzutów ekranu",
-    screenshotAlt: "Zrzut ekranu z polskiego moda do Planescape: Torment",
-    screenshotPending: "Miejsce na zrzut ekranu",
-    screenshotCaptionOne: "Sigil i jego mieszkańcy",
-    screenshotCaptionTwo: "Rozmowy między planami",
-    screenshotCaptionThree: "Głosy w świecie gry",
+    galleryTitle: "Świat i <em>pracownia głosów.</em>",
+    galleryBody: "Zobacz grafikę projektu oraz pełne widoki Voice Studio w polskiej i angielskiej wersji interfejsu.",
+    galleryLabel: "Grafika projektu i zrzuty Voice Studio",
+    galleryArtAlt: "Artystyczna panorama Sigil z kamiennymi mostami i samotnym wędrowcem",
+    galleryStudioPlAlt: "Pełny pulpit Voice Studio w polskiej wersji językowej",
+    galleryStudioEnAlt: "Pełny pulpit Voice Studio w angielskiej wersji językowej",
+    screenshotCaptionOne: "Grafika projektu — panorama Sigil",
+    screenshotCaptionTwo: "Voice Studio — polski interfejs",
+    screenshotCaptionThree: "Voice Studio — angielski interfejs",
     videoKicker: "05 <span>·</span> ZOBACZ I POSŁUCHAJ",
     videoTitle: "Opowieść<br><em>w ruchu.</em>",
     videoBody: "Zobacz materiał o projekcie pełnego polskiego audio do Planescape: Torment.",
@@ -130,7 +131,7 @@ const copy = {
     releaseStatus: "WYDANIE 0.1.1 · POBIERANIE Z GITHUB",
     releaseTitle: "Ścieżka do<br><em>nowego brzmienia.</em>",
     releaseBody: "Pobierz bezpłatny mod fanowski 0.1.1 z GitHub Releases. Pobieranie na Nexus Mods jest obecnie niedostępne.",
-    downloadButton: "Pobierz mod 0.1.1",
+    downloadButton: "Pobierz mod z GitHuba · 0.1.1",
     nexusButton: "Strona na Nexus Mods · pobieranie niedostępne",
     releaseFileDetailsLabel: "Dane pliku do pobrania",
     fileSizeLabel: "Rozmiar pliku",
@@ -211,7 +212,7 @@ const copy = {
     languageLabel: "Choose language",
     menuOpenLabel: "Open navigation menu",
     menuCloseLabel: "Close navigation menu",
-    navCta: "Explore the project",
+    navCta: "Download the mod",
     heroImageAlt: "Painterly panorama of Sigil with stone bridges and a lone wanderer at dusk",
     heroEyebrow: "AN ENDLESS STORY · POLISH FAN PROJECT",
     heroTitle: "Every voice<br>has a <em>story.</em>",
@@ -238,7 +239,7 @@ const copy = {
     featureVoiceTitle: "Character voices",
     featureVoiceBody: "The studio helps match and review voice samples.",
     featureModTitle: "WeiDU mod",
-    featureModBody: "The goal is an easy-to-install add-on for the Enhanced Edition.",
+    featureModBody: "A free, reversible installer for Planescape: Torment EE.",
     studioArtLabel: "VOICE STUDIO",
     studioArtCaption: "Text. Character. Voice.",
     studioScreenshotAlt: "Voice Studio screenshot in English — recording progress, audio engine and dialogue view.",
@@ -254,14 +255,15 @@ const copy = {
     studioLink: "Audio studio code and setup guide",
     studioNote: "The tool runs locally on the creator’s computer. It is not part of this website.",
     galleryKicker: "04 <span>·</span> GLIMPSES OF SIGIL",
-    galleryTitle: "A world<br><em>worth seeing.</em>",
-    galleryBody: "Screenshots will show the game, its Polish dialogue, and the mod in action. Choose scenes that capture the atmosphere of this story.",
-    galleryLabel: "Screenshots gallery",
-    screenshotAlt: "Screenshot from the Polish Planescape: Torment mod",
-    screenshotPending: "Screenshot slot",
-    screenshotCaptionOne: "Sigil and its inhabitants",
-    screenshotCaptionTwo: "Conversations across the planes",
-    screenshotCaptionThree: "Voices inside the game world",
+    galleryTitle: "The world and <em>the voice studio.</em>",
+    galleryBody: "See project artwork and full Voice Studio views in Polish and English.",
+    galleryLabel: "Project artwork and Voice Studio screenshots",
+    galleryArtAlt: "Artistic panorama of Sigil with stone bridges and a lone wanderer",
+    galleryStudioPlAlt: "Full Voice Studio dashboard in Polish",
+    galleryStudioEnAlt: "Full Voice Studio dashboard in English",
+    screenshotCaptionOne: "Project artwork — panorama of Sigil",
+    screenshotCaptionTwo: "Voice Studio — Polish interface",
+    screenshotCaptionThree: "Voice Studio — English interface",
     videoKicker: "05 <span>·</span> WATCH AND LISTEN",
     videoTitle: "The story<br><em>in motion.</em>",
     videoBody: "Watch a feature about the full Polish audio project for Planescape: Torment.",
@@ -314,7 +316,7 @@ const copy = {
     releaseStatus: "RELEASE 0.1.1 · DOWNLOAD ON GITHUB",
     releaseTitle: "The path to<br><em>a new sound.</em>",
     releaseBody: "Download the free fan-made mod 0.1.1 from GitHub Releases. Downloads on Nexus Mods are currently unavailable.",
-    downloadButton: "Download mod 0.1.1",
+    downloadButton: "Download mod from GitHub · 0.1.1",
     nexusButton: "Nexus Mods page · downloads unavailable",
     releaseFileDetailsLabel: "Download file details",
     fileSizeLabel: "File size",
@@ -396,12 +398,7 @@ const setQuickNavOpen = (isOpen) => {
   quickNavMenu.inert = !isOpen;
 };
 
-quickNavToggle?.addEventListener("click", (event) => {
-  if (quickNavHover.matches && event.detail > 0) {
-    setQuickNavOpen(true);
-    return;
-  }
-
+quickNavToggle?.addEventListener("click", () => {
   const isExpanded = quickNavToggle.getAttribute("aria-expanded") === "true";
   setQuickNavOpen(!isExpanded);
 });
@@ -575,20 +572,30 @@ const applyVideo = (videoId) => {
   const videoFrame = document.querySelector("#youtubeFrame");
   const videoPlaceholder = document.querySelector("#youtubePlaceholder");
 
-  if (videoFrame && videoPlaceholder && /^[A-Za-z0-9_-]{11}$/.test(videoId ?? "")) {
-    let iframe = videoFrame.querySelector("iframe");
-    if (!iframe) {
-      iframe = document.createElement("iframe");
-      iframe.loading = "lazy";
-      iframe.referrerPolicy = "strict-origin-when-cross-origin";
-      iframe.allow = "encrypted-media; picture-in-picture; fullscreen";
-      iframe.allowFullscreen = true;
-      videoFrame.append(iframe);
-      videoPlaceholder.hidden = true;
-    }
-    iframe.src = `https://www.youtube-nocookie.com/embed/${videoId}`;
+  if (!videoFrame || !videoPlaceholder || !/^[A-Za-z0-9_-]{11}$/.test(videoId ?? "")) return;
+
+  const iframe = videoFrame.querySelector("iframe");
+  if (iframe) {
     iframe.title = copy[currentLanguage].youtubeTitle;
+    return;
   }
+
+  const previewLink = videoPlaceholder.querySelector(".video-preview-link");
+  if (!previewLink || previewLink.dataset.videoLoadBound === "true") return;
+  previewLink.dataset.videoLoadBound = "true";
+  previewLink.addEventListener("click", (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const player = document.createElement("iframe");
+    player.loading = "eager";
+    player.referrerPolicy = "strict-origin-when-cross-origin";
+    player.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+    player.allowFullscreen = true;
+    player.title = copy[currentLanguage].youtubeTitle;
+    player.src = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0`;
+    videoFrame.append(player);
+    videoPlaceholder.hidden = true;
+  });
 };
 
 const applyScreenshots = (screenshots) => {
@@ -605,8 +612,9 @@ const applyScreenshots = (screenshots) => {
       image.className = "screenshot-image";
       figure.querySelector(".screenshot-placeholder")?.replaceWith(image);
     }
-    image.src = url;
-    image.alt = localizedValue(entry.alt, copy[currentLanguage].screenshotAlt);
+    if (image.src !== url) image.src = url;
+    const alt = localizedValue(entry.alt, copy[currentLanguage].screenshotAlt);
+    if (image.alt !== alt) image.alt = alt;
 
     const caption = figure.querySelector("figcaption");
     const defaultCaptionKey = ["screenshotCaptionOne", "screenshotCaptionTwo", "screenshotCaptionThree"][index];
@@ -622,9 +630,8 @@ const applyAudioSamples = (audioSamples) => {
 
     const player = card.querySelector("[data-audio-player]");
     if (!player) return;
-    player.src = url;
+    if (player.src !== url) player.src = url;
     player.hidden = false;
-    player.setAttribute("aria-label", copy[currentLanguage].audioPlayerLabel.replace("{title}", card.querySelector("h3")?.textContent ?? ""));
     const emptyState = card.querySelector(".sample-empty");
     if (emptyState) emptyState.hidden = true;
   });
@@ -635,6 +642,15 @@ const applyMedia = (config) => {
   applyScreenshots(Array.isArray(config?.screenshots) ? config.screenshots : []);
   applyAudioSamples(Array.isArray(config?.audioSamples) ? config.audioSamples : []);
   applyDisplate(config?.displateArtworks);
+};
+
+const updateLocalizedMedia = (config) => {
+  applyVideo(config?.youtubeId);
+  applyScreenshots(Array.isArray(config?.screenshots) ? config.screenshots : []);
+  applyAudioSamples(Array.isArray(config?.audioSamples) ? config.audioSamples : []);
+  document.querySelectorAll(".displate-artwork-action").forEach((action) => {
+    action.textContent = copy[currentLanguage].displateArtworkAction;
+  });
 };
 
 const applyLinks = (links) => {
@@ -678,6 +694,10 @@ const setLanguage = (language) => {
   currentLanguage = selectedLanguage;
   document.documentElement.lang = selectedLanguage;
   document.title = strings.documentTitle;
+  const openGraphLocale = document.querySelector("meta[property='og:locale']");
+  const alternateOpenGraphLocale = document.querySelector("meta[property='og:locale:alternate']");
+  if (openGraphLocale) openGraphLocale.content = strings.locale;
+  if (alternateOpenGraphLocale) alternateOpenGraphLocale.content = selectedLanguage === "pl" ? "en_US" : "pl_PL";
   if (menuToggle) menuToggle.setAttribute("aria-label", strings[menuToggle.getAttribute("aria-expanded") === "true" ? "menuCloseLabel" : "menuOpenLabel"]);
   if (quickNavToggle) quickNavToggle.setAttribute("aria-label", strings[quickNavToggle.getAttribute("aria-expanded") === "true" ? "quickNavCloseLabel" : "quickNavOpenLabel"]);
 
@@ -716,18 +736,34 @@ const setLanguage = (language) => {
   });
 
   applyLinks(configuredLinks);
-  applyMedia(siteConfig);
+  updateLocalizedMedia(siteConfig);
 };
 
 document.querySelectorAll("[data-language]").forEach((button) => {
-  button.addEventListener("click", () => setLanguage(button.dataset.language));
+  button.addEventListener("click", () => {
+    const language = button.dataset.language;
+    setLanguage(language);
+    try {
+      localStorage.setItem("sigil-voices-language", language);
+    } catch {
+      // The selected language still works for this page view when storage is unavailable.
+    }
+  });
 });
 
 document.querySelector("#displateShuffle")?.addEventListener("click", () => {
   applyDisplate(siteConfig.displateArtworks, true);
 });
 
-setLanguage("pl");
+let initialLanguage = new URLSearchParams(window.location.search).get("lang");
+if (!copy[initialLanguage]) {
+  try {
+    initialLanguage = localStorage.getItem("sigil-voices-language");
+  } catch {
+    initialLanguage = "pl";
+  }
+}
+setLanguage(initialLanguage);
 
 fetch(configUrl, { credentials: "same-origin", cache: "no-store" })
   .then((response) => response.ok ? response.json() : null)

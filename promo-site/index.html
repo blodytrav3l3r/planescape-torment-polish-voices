@@ -26,8 +26,8 @@
     <link rel="preload" href="./assets/fonts/Cinzel-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="preload" href="./assets/fonts/CrimsonPro-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="icon" href="./assets/sigil-voices-mark.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="./styles.css?v=nexus-hero-link">
-    <script src="./site.js?v=nexus-hero-link" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=1.0.3">
+    <script src="./site.js?v=1.0.3" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main" data-i18n="skipLink">Przejdź do treści</a>
@@ -51,10 +51,10 @@
           <button type="button" data-language="en" aria-pressed="false">EN</button>
         </div>
       </nav>
-      <a class="nav-cta" href="#mod" data-i18n="navCta">Poznaj projekt</a>
+      <a class="nav-cta" href="#mod" data-i18n="navCta">Pobierz mod</a>
     </header>
 
-    <main id="main">
+    <main id="main" tabindex="-1">
       <section class="hero" id="top" aria-labelledby="hero-title">
         <img class="hero-art" src="./assets/torment-inspired-backdrop.webp" alt="Malarska panorama Sigil z kamiennymi mostami i samotnym wędrowcem o zmierzchu" data-i18n-alt="heroImageAlt" fetchpriority="high">
         <div class="hero-shade" aria-hidden="true"></div>
@@ -63,9 +63,9 @@
           <h1 id="hero-title" data-i18n="heroTitle">Każdy głos<br>ma <em>swoją historię.</em></h1>
           <p class="hero-lede" data-i18n="heroLede">Polskie nagrania do <i>Planescape: Torment Enhanced Edition</i> — tworzone z myślą o świecie, w którym każde słowo zostaje na dłużej.</p>
           <div class="hero-actions">
-            <a class="button button-gold" href="#mod" data-i18n="heroPrimary">Odkryj projekt</a>
+            <a class="button button-gold" href="#projekt" data-i18n="heroPrimary">Odkryj projekt</a>
             <a class="button button-quiet" href="#pracownia" data-i18n="heroSecondary">Zobacz pracownię audio</a>
-            <a class="button button-outline" data-link="nexus" href="https://www.nexusmods.com/planescapetormentenhancededition/mods/28" target="_blank" rel="noopener noreferrer"><span data-i18n="heroNexus">Zobacz mod na Nexus Mods</span><span aria-hidden="true">↗</span></a>
+            <a class="button button-outline" data-link="nexus" href="https://www.nexusmods.com/planescapetormentenhancededition/mods/28" target="_blank" rel="noopener noreferrer"><span data-i18n="heroNexus">Strona projektu na Nexus Mods</span><span aria-hidden="true">↗</span></a>
           </div>
           <a class="report-quicklink" href="#zglos-blad"><span data-i18n="reportQuickLink">Chcesz zgłosić problem?</span> <span aria-hidden="true">↗</span></a>
           <div class="hero-note"><span class="note-seal" aria-hidden="true">✦</span><span data-i18n="fanDisclaimer">Fanowska inicjatywa dla polskiej wersji gry.<br>Niepowiązana z właścicielami praw do <i>Planescape: Torment</i>.</span></div>
@@ -91,7 +91,7 @@
             <a class="text-link" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="repositoryLink">Zobacz repozytorium projektu</span> <span aria-hidden="true">↗</span></a>
           </div>
         </div>
-        <div class="feature-strip" aria-label="Założenia projektu" data-i18n-aria-label="featuresLabel">
+        <div class="feature-strip" role="group" aria-label="Założenia projektu" data-i18n-aria-label="featuresLabel">
           <article class="feature">
             <span class="feature-symbol" aria-hidden="true">✧</span>
             <h3 data-i18n="featureTextTitle">Polski tekst</h3>
@@ -118,7 +118,7 @@
             <h2 id="release-title" data-i18n="releaseTitle">Ścieżka do<br><em>nowego brzmienia.</em></h2>
             <p data-i18n="releaseBody">Pobierz bezpłatny mod fanowski 0.1.1 z GitHub Releases. Pobieranie na Nexus Mods jest obecnie niedostępne.</p>
             <div class="release-actions">
-              <a class="button button-gold release-link" data-link="release" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices/releases/tag/v0.1.1" target="_blank" rel="noopener noreferrer"><span data-i18n="downloadButton">Pobierz mod 0.1.1</span> <span aria-hidden="true">↗</span></a>
+              <a class="button button-gold release-link" data-link="release" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices/releases/tag/v0.1.1" target="_blank" rel="noopener noreferrer"><span data-i18n="downloadButton">Pobierz mod z GitHuba · 0.1.1</span> <span aria-hidden="true">↗</span></a>
               <a class="button button-outline release-link" data-link="nexus" href="https://www.nexusmods.com/planescapetormentenhancededition/mods/28" target="_blank" rel="noopener noreferrer"><span data-i18n="nexusButton">Strona na Nexus Mods · pobieranie niedostępne</span> <span aria-hidden="true">↗</span></a>
             </div>
             <dl class="release-file-details" aria-label="Dane pliku do pobrania" data-i18n-aria-label="releaseFileDetailsLabel">
@@ -135,10 +135,10 @@
               </ol>
             </div>
           </div>
-          <div class="release-steps" aria-label="Kolejne etapy projektu" data-i18n-aria-label="releaseStepsLabel">
-            <div class="release-step"><span class="step-mark">I</span><div><small data-i18n="stageOneLabel">ETAP 01</small><strong data-i18n="stageOneTitle">Generowanie głosów AI</strong><p data-i18n="stageOneBody">Lokalna pracownia tworzy i pozwala odsłuchiwać kwestie.</p></div><span class="step-state" data-i18n="stageOneStatus">W TOKU</span></div>
-            <div class="release-step"><span class="step-mark">II</span><div><small data-i18n="stageTwoLabel">ETAP 02</small><strong data-i18n="stageTwoTitle">Pakowanie moda</strong><p data-i18n="stageTwoBody">Odwracalny pakiet WeiDU dla Planescape: Torment EE.</p></div><span class="step-state" data-i18n="stageTwoStatus">W PRZYGOTOWANIU</span></div>
-            <div class="release-step"><span class="step-mark">III</span><div><small data-i18n="stageThreeLabel">ETAP 03</small><strong data-i18n="stageThreeTitle">Publikacja na Nexus Mods</strong><p data-i18n="stageThreeBody">Pliki i instrukcja pojawią się wraz z wydaniem.</p></div><span class="step-state" data-i18n="stageThreeStatus">PO WYDANIU</span></div>
+          <div class="release-steps" role="group" aria-label="Etapy wydania moda" data-i18n-aria-label="releaseStepsLabel">
+            <div class="release-step"><span class="step-mark">I</span><div><small data-i18n="stageOneLabel">ETAP 01</small><strong data-i18n="stageOneTitle">14 303 polskie kwestie</strong><p data-i18n="stageOneBody">Nagrania są gotowe do pobrania w paczce 0.1.1.</p></div><span class="step-state" data-i18n="stageOneStatus">GOTOWE</span></div>
+            <div class="release-step"><span class="step-mark">II</span><div><small data-i18n="stageTwoLabel">ETAP 02</small><strong data-i18n="stageTwoTitle">Instalator WeiDU</strong><p data-i18n="stageTwoBody">Wybierz grupy głosów podczas instalacji moda.</p></div><span class="step-state" data-i18n="stageTwoStatus">GOTOWE</span></div>
+            <div class="release-step"><span class="step-mark">III</span><div><small data-i18n="stageThreeLabel">ETAP 03</small><strong data-i18n="stageThreeTitle">GitHub Releases</strong><p data-i18n="stageThreeBody">Pełny mod 0.1.1 można pobrać bezpośrednio z GitHuba.</p></div><span class="step-state" data-i18n="stageThreeStatus">OPUBLIKOWANO</span></div>
           </div>
         </div>
       </section>
@@ -147,7 +147,7 @@
         <div class="wrap studio-grid">
           <div class="studio-art">
             <figure class="studio-real-frame">
-              <img class="studio-screenshot" src="./assets/voice-studio-overview-pl.png" data-screenshot-pl="./assets/voice-studio-overview-pl.png" data-screenshot-en="./assets/voice-studio-overview-en.png" alt="Zrzut Voice Studio w polskiej wersji interfejsu — postęp nagrań, silnik audio i widok dialogów" data-i18n-alt="studioScreenshotAlt" decoding="async">
+              <img class="studio-screenshot" src="./assets/voice-studio-overview-pl.png" data-screenshot-pl="./assets/voice-studio-overview-pl.png" data-screenshot-en="./assets/voice-studio-overview-en.png" alt="Zrzut Voice Studio w polskiej wersji interfejsu — postęp nagrań, silnik audio i widok dialogów" data-i18n-alt="studioScreenshotAlt" width="1306" height="940" decoding="async">
               <figcaption class="studio-screenshot-caption">
                 <span data-i18n="studioScreenshotCaption">Voice Studio — pełny pulpit w polskiej wersji językowej.</span>
                 <a class="studio-screenshot-open" href="./assets/voice-studio-overview-pl.png" data-screenshot-pl="./assets/voice-studio-overview-pl.png" data-screenshot-en="./assets/voice-studio-overview-en.png" target="_blank" rel="noopener noreferrer"><span data-i18n="studioScreenshotOpen">Otwórz pełny zrzut</span><span aria-hidden="true">↗</span></a>
@@ -171,7 +171,7 @@
               <li><span>02</span> <span data-i18n="studioStepTwo">Dobór próbek i ustawień głosu</span></li>
               <li><span>03</span> <span data-i18n="studioStepThree">Odsłuch oraz przygotowanie paczki moda</span></li>
             </ul>
-            <a class="button button-outline" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices#pracownia-tekst%C3%B3w-i-nagra%C5%84" target="_blank" rel="noopener noreferrer"><span data-i18n="studioLink">Pracownia audio i instrukcja</span> <span aria-hidden="true">↗</span></a>
+            <a class="button button-outline" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices#praca-z-audio" target="_blank" rel="noopener noreferrer"><span data-i18n="studioLink">Pracownia audio i instrukcja</span> <span aria-hidden="true">↗</span></a>
             <p class="small-note" data-i18n="studioNote">Narzędzie uruchamia się lokalnie na komputerze twórcy. Nie jest częścią strony internetowej.</p>
           </div>
         </div>
@@ -180,21 +180,21 @@
       <section class="gallery-section section wrap" id="galeria" aria-labelledby="gallery-title">
         <div class="section-kicker" data-i18n="galleryKicker">04 <span>·</span> MIGAWKI Z SIGIL</div>
         <div class="media-heading">
-          <h2 id="gallery-title" data-i18n="galleryTitle">Świat, który<br><em>warto zobaczyć.</em></h2>
-          <p data-i18n="galleryBody">Zrzuty ekranu pokażą grę, polskie kwestie i gotowe brzmienie moda. Wybierz kadry, które najlepiej oddają atmosferę tej opowieści.</p>
+          <h2 id="gallery-title" data-i18n="galleryTitle">Świat i <em>pracownia głosów.</em></h2>
+          <p data-i18n="galleryBody">Zobacz grafikę projektu oraz pełne widoki Voice Studio w polskiej i angielskiej wersji interfejsu.</p>
         </div>
-        <div class="screenshot-grid" aria-label="Galeria zrzutów ekranu" data-i18n-aria-label="galleryLabel">
-          <figure class="screenshot-card" data-screenshot-slot="0">
-            <div class="screenshot-placeholder"><span class="frame-number">01</span><span class="frame-glyph" aria-hidden="true">✦</span><strong data-i18n="screenshotPending">Miejsce na zrzut ekranu</strong></div>
-            <figcaption data-i18n="screenshotCaptionOne">Sigil i jego mieszkańcy</figcaption>
+        <div class="screenshot-grid" role="group" aria-label="Grafiki projektu i Voice Studio" data-i18n-aria-label="galleryLabel">
+          <figure class="screenshot-card">
+            <img src="./assets/torment-inspired-backdrop.webp" alt="Artystyczna panorama Sigil z kamiennymi mostami i samotnym wędrowcem" data-i18n-alt="galleryArtAlt" width="1920" height="1080" loading="lazy" decoding="async">
+            <figcaption data-i18n="screenshotCaptionOne">Grafika projektu — panorama Sigil</figcaption>
           </figure>
-          <figure class="screenshot-card" data-screenshot-slot="1">
-            <div class="screenshot-placeholder"><span class="frame-number">02</span><span class="frame-glyph" aria-hidden="true">◈</span><strong data-i18n="screenshotPending">Miejsce na zrzut ekranu</strong></div>
-            <figcaption data-i18n="screenshotCaptionTwo">Rozmowy między planami</figcaption>
+          <figure class="screenshot-card">
+            <img src="./assets/voice-studio-overview-pl.png" alt="Pełny pulpit Voice Studio w polskiej wersji językowej" data-i18n-alt="galleryStudioPlAlt" width="1306" height="940" loading="lazy" decoding="async">
+            <figcaption data-i18n="screenshotCaptionTwo">Voice Studio — polski interfejs</figcaption>
           </figure>
-          <figure class="screenshot-card" data-screenshot-slot="2">
-            <div class="screenshot-placeholder"><span class="frame-number">03</span><span class="frame-glyph" aria-hidden="true">⌘</span><strong data-i18n="screenshotPending">Miejsce na zrzut ekranu</strong></div>
-            <figcaption data-i18n="screenshotCaptionThree">Głosy w świecie gry</figcaption>
+          <figure class="screenshot-card">
+            <img src="./assets/voice-studio-overview-en.png" alt="Pełny pulpit Voice Studio w angielskiej wersji językowej" data-i18n-alt="galleryStudioEnAlt" width="1306" height="940" loading="lazy" decoding="async">
+            <figcaption data-i18n="screenshotCaptionThree">Voice Studio — angielski interfejs</figcaption>
           </figure>
         </div>
       </section>
@@ -206,7 +206,7 @@
             <h2 id="video-title" data-i18n="videoTitle">Opowieść<br><em>w ruchu.</em></h2>
             <p data-i18n="videoBody">Zobacz materiał o projekcie pełnego polskiego audio do Planescape: Torment.</p>
           </div>
-          <div class="video-frame" id="youtubeFrame">
+          <div class="video-frame" id="youtubeFrame" role="group" aria-labelledby="video-title">
             <div class="video-placeholder" id="youtubePlaceholder">
               <a class="video-preview-link" href="https://www.youtube.com/watch?v=Qybq_vJH6fc" target="_blank" rel="noopener noreferrer" aria-label="Obejrzyj film na YouTube" data-i18n-aria-label="videoFallbackLink">
                 <img src="https://i.ytimg.com/vi/Qybq_vJH6fc/maxresdefault.jpg" alt="" width="480" height="360" loading="lazy" decoding="async">
@@ -227,7 +227,7 @@
         <div class="media-heading audio-heading">
           <h2 id="audio-title" data-i18n="audioTitle">Najpierw <em>posłuchaj.</em></h2>
         </div>
-        <div class="audio-grid" aria-label="Próbki polskiego audio" data-i18n-aria-label="audioSamplesLabel">
+        <div class="audio-grid" role="group" aria-label="Próbki polskiego audio" data-i18n-aria-label="audioSamplesLabel">
           <article class="audio-card" data-audio-sample="0">
             <div class="audio-card-top"><span>01</span><span data-i18n="sampleNamelessLabel">BEZIMIENNY · STRREF 303</span></div>
             <h3 id="sample-nameless-title" data-i18n="sampleNamelessTitle">Kim jesteś?</h3>
@@ -292,7 +292,7 @@
           <h2 id="report-title" data-i18n="reportTitle">Coś nie działa?<br><em>Daj nam znać.</em></h2>
           <p data-i18n="reportBody">Zgłoszenia trafiają bezpośrednio do GitHuba. Wybierz formularz dla pracowni audio albo polskich nagrań.</p>
         </div>
-        <div class="report-grid" aria-label="Formularze zgłaszania błędów" data-i18n-aria-label="reportFormsLabel">
+        <div class="report-grid" role="group" aria-label="Formularze zgłaszania błędów" data-i18n-aria-label="reportFormsLabel">
           <article class="report-card">
             <div class="report-card-top"><span>01</span><span data-i18n="appReportLabel">PRACOWNIA AUDIO</span></div>
             <h3 data-i18n="appReportTitle">Błąd w aplikacji</h3>
@@ -317,7 +317,7 @@
             <h2 id="support-title" data-i18n="supportTitle">Wspieraj <em>niezależną pracę.</em></h2>
             <p data-i18n="supportBody">Jeśli chcesz pomóc w dalszym rozwoju projektu, możesz wesprzeć twórcę przez wybrany serwis. Każde wsparcie pomaga znaleźć czas na kolejne kwestie i dopracowanie moda.</p>
           </div>
-          <div class="support-grid" aria-label="Serwisy wsparcia" data-i18n-aria-label="supportServicesLabel">
+          <div class="support-grid" role="group" aria-label="Serwisy wsparcia" data-i18n-aria-label="supportServicesLabel">
             <a class="support-card" data-link="paypal" href="https://paypal.me/blodytrav3l3r" target="_blank" rel="noopener noreferrer"><img class="support-card-qr" src="./assets/paypal-qr.png?v=paypal-qr-new" alt="Kod QR prowadzący do PayPal" data-i18n-alt="paypalQrAlt" width="88" height="88" decoding="async"><span class="support-name">PayPal</span><span class="support-action" data-i18n="visitPage">Odwiedź stronę</span></a>
             <a class="support-card" data-link="buymeacoffee" href="https://buymeacoffee.com/lukaszkobyo" target="_blank" rel="noopener noreferrer"><img class="support-card-qr" src="./assets/bmc-qr.png" alt="Kod QR prowadzący do profilu Buy Me a Coffee" data-i18n-alt="supportQrAlt" width="88" height="88" decoding="async"><span class="support-name">Buy Me a Coffee</span><span class="support-action" data-i18n="visitPage">Odwiedź stronę</span></a>
             <a class="support-card" data-link="kofi" href="https://ko-fi.com/F6K42C6M9O" target="_blank" rel="noopener noreferrer"><img class="support-card-qr" src="./assets/kofi-qr.webp" alt="Kod QR prowadzący do profilu Ko-fi" data-i18n-alt="kofiQrAlt" width="88" height="88" decoding="async"><span class="support-name">Ko-fi</span><span class="support-action" data-i18n="visitPage">Odwiedź stronę</span></a>
@@ -336,7 +336,7 @@
             <a class="button button-gold" href="https://displate.com/artist/blodytraveler?art=5bfc245c989af" target="_blank" rel="noopener noreferrer" data-i18n="displateProfileCta">Zobacz wszystkie moje prace</a>
           </div>
         </div>
-        <div class="displate-grid" id="displateGrid" aria-label="Wybrane prace autora z profilu Displate" data-i18n-aria-label="displateGridLabel">
+        <div class="displate-grid" id="displateGrid" role="group" aria-label="Wybrane prace autora z profilu Displate" data-i18n-aria-label="displateGridLabel">
           <p class="displate-fallback" data-i18n="displateFallback" hidden>Otwórz profil autora na Displate i zobacz wszystkie prace.</p>
           <article class="displate-card">
             <a class="displate-artwork-link" href="https://displate.com/displate/11554074?art=5bfc245c989af" target="_blank" rel="noopener noreferrer">
@@ -383,7 +383,7 @@
         <p data-i18n="footerDisclaimer"><i>Planescape: Torment</i> jest znakiem i własnością jego właścicieli. Ta niezależna inicjatywa fanowska nie jest z nimi powiązana ani przez nich wspierana.</p>
         <a class="footer-github" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="footerGithub">GitHub</span> <span aria-hidden="true">↗</span></a>
       </div>
-      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span class="footer-version"><span data-i18n="footerVersionLabel">Wersja strony</span> <span id="siteVersion">1.0.2</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
+      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span class="footer-version"><span data-i18n="footerVersionLabel">Wersja strony</span> <span id="siteVersion">1.0.3</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
     </footer>
 
     <div class="quick-nav is-visible" id="quickNav">

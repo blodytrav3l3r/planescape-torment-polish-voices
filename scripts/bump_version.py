@@ -42,6 +42,11 @@ def bump_site_version(root: Path) -> str | None:
     )
     if replacements != 1:
         raise ValueError("Nie znaleziono dokładnie jednego znacznika wersji strony w promo-site/index.html.")
+    version_markup = re.sub(
+        r'((?:styles\.css|site\.js)\?v=)[^"\s]+',
+        rf"\g<1>{updated}",
+        version_markup,
+    )
 
     version_path.write_text(updated + "\n", encoding="utf-8", newline="\n")
     html_path.write_text(version_markup, encoding="utf-8", newline="\n")
