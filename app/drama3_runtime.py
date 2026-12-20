@@ -26,6 +26,7 @@ DRAMA3_VARIANTS = {
 }
 DRAMA3_ENGINES = {"drama3-q3": "Drama 3 · Q3_K_S", "drama3-q4": "Drama 3 · Q4_K_S"}
 DRAMA3_DEFAULTS = {"cpu_expert_layers_q3": 0, "cpu_expert_layers_q4": 4,
+                   "disk_experts": False, "expert_cache_size": 8,
                    "context_length": 2048, "max_tokens": 1024,
                    "temperature": 1.0, "top_p": 0.9, "text_chunk_size": 128}
 DRAMA3_CODEC_ENCODER_CHUNK_SAMPLES = 65_536
@@ -48,10 +49,13 @@ def normalize_drama3_settings(values: dict[str, Any]) -> dict[str, Any]:
                         "cpu_expert_layers_q4": legacy_value}
     for key, low, high in (("cpu_expert_layers_q3", 0, 40), ("cpu_expert_layers_q4", 0, 40),
                            ("context_length", 512, 8192),
-                           ("max_tokens", 64, 4096), ("text_chunk_size", 32, 512)):
+                           ("max_tokens", 64, 4096), ("text_chunk_size", 32, 512),
+                           ("expert_cache_size", 8, 256)):
         value = settings[key]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise ValueError(f"{key} musi być liczbą całkowitą z zakresu {low}–{high}.")
+    if not isinstance(settings["disk_experts"], bool):
+        raise ValueError("disk_experts musi mieć wartość logiczną.")
     if legacy_setting in values:
         settings = {**settings, legacy_setting: values[legacy_setting]}
     for key, low, high in (("temperature", 0, 2), ("top_p", 0.01, 1)):
@@ -203,13 +207,15 @@ def drama3_server_executable(root: Path) -> Path:
 
 
 def drama3_session_settings(engine_id: str, settings: dict[str, Any] | None = None,
-                            codec_chunk_samples: int = 0) -> dict[str, int]:
+                            codec_chunk_samples: int = 0) -> dict[str, Any]:
     variant = {"drama3-q3": "q3", "drama3-q4": "q4"}.get(engine_id)
     if variant is None:
         raise ValueError("Nieznany wariant Drama 3.")
     normalized = normalize_drama3_settings(settings or {})
     session = {"cpu_expert_layers": normalized[f"cpu_expert_layers_{variant}"],
-               "context_length": normalized["context_length"]}
+               "context_length": normalized["context_length"],
+               "disk_experts": normalized["disk_experts"],
+               "expert_cache_size": normalized["expert_cache_size"]}
     if codec_chunk_samples:
         session["codec_encoder_chunk_samples"] = codec_chunk_samples
     return session
@@ -496,7 +502,9 @@ class Drama3Adapter:
             if effective_context != options["context_length"]:
                 options = {**options, "context_length": effective_context}
             session = {"cpu_expert_layers": options["cpu_expert_layers"],
-                       "context_length": effective_context}
+                       "context_length": effective_context,
+                       "disk_experts": options["disk_experts"],
+                       "expert_cache_size": options["expert_cache_size"]}
             codec_chunk_samples = options.get("codec_encoder_chunk_samples", 0)
             if codec_chunk_samples:
                 session["codec_encoder_chunk_samples"] = codec_chunk_samples

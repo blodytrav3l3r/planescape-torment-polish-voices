@@ -78,13 +78,16 @@ from app.drama3_runtime import (
     install_drama3_weights, verify_manually_installed_drama3,
     normalize_drama3_settings,
 )
-from app.drama3_w4a8_runtime import Drama3W4A8Adapter, W4A8_ENGINE_ID, inspect_w4a8, move_w4a8_models
+from app.drama3_w4a8_runtime import (
+    Drama3W4A8Adapter, W4A8_ENGINE_ID, inspect_w4a8, move_w4a8_models,
+    normalize_w4a8_resource_settings,
+)
 from app.voxcpm2_lora import VOXCPM2_LORA_MAX_BYTES, import_voxcpm2_lora_archive, inspect_voxcpm2_lora_adapter, remove_voxcpm2_lora_adapter, remove_voxcpm2_lora_adapter_store, validate_voxcpm2_adapter_store
 from app.local_models import REVERB_CODEC_REPOSITORY, REVERB_CODEC_REVISION, REVERB_REVISION, VOXCPM2_REVISION, build_model_catalog, inspect_hub_model, remove_hub_model_revisions, resolve_hub_revision, validate_hub_cache_root
 from app.local_model_installation import ACTIVE_INSTALL_STATES, LocalModelInstallManager
 from app.model_downloads import download_hub_repository, model_repository_lock_path
 from app import polish_lexicon, nameless_preview
-from app.drama3_reference import normalize_reference_tuning, read_tuned_reference
+from app.drama3_reference import effective_reference_tuning, normalize_reference_gender, normalize_reference_tuning, read_tuned_reference
 
 
 TEST_CONFIG_PATH = os.environ.get("PST_TEST_CONFIG_PATH")
@@ -382,6 +385,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "legacy_audio_engine": str,
         "voice_profiles": dict,
         "drama3_reference_tuning": dict,
+        "drama3_reference_gender": dict,
         "voice_samples": dict,
         "local_voice_names": dict,
         "acting_directions": dict,
@@ -394,6 +398,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "global_inference_steps": int,
         "voice_quality_version": int,
         "audio_output_profile": dict,
+        "w4a8_resource_settings": dict,
     }
     if any(key in state and not isinstance(state[key], expected_type) for key, expected_type in expected_types.items()):
         return False
@@ -410,8 +415,11 @@ def valid_persisted_state_shape(state: Any) -> bool:
     try:
         normalize_audio_output_profile(state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
         normalize_drama3_settings(state.get("drama3_settings", {}))
+        normalize_w4a8_resource_settings(state.get("w4a8_resource_settings", {}))
         for tuning in state.get("drama3_reference_tuning", {}).values():
             normalize_reference_tuning(tuning)
+        for gender in state.get("drama3_reference_gender", {}).values():
+            normalize_reference_gender(gender)
     except ValueError:
         return False
     for key in ("selected_ids", "approved_ids"):
@@ -685,7 +693,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE, "w4a8_resource_settings": normalize_w4a8_resource_settings({})}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -703,6 +711,7 @@ def read_state() -> dict[str, Any]:
         **({"legacy_audio_engine": state["legacy_audio_engine"]} if "legacy_audio_engine" in state else {}),
         "voice_profiles": state.get("voice_profiles", {}),
         "drama3_reference_tuning": state.get("drama3_reference_tuning", {}),
+        "drama3_reference_gender": state.get("drama3_reference_gender", {}),
         "nameless_responses": state.get("nameless_responses", {}),
         "nameless_directions": state.get("nameless_directions", {}),
         "voice_samples": state.get("voice_samples", {}),
@@ -715,6 +724,7 @@ def read_state() -> dict[str, Any]:
         "replace_original_strrefs": sorted(replaced & {line["strref"] for line in LINES}),
         "tts_engine": state.get("tts_engine", "voxcpm2"),
         "drama3_settings": normalize_drama3_settings(state.get("drama3_settings", {})),
+        "w4a8_resource_settings": normalize_w4a8_resource_settings(state.get("w4a8_resource_settings", {})),
         "global_inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS),
         "voice_quality_version": state.get("voice_quality_version", 1),
         "audio_output_profile": normalize_audio_output_profile(state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE)),
@@ -733,6 +743,9 @@ AUDIO_LIBRARY_INVENTORY_CACHE: tuple[int, str, dict[Path, dict[str, tuple[Path, 
 JOB_LOCK = threading.RLock()
 MODEL_LOCK = threading.Lock()
 MODEL_STATE_LOCK = threading.RLock()
+MODEL_LOAD_STALL_THRESHOLD_SECONDS = 45
+MODEL_LOAD_API_WAIT_WARNING_SECONDS = 60
+MODEL_LOAD_MONITORED_ENGINES = frozenset({"drama3-w4a8"})
 GENERATION_LOCK = threading.Lock()
 DRAMA_REFERENCE_PREVIEW_LOCK = threading.Lock()
 MODEL_AUDIO_INVENTORY_LINE_THRESHOLD = 64
@@ -1221,12 +1234,19 @@ def engine_generation_options(
         reference = prompt_path or reference_path
         transcript = prompt_transcript if prompt_path else str(profile.get("transcript", ""))
         options = drama3_options(text, reference, transcript or "", profile.get("drama3_settings"), engine_id)
-        return {**options, "options": {**options["options"], "reference_tuning": profile.get("drama3_reference_tuning", {})}}
+        reference_tuning = effective_reference_tuning(
+            profile.get("drama3_reference_tuning", {}), profile.get("drama3_reference_gender", {}),
+        )
+        return {**options, "options": {**options["options"], "reference_tuning": reference_tuning}}
     if engine_id == W4A8_ENGINE_ID:
         reference = prompt_path or reference_path
         transcript = prompt_transcript if prompt_path else str(profile.get("transcript", ""))
         options = drama3_options(text, reference, transcript or "", profile.get("drama3_settings"), "drama3-q4")
-        return {**options, "options": {"temperature": 1.0, "top_p": 0.9}}
+        return {**options, "options": {
+            "temperature": 1.0, "top_p": 0.9,
+            "reference_tuning": profile.get("drama3_reference_tuning", {}),
+            "reference_gender": profile.get("drama3_reference_gender", {}),
+        }}
     if engine_id == "omnivoice":
         speech_text = clean_omnivoice_text(text)
         transcript = str(profile.get("transcript", "")).strip()
@@ -1417,6 +1437,7 @@ def profile_reference(
     profile = {
         **profile,
         "drama3_reference_tuning": normalize_reference_tuning(current_state.get("drama3_reference_tuning", {}).get(speaker_id, {})),
+        "drama3_reference_gender": normalize_reference_gender(current_state.get("drama3_reference_gender", {}).get(speaker_id, {})),
         "drama3_settings": current_state.get("drama3_settings", {}),
         "reference_language": profile.get("reference_language", "en"),
         "controls": voice_controls_for_speaker(speaker_id, profile.get("controls")),
@@ -2878,6 +2899,7 @@ def voice_profile_signature(speaker_id: str, state: dict[str, Any]) -> dict[str,
     }
     if state.get("tts_engine") in DRAMA3_ENGINE_IDS:
         signature["drama3_reference_tuning"] = normalize_reference_tuning(state.get("drama3_reference_tuning", {}).get(speaker_id, {}))
+        signature["drama3_reference_gender"] = normalize_reference_gender(state.get("drama3_reference_gender", {}).get(speaker_id, {}))
     if profile.get("pronunciation_enabled", True) is False:
         signature["pronunciation_enabled"] = False
     source_sample_speaker_id = profile.get("source_sample_speaker_id")
@@ -5178,17 +5200,20 @@ def home() -> FileResponse:
 
 def _stream_progress_response(
     request: Request,
-    calculate: Callable[[Callable[[int, int], None]], Any],
+    calculate: Callable[[Callable[..., None]], Any],
     thread_name: str,
 ) -> StreamingResponse:
     events: Queue = Queue()
     finished = object()
     cancelled = threading.Event()
 
-    def report_progress(completed: int, total: int) -> None:
+    def report_progress(completed: int, total: int, detail: str | None = None) -> None:
         if cancelled.is_set():
             raise InterruptedError("Startup request was cancelled.")
-        events.put({"type": "progress", "completed": completed, "total": total})
+        event = {"type": "progress", "completed": completed, "total": total}
+        if detail:
+            event["detail"] = detail
+        events.put(event)
 
     def worker() -> None:
         try:
@@ -5234,16 +5259,22 @@ def summary(include_model_counts: bool = True) -> dict[str, Any]:
 
 
 def _summary_data(progress_callback=None, include_model_counts: bool = True) -> dict[str, Any]:
+    if progress_callback:
+        progress_callback(0, 1, "Odczytuję stan projektu")
     state = state_snapshot()
     approved_ids = set(state["approved_ids"])
     package_lines = tuple(canonical_package_lines())
-    progress_total = len(LINES) * 2 + len(package_lines)
+    progress_total = len(LINES) * 2 + len(package_lines) + 1 + int(include_model_counts)
     progress_batch = max(1, progress_total // 100)
     if progress_callback:
-        progress_callback(0, progress_total)
+        progress_callback(1, progress_total, "Indeksuję pliki audio")
     audio_statuses = project_audio_status_index(
         state,
-        progress_callback=lambda completed, _index_total: progress_callback(completed, progress_total) if progress_callback else None,
+        progress_callback=lambda completed, index_total: progress_callback(
+            1 + round(completed * len(LINES) / max(1, index_total)),
+            progress_total,
+            f"Indeksuję pliki audio: {completed:,} / {index_total:,}".replace(",", " "),
+        ) if progress_callback else None,
     )
     group_names = (("companions", "Towarzysze"), ("key_npcs", "Ważni NPC"), ("side_npcs", "NPC poboczni"), ("minor_npcs", "NPC pomniejsi"))
     group_counts = {group_id: {"total": 0, "generated": 0, "approved": 0, "to_review": 0} for group_id, _ in group_names}
@@ -5273,9 +5304,9 @@ def _summary_data(progress_callback=None, include_model_counts: bool = True) -> 
             counts["generated"] += ready
             counts["approved"] += is_approved
             counts["to_review"] += is_pending
-        progress_done = len(LINES) + line_index
+        progress_done = 1 + len(LINES) + line_index
         if progress_callback and (progress_done % progress_batch == 0 or progress_done == progress_total):
-            progress_callback(progress_done, progress_total)
+            progress_callback(progress_done, progress_total, f"Podsumowuję dialogi: {line_index:,} / {len(LINES):,}".replace(",", " "))
     queued = sum(status in {"queued", "generating"} for status in LINE_JOB_STATUS.values())
     group_stats = [{"id": group_id, "name": group_name, **group_counts[group_id]} for group_id, group_name in group_names]
     excluded = excluded_strrefs(state)
@@ -5285,9 +5316,9 @@ def _summary_data(progress_callback=None, include_model_counts: bool = True) -> 
         if line["strref"] not in excluded and not has_polish_text(effective_polish_text(line, state)) and not is_silent_strref(line, state):
             missing_strrefs.add(line["strref"])
         long_resref_count += len(str(line.get("resref") or "")) > 8
-        progress_done = len(LINES) * 2 + package_index
+        progress_done = 1 + len(LINES) * 2 + package_index
         if progress_callback and (progress_done % progress_batch == 0 or progress_done == progress_total):
-            progress_callback(progress_done, progress_total)
+            progress_callback(progress_done, progress_total, f"Sprawdzam kompletność paczki: {package_index:,} / {len(package_lines):,}".replace(",", " "))
     result = {
         "total": len(LINES),
         "characters": len(CHARACTER_BY_ID),
@@ -5306,9 +5337,11 @@ def _summary_data(progress_callback=None, include_model_counts: bool = True) -> 
         "selected_engine": state.get("tts_engine", "voxcpm2"),
     }
     if include_model_counts:
+        if progress_callback:
+            progress_callback(progress_total - 1, progress_total, "Zliczam nagrania według modeli")
         result["model_audio_counts"] = model_audio_catalog()
     if progress_callback:
-        progress_callback(progress_total, progress_total)
+        progress_callback(progress_total, progress_total, "Podsumowanie gotowe")
     return result
 
 
@@ -8015,6 +8048,7 @@ def voice_profile_view(speaker_id: str, include_audio_counts: bool = False) -> d
         "speaker_name": "Narrator" if speaker_id == NARRATOR_PROFILE_ID else "Bezimienny" if speaker_id == NAMELESS_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"],
         "voice_reference": profile_view,
         "drama3_reference_tuning": normalize_reference_tuning(state.get("drama3_reference_tuning", {}).get(speaker_id, {})),
+        "drama3_reference_gender": normalize_reference_gender(state.get("drama3_reference_gender", {}).get(speaker_id, {})),
         "reference_audit": audit,
         "transcript": transcript or "",
         "reference_language": profile.get("reference_language", "en") if profile else "en",
@@ -8069,7 +8103,7 @@ def nameless_direction(state: dict, strref: int) -> dict:
 
 @app.get("/api/nameless/responses")
 def list_nameless_responses(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", offset: int = 0, limit: int = 50) -> dict:
-    if offset < 0 or not 1 <= limit <= 100 or status not in {"all", "missing", "review", "approved", "uncertain"}:
+    if offset < 0 or not 1 <= limit <= 100 or status not in {"all", "missing", "has_audio", "review", "approved", "uncertain"}:
         raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
     filtered = filtered_nameless_responses(query, speaker, dialogue, status)
     return {"total": len(filtered), "items": filtered[offset:offset + limit]}
@@ -8086,7 +8120,11 @@ def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status:
         matching = [v for v in versions if v.get("engine") == engine]
         current = next((v for v in reversed(matching) if v.get("approved")), None)
         state = "approved" if current else "review" if matching else "missing"
-        if status != "all" and (status == "uncertain" and not (row["shared_with_npc"] or row.get("uncertain_context")) or status != "uncertain" and state != status):
+        if status == "uncertain" and not (row["shared_with_npc"] or row.get("uncertain_context")):
+            continue
+        if status == "has_audio" and not matching:
+            continue
+        if status in {"missing", "review", "approved"} and state != status:
             continue
         if speaker and not any(speaker.casefold() in name.casefold() for ctx in row["contexts"] for name in ctx["speakers"]):
             continue
@@ -8101,7 +8139,7 @@ def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status:
 
 @app.get("/api/nameless/selectable-refs")
 def list_selectable_nameless_refs(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all") -> dict:
-    if status not in {"all", "missing", "review", "approved", "uncertain"}:
+    if status not in {"all", "missing", "has_audio", "review", "approved", "uncertain"}:
         raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
     rows = filtered_nameless_responses(query, speaker, dialogue, status)
     refs = [row["strref"] for row in rows if not row["shared_with_npc"] and not row["has_tokens"] and not row.get("uncertain_context")]
@@ -8230,6 +8268,60 @@ def review_nameless_audio(strref: int, version: str, payload: dict = Body(...)) 
             {**v, "approved": approved} if v["id"] == version else {**v, "approved": False} if approved and v["engine"] == engine else v for v in versions]}}
     update_state(update)
     return {"ok": True}
+
+
+@app.put("/api/nameless/review")
+def review_nameless_audio_bulk(payload: dict = Body(...)) -> dict:
+    refs = payload.get("strrefs")
+    approved = payload.get("approved")
+    if (not isinstance(refs, list) or not refs or len(refs) > 50000
+            or any(type(ref) is not int or ref < 0 for ref in refs)
+            or approved is not True):
+        raise HTTPException(400, "Wybierz odpowiedzi do zatwierdzenia.")
+
+    refs = list(dict.fromkeys(refs))
+    current = state_snapshot()
+    engine = current.get("tts_engine", "voxcpm2")
+    rows = nameless_rows()
+    records = current.get("nameless_responses", {})
+    targets = []
+    for ref in refs:
+        row = rows.get(ref)
+        if not row or row.get("shared_with_npc") or row.get("has_tokens") or row.get("uncertain_context"):
+            continue
+        versions = [version for version in records.get(str(ref), []) if version.get("engine") == engine]
+        target = next((version for version in reversed(versions)
+                       if isinstance(version.get("id"), str)
+                       and re.fullmatch(r"[a-f0-9]{32}", version["id"])
+                       and nameless_record_path(ref, version["id"]).is_file()), None)
+        if target:
+            targets.append((ref, target["id"]))
+
+    saved = current
+    if targets:
+        def update(current_state):
+            response_records = current_state.get("nameless_responses", {})
+            updated_records = dict(response_records)
+            for ref, target_id in targets:
+                key = str(ref)
+                versions = response_records.get(key, [])
+                if not any(version.get("id") == target_id for version in versions):
+                    continue
+                updated_records[key] = [
+                    {**version, "approved": version.get("id") == target_id}
+                    if version.get("engine") == engine else version
+                    for version in versions
+                ]
+            return {**current_state, "nameless_responses": updated_records}
+        saved = update_state(update)
+
+    saved_records = saved.get("nameless_responses", {})
+    updated = sum(
+        any(version.get("id") == target_id and version.get("engine") == engine and version.get("approved")
+            for version in saved_records.get(str(ref), []))
+        for ref, target_id in targets
+    )
+    return {"updated": updated, "skipped": len(refs) - updated, "engine": engine}
 
 
 @app.post("/api/nameless/generate/{strref}")
@@ -9732,19 +9824,44 @@ def server_logs(request: Request, limit: int = Query(default=50, ge=1, le=100)) 
 
 def set_model_status(status: str, **values: Any) -> None:
     global MODEL_STATUS
+    now = time()
     with MODEL_STATE_LOCK:
         progress = {}
         if status == "loading" and MODEL_STATUS.get("status") != "loading":
-            progress = {"load_progress": 0, "load_stage": "Przygotowanie modelu"}
+            progress = {
+                "load_progress": 0, "load_stage": "Przygotowanie modelu",
+                "load_started_at": now, "load_progress_updated_at": now,
+                "load_process_state": "starting", "load_process_state_since_at": now,
+            }
+        elif status == "loading":
+            progress = {"load_progress_updated_at": now}
+            next_process_state = values.get("load_process_state", MODEL_STATUS.get("load_process_state"))
+            if next_process_state != MODEL_STATUS.get("load_process_state"):
+                progress["load_process_state_since_at"] = now
         elif status == "loaded":
-            progress = {"load_progress": 100, "load_stage": "Model gotowy"}
+            progress = {
+                "load_progress": 100, "load_stage": "Model gotowy",
+                "load_started_at": None, "load_progress_updated_at": None,
+                "load_process_state": None, "load_process_state_since_at": None,
+            }
         elif status in {"error", "unloaded", "unloading"}:
-            progress = {"load_progress": None, "load_stage": None}
+            progress = {
+                "load_progress": None, "load_stage": None,
+                "load_started_at": None, "load_progress_updated_at": None,
+                "load_process_state": None, "load_process_state_since_at": None,
+            }
         MODEL_STATUS = {**MODEL_STATUS, **progress, **values, "status": status}
 
 
-def model_loading_stage(percent: int, stage: str) -> None:
-    set_model_status("loading", load_progress=percent, load_stage=stage)
+def model_loading_stage(percent: int, stage: str, process_state: str | None = None) -> None:
+    state = process_state or (
+        "responsive" if percent >= 100 else
+        "waiting_api" if "comfyui" in stage.casefold() and "api" in stage.casefold() else
+        "checking" if "sprawdz" in stage.casefold() or "weryfik" in stage.casefold() else
+        "working"
+    )
+    set_model_status("loading", load_progress=percent, load_stage=stage,
+                     load_process_state=state)
 
 
 def record_runtime_stats(category: str, updates: dict[str, int | float], engine_id: str | None = None) -> None:
@@ -9848,6 +9965,27 @@ def runtime_snapshot() -> dict[str, Any]:
     now = time()
     with MODEL_STATE_LOCK:
         model = {**MODEL_STATUS}
+    loading = model.get("status") == "loading"
+    updated_at = model.get("load_progress_updated_at")
+    started_at = model.get("load_started_at")
+    process_state_since = model.get("load_process_state_since_at")
+    heartbeat_age = max(0, int(now - updated_at)) if loading and updated_at is not None else None
+    process_state_age = max(0, int(now - process_state_since)) if loading and process_state_since is not None else None
+    model["load_progress_age_seconds"] = heartbeat_age
+    model["load_elapsed_seconds"] = max(0, int(now - started_at)) if loading and started_at is not None else None
+    model["load_process_state_age_seconds"] = process_state_age
+    monitored_engine = model.get("engine_id") in MODEL_LOAD_MONITORED_ENGINES
+    model["load_stalled"] = bool(
+        loading and monitored_engine and heartbeat_age is not None
+        and heartbeat_age >= MODEL_LOAD_STALL_THRESHOLD_SECONDS
+    )
+    model["load_waiting_api_too_long"] = bool(
+        loading and monitored_engine and model.get("load_process_state") == "waiting_api"
+        and process_state_age is not None and process_state_age >= MODEL_LOAD_API_WAIT_WARNING_SECONDS
+    )
+    model.pop("load_started_at", None)
+    model.pop("load_progress_updated_at", None)
+    model.pop("load_process_state_since_at", None)
     selected_engine = state_snapshot().get("tts_engine", "voxcpm2")
     gpu = runtime_gpu_snapshot(model.get("status") == "loaded" and selected_engine in {"voxcpm2", "reverb"})
     if model.get("status") == "loaded" and selected_engine not in {"voxcpm2", "reverb"}:
@@ -10311,6 +10449,26 @@ def save_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = Body
     return tuning
 
 
+@app.get("/api/voices/{speaker_id}/drama3-reference-gender")
+def get_drama3_reference_gender(speaker_id: str) -> dict[str, str]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(404, "Nie znaleziono postaci.")
+    return normalize_reference_gender(state_snapshot().get("drama3_reference_gender", {}).get(speaker_id, {}))
+
+
+@app.put("/api/voices/{speaker_id}/drama3-reference-gender")
+def save_drama3_reference_gender(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, str]:
+    if not valid_voice_profile_id(speaker_id):
+        raise HTTPException(404, "Nie znaleziono postaci.")
+    try:
+        gender = normalize_reference_gender(payload)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    update_state(lambda current: {**current, "drama3_reference_gender": {
+        **current.get("drama3_reference_gender", {}), speaker_id: gender}})
+    return gender
+
+
 @app.post("/api/voices/{speaker_id}/drama3-reference-tuning/preview")
 def preview_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = Body(...)) -> Response:
     if not valid_voice_profile_id(speaker_id):
@@ -10318,7 +10476,9 @@ def preview_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = B
     if not DRAMA_REFERENCE_PREVIEW_LOCK.acquire(blocking=False):
         raise HTTPException(409, "Trwa podgląd próbki. Najnowszy podgląd zostanie ponowiony automatycznie.")
     try:
-        tuning = normalize_reference_tuning(payload)
+        raw_tuning = payload.get("tuning", payload)
+        raw_gender = payload.get("gender", {}) if "tuning" in payload else state_snapshot().get("drama3_reference_gender", {}).get(speaker_id, {})
+        tuning = effective_reference_tuning(raw_tuning, raw_gender)
         state = state_snapshot()
         profile, reference, _ = profile_reference(speaker_id, state)
         if not profile or not reference:
@@ -10360,6 +10520,43 @@ def update_drama3_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any
         finally:
             GENERATION_LOCK.release()
     return settings
+
+
+def w4a8_resource_settings_response(settings: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **settings,
+        "ram_budget_enforced": False,
+        "ram_budget_message": "Budżet RAM jest celem informacyjnym. Wyłączenie pinowania pozwala systemowi stronicować pamięć, ale cały bank ekspertów nadal jest ładowany do RAM; nie ma twardego limitu ani cache'u RAM.",
+        "vram_cache_message": "VRAM określa limit cache ekspertów w runtime, nie całkowity limit użycia GPU.",
+    }
+
+
+@app.get("/api/drama3/w4a8/resources")
+def get_w4a8_resource_settings() -> dict[str, Any]:
+    settings = normalize_w4a8_resource_settings(state_snapshot().get("w4a8_resource_settings", {}))
+    return w4a8_resource_settings_response(settings)
+
+
+@app.put("/api/drama3/w4a8/resources")
+def update_w4a8_resource_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    try:
+        settings = normalize_w4a8_resource_settings(payload)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    with JOB_LOCK:
+        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()) or not GENERATION_LOCK.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie syntezy.")
+        try:
+            current_state = state_snapshot()
+            previous = normalize_w4a8_resource_settings(current_state.get("w4a8_resource_settings", {}))
+            if settings != previous and isinstance(TTS_MODEL, Drama3W4A8Adapter):
+                set_model_status("unloading", engine_id=W4A8_ENGINE_ID)
+                release_tts_model()
+                set_model_status("unloaded", engine_id=W4A8_ENGINE_ID, loaded_at=None, device=None, last_error=None)
+            update_state(lambda current: {**current, "w4a8_resource_settings": settings})
+        finally:
+            GENERATION_LOCK.release()
+    return w4a8_resource_settings_response(settings)
 
 
 @app.get("/api/local-models/install")
@@ -11276,15 +11473,18 @@ def load_drama3_w4a8() -> Drama3W4A8Adapter:
     global TTS_MODEL
     with MODEL_LOCK:
         if isinstance(TTS_MODEL, Drama3W4A8Adapter):
+            set_model_status("loading", engine_id=W4A8_ENGINE_ID, last_error=None)
             TTS_MODEL.start(progress=model_loading_stage)
+            TTS_MODEL.schedule_idle_unload()
             set_model_status("loaded", engine_id=W4A8_ENGINE_ID, loaded_at=MODEL_STATUS.get("loaded_at") or time(),
                              device="PyTorch CUDA · ComfyUI" + (" · model rezydentny" if TTS_MODEL.model_warmed else " · wagi przy pierwszym zadaniu"), last_error=None)
             return TTS_MODEL
-        model_loading_stage(10, "Sprawdzam osobne środowisko PyTorch")
-        status = inspect_w4a8(ROOT)
-        if status.get("state") != "ready":
-            raise RuntimeError(status.get("error") or "Drama 3 W4A8 wymaga przypiętego środowiska ComfyUI/Drama3 oraz wag W4A8 i kodeka. Sprawdź lokalizacje w zakładce Modele lokalne.")
-        adapter = Drama3W4A8Adapter(ROOT)
+        set_model_status("loading", engine_id=W4A8_ENGINE_ID, last_error=None)
+        adapter = Drama3W4A8Adapter(
+            ROOT,
+            on_idle_unload=_w4a8_idle_unloaded,
+            resource_settings=state_snapshot().get("w4a8_resource_settings", {}),
+        )
         try:
             adapter.start(progress=model_loading_stage)
         except Exception as error:
@@ -11294,7 +11494,15 @@ def load_drama3_w4a8() -> Drama3W4A8Adapter:
         TTS_MODEL = adapter
         set_model_status("loaded", engine_id=W4A8_ENGINE_ID, loaded_at=time(),
                          device="PyTorch CUDA · ComfyUI · wagi przy pierwszym zadaniu", last_error=None)
+        adapter.schedule_idle_unload()
         return adapter
+
+
+def _w4a8_idle_unloaded(adapter: Drama3W4A8Adapter) -> None:
+    with MODEL_LOCK:
+        if TTS_MODEL is adapter and not adapter.is_running():
+            set_model_status("unloaded", engine_id=W4A8_ENGINE_ID, loaded_at=None,
+                             device=None, last_error=None)
 
 
 def _drama3_idle_unloaded(adapter: Drama3Adapter) -> None:
@@ -11386,8 +11594,10 @@ def _load_omnivoice_locked():
 
 def _w4a8_generation_requests(lines: list[dict[str, Any]], segments_by_line: dict[str, list[dict[str, Any]]],
                              state: dict[str, Any], model: Drama3W4A8Adapter,
-                             game_reference: Callable[[str, Path], Path]) -> list[dict[str, Any]]:
+                             game_reference: Callable[[str, Path], Path],
+                             reference_cache_dir: Path) -> list[dict[str, Any]]:
     requests = []
+    tuned_references: dict[str, Path] = {}
     for line in lines:
         request_segments = []
         for segment in segments_by_line[line["id"]]:
@@ -11410,9 +11620,25 @@ def _w4a8_generation_requests(lines: list[dict[str, Any]], segments_by_line: dic
                 {**profile, "drama3_settings": state.get("drama3_settings", {})}, reference_path,
                 prompt_path=prompt_path, prompt_transcript=prompt_transcript,
             )
+            tuning = effective_reference_tuning(
+                options.get("options", {}).get("reference_tuning", {}),
+                options.get("options", {}).get("reference_gender", {}),
+            )
+            voice_reference = Path(options["voice_ref"])
+            if any(tuning.values()):
+                cache_key = hashlib.sha256(
+                    (str(voice_reference.resolve()) + json.dumps(tuning, sort_keys=True)).encode("utf-8")
+                ).hexdigest()
+                tuned_reference = tuned_references.get(cache_key)
+                if tuned_reference is None:
+                    samples, sample_rate = read_tuned_reference(voice_reference, tuning)
+                    tuned_reference = reference_cache_dir / f"{cache_key}.wav"
+                    sf.write(tuned_reference, samples, sample_rate, format="WAV", subtype="PCM_16")
+                    tuned_references[cache_key] = tuned_reference
+                voice_reference = tuned_reference
             request_segments.append({
                 "speaker_id": speaker_id, "text": options["text"],
-                "reference_audio": options["voice_ref"], "reference_text": options["reference_text"],
+                "reference_audio": str(voice_reference), "reference_text": options["reference_text"],
             })
         seed = int(hashlib.sha256(line["id"].encode("utf-8")).hexdigest()[:12], 16)
         requests.append({"line_id": line["id"], "segments": request_segments, "seed": seed,
@@ -11595,23 +11821,48 @@ def run_generation(
 
             w4a8_audio = None
             if engine_id == W4A8_ENGINE_ID:
-                batch_requests = _w4a8_generation_requests(lines, segments_by_line, generation_state, model, game_reference)
                 linesById = {line["id"]: line for line in lines}
                 indexesById = {line["id"]: index for index, line in enumerate(lines, start=1)}
                 lineStartedAt: dict[str, float] = {}
+                lineBatchStartedAt: dict[int, float] = {}
+                lineBatchKeyById: dict[str, int] = {}
+                lineBatchSizeById: dict[str, int] = {}
+                lineBatchElapsed: dict[int, float] = {}
 
-                def startW4a8Line(line_id: str, completed: int, total: int) -> None:
+                def startW4a8Line(line_id: str, completed: int, total: int,
+                                  batch_size: int = 1, batch_start: int | None = None) -> None:
                     if cancel_event.is_set():
                         raise GenerationCancelled()
+                    batch_key = completed if batch_start is None else batch_start
+                    if completed == batch_key:
+                        lineBatchStartedAt[batch_key] = perf_counter()
+                        lineBatchElapsed.pop(batch_key, None)
+                    lineBatchKeyById[line_id] = batch_key
+                    lineBatchSizeById[line_id] = max(1, batch_size)
                     with JOB_LOCK:
                         lineStartedAt[line_id] = perf_counter()
                         LINE_JOB_STATUS[line_id] = "generating"
-                        JOBS[job_id] = {**JOBS[job_id], "current": line_id,
-                                       "runtime_completed": completed, "runtime_total": total}
+                        current_job = JOBS[job_id]
+                        JOBS[job_id] = {
+                            **current_job,
+                            **({"current": line_id} if completed == batch_key else {}),
+                            "runtime_total": total,
+                        }
+
+                def w4a8LineElapsed(line_id: str) -> float:
+                    batch_size = lineBatchSizeById.get(line_id, 1)
+                    batch_key = lineBatchKeyById.get(line_id)
+                    if batch_size > 1 and batch_key is not None:
+                        elapsed = lineBatchElapsed.get(batch_key)
+                        if elapsed is None:
+                            elapsed = max(perf_counter() - lineBatchStartedAt.get(batch_key, perf_counter()), 0.001)
+                            lineBatchElapsed[batch_key] = elapsed
+                        return elapsed / batch_size
+                    return max(perf_counter() - lineStartedAt.get(line_id, perf_counter()), 0.001)
 
                 def saveW4a8Line(line_id: str, samples: numpy.ndarray) -> None:
                     line = linesById[line_id]
-                    startedAt = lineStartedAt.get(line_id, perf_counter())
+                    startedAt = perf_counter() - w4a8LineElapsed(line_id)
                     try:
                         combined = finish_generated_audio(samples, model.sample_rate)
                         persistGeneratedLine(indexesById[line_id], line, combined, model.sample_rate, startedAt)
@@ -11622,8 +11873,7 @@ def run_generation(
 
                 def failW4a8Line(line_id: str, error: Exception) -> None:
                     line = linesById[line_id]
-                    recordLineError(indexesById[line_id], line, error,
-                                    lineStartedAt.get(line_id, perf_counter()))
+                    recordLineError(indexesById[line_id], line, error, perf_counter() - w4a8LineElapsed(line_id))
 
                 def updateW4a8Progress(completed: int, total: int) -> None:
                     if cancel_event.is_set():
@@ -11632,11 +11882,15 @@ def run_generation(
                         JOBS[job_id] = {**JOBS[job_id],
                                        "runtime_completed": completed, "runtime_total": total}
 
-                w4a8_audio = model.generate_batch(batch_requests, cancel_event=cancel_event,
-                                                  progress_callback=updateW4a8Progress,
-                                                  lineStartedCallback=startW4a8Line,
-                                                  resultCallback=saveW4a8Line,
-                                                  errorCallback=failW4a8Line)
+                with tempfile.TemporaryDirectory(prefix="w4a8-reference-tuning-") as reference_directory:
+                    batch_requests = _w4a8_generation_requests(
+                        lines, segments_by_line, generation_state, model, game_reference, Path(reference_directory),
+                    )
+                    w4a8_audio = model.generate_batch(batch_requests, cancel_event=cancel_event,
+                                                      progress_callback=updateW4a8Progress,
+                                                      lineStartedCallback=startW4a8Line,
+                                                      resultCallback=saveW4a8Line,
+                                                      errorCallback=failW4a8Line)
                 set_model_status("loaded", engine_id=W4A8_ENGINE_ID, device="PyTorch CUDA · ComfyUI · model rezydentny", last_error=None)
 
             for index, line in enumerate(lines, start=1):

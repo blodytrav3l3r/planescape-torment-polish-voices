@@ -76,6 +76,58 @@ def test_nameless_review_and_export_only_approved_selected_engine(monkeypatch, t
         assert b"STRING_SET 123 @123" in archive.read("setup-PST_Nameless.tp2")
 
 
+def test_nameless_has_audio_filter_includes_review_and_approved(monkeypatch):
+    monkeypatch.setattr(server, "STATE", {"tts_engine": "voxcpm2", "nameless_responses": {
+        "1": [{"id": "a" * 32, "engine": "voxcpm2", "approved": False}],
+        "2": [{"id": "b" * 32, "engine": "voxcpm2", "approved": True}],
+        "3": [{"id": "c" * 32, "engine": "drama3-q4", "approved": True}],
+    }})
+    monkeypatch.setattr(server, "nameless_rows", lambda: {
+        ref: {"strref": ref, "polish": "PL", "english": "EN", "contexts": [],
+              "shared_with_npc": False, "has_tokens": False}
+        for ref in (1, 2, 3, 4)
+    })
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/nameless/responses?status=has_audio")
+
+    assert response.status_code == 200
+    assert [row["strref"] for row in response.json()["items"]] == [1, 2]
+    selectable = client.get("/api/nameless/selectable-refs?status=has_audio")
+    assert selectable.status_code == 200
+    assert selectable.json()["refs"] == [1, 2]
+
+
+def test_nameless_bulk_review_approves_latest_active_engine_audio(monkeypatch, tmp_path):
+    older, latest, other = "a" * 32, "b" * 32, "c" * 32
+    state = {"tts_engine": "voxcpm2", "nameless_responses": {"42": [
+        {"id": older, "engine": "voxcpm2", "approved": True},
+        {"id": latest, "engine": "voxcpm2", "approved": False},
+        {"id": other, "engine": "drama3-q4", "approved": False},
+    ]}}
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(server, "nameless_rows", lambda: {42: {
+        "shared_with_npc": False, "has_tokens": False, "uncertain_context": False,
+    }})
+    monkeypatch.setattr(server, "update_state", lambda fn: state.update(fn(state)) or state)
+    for version in (older, latest):
+        path = server.nameless_record_path(42, version)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"audio")
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.put("/api/nameless/review", json={"strrefs": [42], "approved": True},
+                          headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+    assert response.json() == {"updated": 1, "skipped": 0, "engine": "voxcpm2"}
+    versions = state["nameless_responses"]["42"]
+    assert [(row["id"], row["approved"]) for row in versions] == [
+        (older, False), (latest, True), (other, False)
+    ]
+
+
 def test_nameless_shared_or_variable_text_cannot_generate(monkeypatch):
     monkeypatch.setattr(server, "nameless_rows", lambda: {42: {"shared_with_npc": True, "has_tokens": False}})
     client = TestClient(server.app, base_url="http://127.0.0.1:8765")

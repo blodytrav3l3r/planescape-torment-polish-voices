@@ -31,18 +31,25 @@ Operacja działa w tle. Okno pokazuje etapy weryfikacji, kopiowania i konfigurac
 
 ## Generowanie partiami
 
-Jedno zadanie generowania jest dzielone na grupy do 32 kwestii, aby ograniczyć pamięć workflow i audio. Każda grupa współdzieli jeden loader modelu Drama 3 i jeden loader kodeka. Audio referencyjne jest kodowane raz dla każdej unikalnej pary audio/transkrypcja. Każda kwestia ma własne węzły generowania, dekodowania i zapisu. Zwrócone pliki są archiwizowane pod identyfikatorem silnika `drama3-w4a8`, więc można niezależnie zatwierdzać je i wybierać do paczki moda.
+Zadanie aplikacji może zawierać do 32 kwestii, a runtime dzieli je na workflow ComfyUI po maksymalnie cztery. Każdy workflow współdzieli jeden loader modelu Drama 3 i jeden loader kodeka. Audio referencyjne jest kodowane raz dla każdej unikalnej pary audio/transkrypcja. Każda kwestia ma własne węzły generowania, dekodowania i zapisu. Zwrócone pliki są archiwizowane pod identyfikatorem silnika `drama3-w4a8`, więc można niezależnie zatwierdzać je i wybierać do paczki moda.
 
-ComfyUI zachowuje załadowany model między grupami i kwestiami. Wyładowanie silnika kończy odizolowany proces i zwalnia pamięć GPU oraz przypiętą pamięć hosta. Pliki referencyjne większe niż 128 MB są odrzucane. Tymczasowe pliki WAV są usuwane z katalogu wyjściowego ComfyUI po przekazaniu ich do aplikacji.
+Runtime wysyła do jednego workflow ComfyUI do czterech kwestii. To osobne węzły generowania z zachowaniem jednego pliku na STRREF; współdzielą załadowany model, kodek i zakodowaną próbkę głosu. Po potwierdzonym błędzie wykonania workflow aplikacja ponawia jego kwestie pojedynczo. Po niejednoznacznym błędzie transportu nie ponawia zadań, bo pierwotny workflow może nadal działać. Na tym komputerze, po rozgrzaniu modelu, cztery różne kwestie Dakkona (łącznie 37,84 s audio) wygenerowały się w 52,70 s osobno i 18,28 s w jednym workflow (2,9× szybciej). Pliki WAV były próbkowo identyczne dla obu trybów. Zimny start runtime’u w tym pomiarze trwał 52,58 s i jest osobnym kosztem pierwszego użycia.
+
+Loader W4A8 rezerwuje 18 GB cache'u ekspertów w VRAM. To może ograniczyć odczyty z RAM i przyspieszyć generowanie, ale nie zmniejsza pamięci RAM zajmowanej przez pełny zestaw ekspertów. Na karcie 24 GB zostaje mniej miejsca na pozostałe bufory, więc inne procesy GPU mogą spowodować brak pamięci.
+
+W panelu **Modele lokalne → Drama 3 · W4A8 → Budżet pamięci** można włączać lub wyłączać pinowanie ekspertów w RAM. Oba tryby nadal ładują cały bank ekspertów do pamięci systemowej; wyłączenie pinowania tylko pozwala systemowi stronicować pamięć i nie przełącza ekspertów na dysk. Pole budżetu RAM jest celem informacyjnym: runtime nie egzekwuje twardego limitu RAM ani nie prowadzi własnego, ograniczonego cache'u ekspertów w RAM. Cache VRAM jest przekazywany jako `expert_cache_gb`. Zmiany ustawień zatrzymują działający runtime i zaczną obowiązywać przy następnym uruchomieniu.
+
+ComfyUI zachowuje załadowany model między grupami i zadaniami, żeby nie ładować wag ponownie dla każdej kwestii. Po 5 minutach bezczynności aplikacja automatycznie kończy odizolowany proces i zwalnia pamięć GPU oraz pamięć hosta. Następne zadanie uruchamia runtime ponownie. Ręczne wyładowanie i zamknięcie aplikacji również zwalniają pamięć. Pliki referencyjne większe niż 128 MB są odrzucane. Tymczasowe pliki WAV są usuwane z katalogu wyjściowego ComfyUI po przekazaniu ich do aplikacji.
 
 ## Wybór silnika i eksport
 
 Wybierz **Drama 3 · W4A8 · PyTorch** w selektorze silnika syntezy. Nagrania pozostają rozdzielone według identyfikatora silnika. Ten wybór jest dostępny również jako źródło audio w kreatorze moda i eksporcie odpowiedzi Bezimiennego.
 
-Przed generowaniem wybierz próbki głosu z zapisaną, dokładną transkrypcją. Pierwsze generowanie uruchamia osobny runtime i ładuje W4A8; następne zadania korzystają z tego samego runtime’u, dopóki go nie wyładujesz.
+Przed generowaniem wybierz próbki głosu z zapisaną, dokładną transkrypcją. Pierwsze generowanie uruchamia osobny runtime i ładuje W4A8; kolejne zadania w ciągu 5 minut korzystają z tego samego procesu. Po dłuższej bezczynności W4A8 zostaje wyładowany automatycznie.
 
 ## Ograniczenia
 
 - Aplikacja nie pobiera automatycznie modelu 24,6 GB, kodeka, ComfyUI ani środowiska PyTorch.
 - W4A8 używa domyślnych parametrów temperatury i top-p Drama 3; ustawienia `audio.cpp` dla Q3/Q4 go nie dotyczą.
-- Suwaki dostrajania próbki głosu są dostępne obecnie tylko dla Q3/Q4.
+- Panel **Dostrajanie barwy próbki** w ustawieniach głosu działa dla Q3, Q4 i W4A8. Zmiany dotyczą wybranej postaci, a oryginalny plik próbki pozostaje bez zmian.
+- W panelu można opcjonalnie wskazać płeć próbki i docelową barwę. Dla jawnego wyboru żeńska→męska lub męska→żeńska aplikacja eksperymentalnie koryguje wysokość i formanty we wszystkich wariantach Drama 3. Nie jest to konwersja płci przez model i nie gwarantuje naturalnego głosu; zawsze odsłuchaj podgląd i dostrój suwaki.

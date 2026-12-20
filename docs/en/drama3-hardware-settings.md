@@ -21,6 +21,10 @@ The target GPU is an NVIDIA GeForce RTX 4090 with 24,564 MiB VRAM. The pinned au
 
 The adapter sets top-k 4097, tag-aware chunking, chunk size 128, seed 123, eight CPU threads, context 2048, and a 1024 token limit. The app-owned `audiocpp_server` reuses one loaded model across synthesis requests. CPU expert layers are variant-specific: Q3=0 and Q4=4 by default.
 
+## Optional RAM-saving mode
+
+Drama 3 model settings can enable disk-backed expert banks for Q3/Q4. The runtime reads selected banks from the GGUF into a bounded cache instead of keeping all banks resident in the process. The OS may still retain reads in its reclaimable file cache. Cache size ranges from 8 to 256 slots per layer; the initial value of 8 limits cache use but increases disk reads and may slow generation. A fast NVMe drive is recommended. The mode is off by default and does not apply to W4A8. Its quality and speed have not yet been compared on real dialogue from this machine.
+
 On 17 December 2026, two requests were measured for the same short line, “Ty, cóż cię tutaj sprowadza?”, with the STRREF 706 Hi-Fi reference. These are one smoke run per profile, not averaged benchmarks.
 
 | Q4 CPU expert layers | Load time | First request | Second request | Peak VRAM | Peak working set |

@@ -84,12 +84,32 @@ def test_summary_progress_includes_audio_index_work(monkeypatch):
 
     monkeypatch.setattr(server, "project_audio_status_index", indexed_statuses)
 
-    server._summary_data(lambda completed, total: progress.append((completed, total)))
+    server._summary_data(lambda completed, total, _detail=None: progress.append((completed, total)))
 
     completed_values = [completed for completed, _total in progress]
     assert completed_values == sorted(completed_values)
     assert any(completed > 0 for completed in completed_values)
     assert progress[-1][0] == progress[-1][1]
+
+
+def test_summary_progress_reports_the_current_work_phase(monkeypatch):
+    progress = []
+
+    def indexed_statuses(_state, lines=None, progress_callback=None):
+        requested = server.LINES if lines is None else lines
+        if progress_callback:
+            progress_callback(0, len(requested))
+            progress_callback(len(requested), len(requested))
+        return {line["id"]: {"saved": False, "current": False} for line in requested}
+
+    monkeypatch.setattr(server, "project_audio_status_index", indexed_statuses)
+    server._summary_data(lambda completed, total, detail=None: progress.append((completed, total, detail)))
+
+    details = [detail for _completed, _total, detail in progress]
+    assert details[0] == "Odczytuję stan projektu"
+    assert any(detail and "Indeksuję pliki audio" in detail for detail in details)
+    assert any(detail and "Podsumowuję dialogi" in detail for detail in details)
+    assert any(detail and "Sprawdzam kompletność paczki" in detail for detail in details)
 
 
 def test_audio_status_invalidation_does_not_wait_for_a_cold_scan(monkeypatch, tmp_path):

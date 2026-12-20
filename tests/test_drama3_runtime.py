@@ -146,6 +146,23 @@ def test_generation_options_use_only_selected_variant_settings(tmp_path, engine,
     assert options["options"]["top_k"] == 4097
 
 
+@pytest.mark.parametrize("engine", ["drama3-q3", "drama3-q4"])
+def test_disk_expert_settings_reach_the_audio_cpp_runtime(tmp_path, monkeypatch, engine):
+    processes, _requests = _install_audio_cpp_stub(monkeypatch, tmp_path)
+    reference = tmp_path / "voice.wav"
+    sf.write(reference, np.zeros(4410, dtype=np.float32), 44100, subtype="PCM_16")
+    settings = {"disk_experts": True, "expert_cache_size": 8}
+    options = drama3_options("Ty! Cóż?", reference, "Próbka głosu.", settings, engine)
+    adapter = Drama3Adapter(tmp_path, tmp_path / "model.gguf", engine)
+
+    adapter.generate(**options)
+
+    session = processes[0].config["models"][0]["session_options"]
+    assert session["fish_drama3.disk_experts"] is True
+    assert session["fish_drama3.expert_cache_size"] == 8
+    adapter.unload()
+
+
 def test_missing_transcript_and_unknown_variant_are_rejected(tmp_path):
     with pytest.raises(ValueError):
         drama3_options("Cześć", tmp_path / "voice.wav", "")
@@ -160,6 +177,31 @@ def test_settings_reject_invalid_context_and_unknown_options():
     with pytest.raises(ValueError):
         normalize_drama3_settings({"command": "anything"})
     assert normalize_drama3_settings({"cpu_expert_layers": 12})["cpu_expert_layers"] == 12
+
+
+def test_disk_expert_settings_are_opt_in_and_cache_is_bounded():
+    defaults = normalize_drama3_settings({})
+    assert defaults["disk_experts"] is False
+    assert defaults["expert_cache_size"] == 8
+    assert normalize_drama3_settings({"disk_experts": True, "expert_cache_size": 16})["disk_experts"] is True
+    for settings in ({"disk_experts": 1}, {"expert_cache_size": 7}, {"expert_cache_size": 257}):
+        with pytest.raises(ValueError):
+            normalize_drama3_settings(settings)
+
+
+def test_settings_api_persists_disk_expert_profile():
+    from fastapi.testclient import TestClient
+    from app import server
+
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+    response = client.put("/api/drama3/settings", json={"disk_experts": True, "expert_cache_size": 8})
+
+    assert response.status_code == 200
+    assert response.json()["disk_experts"] is True
+    assert response.json()["expert_cache_size"] == 8
+    assert client.get("/api/drama3/settings").json() == response.json()
+    invalid = client.put("/api/drama3/settings", json={"disk_experts": "yes", "expert_cache_size": 8})
+    assert invalid.status_code == 400
 
 
 def test_server_reuses_one_loaded_process_for_multiple_audio_requests(tmp_path, monkeypatch):

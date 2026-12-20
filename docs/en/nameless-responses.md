@@ -11,9 +11,9 @@ The **Nameless One** view is a separate catalog of player replies, opened from t
 
 ## Browse and generate
 
-Filter the catalog by text/StrRef, speaker, dialogue code and audio status. The list is paginated; select the current page or all eligible results matching the current filters. Replies with unresolved speaker context, strings shared with NPC text or variables are excluded from generation because the app cannot confirm they are spoken by the Nameless One.
+Filter the catalog by text/StrRef, speaker, dialogue code and active-engine Polish audio status: missing audio, has audio, awaiting approval, approved or needs review. The list is paginated; select the current page, all eligible results matching the filters, or eligible results with or without audio. Replies with unresolved speaker context, strings shared with NPC text or variables are excluded from generation and bulk approval because the app cannot confirm they are spoken by the Nameless One.
 
-Generate one reply or a selection. The queue runs sequentially and can be cancelled in the job panel. Each result is a separate version associated with the active engine; generation does not approve the audio. Each response row lets you play, approve/revoke approval, or delete a version. You can also select multiple files on a page for bulk deletion. Deletion affects generated files only, not the game's source recordings. Approval applies to a specific response version and engine.
+Generate one reply or a selection. The queue runs sequentially and can be cancelled in the job panel. Each result is a separate version associated with the active engine; generation does not approve the audio. Each response row lets you play, approve/revoke approval, or delete a version. The bulk approval action approves the newest existing active-engine version for each selected response and reports entries skipped because they lack audio. You can also select multiple files on a page for bulk deletion. Deletion affects generated files only, not the game's source recordings. Approval applies to a specific response version and engine.
 
 ## Export responses
 

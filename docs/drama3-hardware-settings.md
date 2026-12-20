@@ -25,6 +25,10 @@ Adapter ustawia top-k 4097, tag-aware chunking, chunk size 128, seed 123, osiem 
 
 UI nie oferuje pola dla CPU expert layers; obecne wartości per wariant pochodzą z profilu startowego backendu.
 
+## Opcjonalny tryb oszczędzania RAM
+
+W ustawieniach modelu Drama 3 można włączyć dyskowe banki ekspertów dla Q3/Q4. Runtime odczytuje wtedy wybrane banki z GGUF do ograniczonego cache'u zamiast utrzymywać wszystkie banki w pamięci procesu. System może nadal buforować odczyty w odzyskiwalnym cache'u pliku. Cache ma zakres 8–256 wpisów na warstwę; wartość początkowa 8 ogranicza cache, ale zwiększa liczbę odczytów i może wydłużyć generowanie. Zalecany jest szybki dysk NVMe. Tryb jest domyślnie wyłączony i nie dotyczy W4A8. Nie został jeszcze porównany jakościowo ani czasowo na rzeczywistych kwestiach tego komputera.
+
 ## Pomiar Q4 na RTX 4090
 
 17 grudnia 2026 uruchomiono po dwa żądania dla tej samej kwestii „Ty, cóż cię tutaj sprowadza?” i referencji Hi‑Fi STRREF 706. Czasy są pojedynczym smoke testem, nie uśrednionym benchmarkiem.

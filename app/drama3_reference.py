@@ -14,6 +14,33 @@ TUNING_LIMITS = {
     "formant": (-3, 3), "sibilance": (0, 100), "compression": (0, 100),
     "reverb": (0, 30), "gate": (0, 100),
 }
+REFERENCE_GENDERS = {"unknown", "male", "female"}
+TARGET_GENDERS = {"preserve", "male", "female"}
+
+
+def normalize_reference_gender(values: dict[str, Any] | None) -> dict[str, str]:
+    settings = values or {}
+    if not isinstance(settings, dict) or set(settings) - {"source", "target"}:
+        raise ValueError("Nieznane ustawienie płci próbki Drama 3.")
+    source, target = settings.get("source", "unknown"), settings.get("target", "preserve")
+    if not isinstance(source, str) or not isinstance(target, str) or source not in REFERENCE_GENDERS or target not in TARGET_GENDERS:
+        raise ValueError("Wybierz prawidłową płeć próbki i docelową barwę głosu.")
+    return {"source": source, "target": target}
+
+
+def effective_reference_tuning(values: dict[str, Any] | None,
+                               gender_values: dict[str, Any] | None = None) -> dict[str, float]:
+    tuning = normalize_reference_tuning(values or {})
+    gender = normalize_reference_gender(gender_values)
+    offsets = {("female", "male"): (-2.0, -1.5), ("male", "female"): (2.0, 1.5)}
+    offset = offsets.get((gender["source"], gender["target"])) if gender["target"] != "preserve" else None
+    if offset is None:
+        return tuning
+    return {
+        **tuning,
+        "pitch": min(TUNING_LIMITS["pitch"][1], max(TUNING_LIMITS["pitch"][0], tuning["pitch"] + offset[0])),
+        "formant": min(TUNING_LIMITS["formant"][1], max(TUNING_LIMITS["formant"][0], tuning["formant"] + offset[1])),
+    }
 
 
 def normalize_reference_tuning(values: dict[str, Any]) -> dict[str, float]:

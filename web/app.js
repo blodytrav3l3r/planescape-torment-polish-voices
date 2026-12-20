@@ -199,57 +199,81 @@ function bindPageJump(inputId, buttonId, getPageCount, getCurrentPage, navigate)
   });
 }
 
+function createApiRequestTimeout(signal) {
+  const controller = new AbortController();
+  const relayAbort = () => controller.abort(signal.reason);
+  if (signal?.aborted) relayAbort();
+  else signal?.addEventListener("abort", relayAbort, { once: true });
+  const timeoutId = window.setTimeout(() => controller.abort(new Error(localizedText("Brak odpowiedzi serwera po 120 s."))), 120_000);
+  return {
+    signal: controller.signal,
+    dispose() {
+      window.clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", relayAbort);
+    },
+  };
+}
+
 async function api(path, options, onProgress) {
   onProgress?.(0);
-  const response = await fetch(path, options);
-  onProgress?.(35);
-  const data = await response.json().catch(() => ({}));
-  onProgress?.(75);
-  if (!response.ok) {
-    const error = new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
-    error.status = response.status;
-    throw error;
+  const requestTimeout = createApiRequestTimeout(options?.signal);
+  try {
+    const requestOptions = requestTimeout ? { ...(options || {}), signal: requestTimeout.signal } : options;
+    const response = await fetch(path, requestOptions);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  } finally {
+    requestTimeout?.dispose();
   }
-  return data;
 }
 
 async function apiWithProgressStream(path, onProgress) {
-  const response = await fetch(path);
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
-  }
-  if (!response.body) throw new Error(localizedText("Serwer nie udostępnił strumienia postępu."));
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let result;
-  let completed = false;
-  const processEvent = (block) => {
-    const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-    if (!data) return;
-    const event = JSON.parse(data);
-    if (event.type === "progress") {
-      const percent = event.total > 0 ? Math.min(99, Math.floor((event.completed / event.total) * 100)) : 0;
-      onProgress?.(percent);
-    } else if (event.type === "complete") {
-      result = event.result;
-      completed = true;
-    } else if (event.type === "error") {
-      throw new Error(localizedText(event.message || "Nie udało się wczytać danych modułu."));
+  const requestTimeout = createApiRequestTimeout();
+  try {
+    const response = await fetch(path, requestTimeout ? { signal: requestTimeout.signal } : undefined);
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.message || "Nie udało się połączyć z lokalnym serwerem.");
     }
-  };
-  while (true) {
-    const chunk = await reader.read();
-    buffer += decoder.decode(chunk.value || new Uint8Array(), { stream: !chunk.done });
-    const blocks = buffer.split(/\r?\n\r?\n/);
-    buffer = blocks.pop() || "";
-    blocks.forEach(processEvent);
-    if (chunk.done) break;
+    if (!response.body) throw new Error(localizedText("Serwer nie udostępnił strumienia postępu."));
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let result;
+    let completed = false;
+    const processEvent = (block) => {
+      const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+      if (!data) return;
+      const event = JSON.parse(data);
+      if (event.type === "progress") {
+        const percent = event.total > 0 ? Math.min(99, Math.floor((event.completed / event.total) * 100)) : 0;
+        onProgress?.(percent, event.detail || "");
+      } else if (event.type === "complete") {
+        result = event.result;
+        completed = true;
+      } else if (event.type === "error") {
+        throw new Error(localizedText(event.message || "Nie udało się wczytać danych modułu."));
+      }
+    };
+    while (true) {
+      const chunk = await reader.read();
+      buffer += decoder.decode(chunk.value || new Uint8Array(), { stream: !chunk.done });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || "";
+      blocks.forEach(processEvent);
+      if (chunk.done) break;
+    }
+    if (buffer.trim()) processEvent(buffer);
+    if (!completed) throw new Error(localizedText("Serwer przerwał przesyłanie postępu przed końcem wczytywania."));
+    return result;
+  } finally {
+    requestTimeout?.dispose();
   }
-  if (buffer.trim()) processEvent(buffer);
-  if (!completed) throw new Error(localizedText("Serwer przerwał przesyłanie postępu przed końcem wczytywania."));
-  return result;
 }
 
 function audioOutputProfileFromForm() {
@@ -1203,13 +1227,16 @@ const namelessSelection = new Set();
 const namelessFileSelection = new Set();
 let namelessPageItems = [];
 let namelessPageFiles = [];
-let namelessPlayer = null;
 let namelessDeletePending = false;
 function updateNamelessSelection() {
   byId("namelessGenerateSelected").disabled = !namelessSelection.size || Boolean(ui.jobId);
   byId("namelessGenerateSelected").textContent = "Generuj zaznaczone (" + namelessSelection.size + ")";
+  byId("namelessApproveSelected").disabled = !namelessSelection.size || Boolean(ui.jobId);
+  byId("namelessApproveSelected").textContent = "Zatwierdź zaznaczone audio (" + namelessSelection.size + ")";
   byId("namelessSelectPage").disabled = Boolean(ui.jobId);
   byId("namelessSelectAll").disabled = Boolean(ui.jobId);
+  byId("namelessSelectMissing").disabled = Boolean(ui.jobId);
+  byId("namelessSelectHasAudio").disabled = Boolean(ui.jobId);
   byId("namelessClearSelection").disabled = !namelessSelection.size;
   byId("namelessList").querySelectorAll("[data-nameless-check]").forEach((input) => {
     input.checked = namelessSelection.has(Number(input.dataset.namelessCheck));
@@ -1285,7 +1312,7 @@ function namelessRowHtml(r) {
     const checkboxLabel = window.StudioI18n?.locale === "en"
       ? `Select audio for STRREF ${r.strref}, version ${index + 1}`
       : `Zaznacz audio STRREF ${r.strref}, wersja ${index + 1}`;
-    return '<div class="nameless-version"><label class="nameless-file-check"><input type="checkbox" data-nameless-file-check="' + namelessFileKey(r.strref, v.id) + '" aria-label="' + checkboxLabel + '"></label><span>Wersja ' + (index + 1) + ' · ' + escapeHtml(v.engine) + (v.approved ? ' · zatwierdzona' : ' · do odsłuchu') + '</span><button class="button button-quiet" data-nameless-play="' + escapeHtml(v.audio_url) + '" aria-label="Odsłuchaj wersję ' + (index + 1) + '">🔊 Odsłuchaj</button><button class="button button-quiet" data-nameless-review="' + r.strref + ':' + v.id + '" data-approved="' + !v.approved + '">' + (v.approved ? 'Cofnij zatwierdzenie' : 'Zatwierdź wersję') + '</button><button class="button button-danger" data-nameless-delete="' + r.strref + ':' + v.id + '">Usuń plik</button></div>';
+    return '<div class="nameless-version"><label class="nameless-file-check"><input type="checkbox" data-nameless-file-check="' + namelessFileKey(r.strref, v.id) + '" aria-label="' + checkboxLabel + '"></label><span>Wersja ' + (index + 1) + ' · ' + escapeHtml(v.engine) + (v.approved ? ' · zatwierdzona' : ' · do odsłuchu') + '</span><audio controls preload="none" src="' + escapeHtml(v.audio_url) + '" aria-label="Odtwarzacz wersji ' + (index + 1) + '"></audio><button class="button button-quiet" data-nameless-review="' + r.strref + ':' + v.id + '" data-approved="' + !v.approved + '">' + (v.approved ? 'Cofnij zatwierdzenie' : 'Zatwierdź wersję') + '</button><button class="button button-danger" data-nameless-delete="' + r.strref + ':' + v.id + '">Usuń plik</button></div>';
   }).join("");
   const statuses = { missing: "Bez audio", review: "Do odsłuchu", approved: "Zatwierdzone" };
   const contexts = r.contexts.map((c) => '<li>' + escapeHtml((c.speakers.join(", ") || "Nieustalony rozmówca") + " · " + c.dialogue + " · stan " + c.state + " · przejście " + c.transition) + (c.condition ? '<pre>' + escapeHtml(c.condition) + '</pre>' : '') + '</li>').join("");
@@ -1313,6 +1340,10 @@ async function refreshNameless() {
   byId("namelessExportEngine").value = summary.active_engine;
   byId("namelessExport").href = "/api/nameless/export?audio_source=" + encodeURIComponent(summary.active_engine);
   byId("namelessCount").textContent = formatNumber(data.total) + " odpowiedzi";
+  byId("namelessStatus").value = byId("namelessStatus").value || "all";
+  document.querySelectorAll("[data-nameless-status]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.namelessStatus === byId("namelessStatus").value));
+  });
   byId("namelessPage").textContent = "Strona " + (Math.floor(namelessOffset / 50) + 1);
   byId("namelessPrev").disabled = namelessOffset === 0;
   byId("namelessNext").disabled = namelessOffset + 50 >= data.total;
@@ -1352,6 +1383,27 @@ async function selectAllNamelessResults() {
     ? `Selected ${formatNumber(result.selectable_total)} responses. Skipped ${formatNumber(skipped)} requiring review.`
     : "Zaznaczono " + formatNumber(result.selectable_total) + " odpowiedzi. Pominięto " + formatNumber(skipped) + " wymagających kontroli.");
 }
+async function selectNamelessByAudioStatus(status) {
+  if (ui.jobId) return;
+  const filters = namelessResponseFilters();
+  filters.set("status", status);
+  const result = await api("/api/nameless/selectable-refs?" + filters);
+  namelessSelection.clear();
+  result.refs.forEach((ref) => namelessSelection.add(ref));
+  updateNamelessSelection();
+  showToast("Zaznaczono " + formatNumber(result.selectable_total) + " odpowiedzi. Pominięto " + formatNumber(result.total - result.selectable_total) + " wymagających kontroli.");
+}
+async function approveSelectedNamelessResponses() {
+  if (ui.jobId || !namelessSelection.size) return;
+  const result = await api("/api/nameless/review", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ strrefs: [...namelessSelection], approved: true }),
+  });
+  namelessSelection.clear();
+  await refreshNameless();
+  showToast("Zatwierdzono " + formatNumber(result.updated) + " nagrań. Pominięto " + formatNumber(result.skipped) + " bez aktualnego audio aktywnego modelu.");
+}
 byId("namelessList").addEventListener("change", (event) => {
   const fileKey = event.target.dataset.namelessFileCheck;
   if (fileKey) {
@@ -1367,7 +1419,10 @@ byId("namelessList").addEventListener("change", (event) => {
 });
 byId("namelessSelectPage").addEventListener("click", () => { namelessPageItems.forEach((ref) => namelessSelection.add(ref)); updateNamelessSelection(); });
 byId("namelessSelectAll").addEventListener("click", () => selectAllNamelessResults().catch((error) => showToast(error.message, true)));
+byId("namelessSelectMissing").addEventListener("click", () => selectNamelessByAudioStatus("missing").catch((error) => showToast(error.message, true)));
+byId("namelessSelectHasAudio").addEventListener("click", () => selectNamelessByAudioStatus("has_audio").catch((error) => showToast(error.message, true)));
 byId("namelessClearSelection").addEventListener("click", () => { namelessSelection.clear(); updateNamelessSelection(); });
+byId("namelessApproveSelected").addEventListener("click", () => approveSelectedNamelessResponses().catch((error) => showToast(error.message, true)));
 byId("namelessSelectFilesPage").addEventListener("click", () => { namelessPageFiles.forEach((key) => { if (namelessFileSelection.size < 250) namelessFileSelection.add(key); }); updateNamelessFileSelection(); });
 byId("namelessClearFiles").addEventListener("click", () => { namelessFileSelection.clear(); updateNamelessFileSelection(); });
 byId("namelessDeleteSelected").addEventListener("click", () => deleteNamelessFiles([...namelessFileSelection]).catch((error) => showToast(error.message, true)));
@@ -1421,9 +1476,14 @@ byId("namelessList").addEventListener("submit", async (event) => {
   } catch (error) { showToast(error.message, true); }
 });
 
-["namelessSearch", "namelessSpeaker", "namelessDialogue", "namelessStatus"].forEach((id) => {
+["namelessSearch", "namelessSpeaker", "namelessDialogue"].forEach((id) => {
   byId(id).addEventListener("change", () => { namelessOffset = 0; refreshNameless().catch((error) => showToast(error.message, true)); });
 });
+document.querySelectorAll("[data-nameless-status]").forEach((button) => button.addEventListener("click", () => {
+  byId("namelessStatus").value = button.dataset.namelessStatus;
+  namelessOffset = 0;
+  refreshNameless().catch((error) => showToast(error.message, true));
+}));
 byId("namelessReset").addEventListener("click", () => {
   byId("namelessSearch").value = ""; byId("namelessSpeaker").value = ""; byId("namelessStatus").value = "all";
   byId("namelessDialogue").value = "";
@@ -1432,9 +1492,13 @@ byId("namelessReset").addEventListener("click", () => {
 byId("namelessPrev").addEventListener("click", () => { namelessOffset = Math.max(0, namelessOffset - 50); refreshNameless().catch((error) => showToast(error.message, true)); });
 byId("namelessNext").addEventListener("click", () => { namelessOffset += 50; refreshNameless().catch((error) => showToast(error.message, true)); });
 byId("namelessExportEngine").addEventListener("change", () => { byId("namelessExport").href = "/api/nameless/export?audio_source=" + encodeURIComponent(byId("namelessExportEngine").value); });
+byId("namelessList").addEventListener("play", (event) => {
+  if (!(event.target instanceof HTMLAudioElement)) return;
+  document.querySelectorAll("audio").forEach((audio) => { if (audio !== event.target) audio.pause(); });
+}, true);
 
 document.addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-nameless-sample],[data-nameless-generate],[data-nameless-play],[data-nameless-review],[data-nameless-delete]");
+  const button = event.target.closest("[data-nameless-sample],[data-nameless-generate],[data-nameless-review],[data-nameless-delete]");
   if (!button) return;
   try {
     button.disabled = true;
@@ -1447,17 +1511,6 @@ document.addEventListener("click", async (event) => {
       await refreshNameless();
     } else if (button.dataset.namelessGenerate) {
       await startNamelessGeneration([Number(button.dataset.namelessGenerate)]);
-    } else if (button.dataset.namelessPlay) {
-      document.querySelectorAll("audio").forEach((a) => a.pause());
-      if (namelessPlayer) {
-        namelessPlayer.pause();
-        namelessPlayer.remove();
-      }
-      const audio = new Audio(button.dataset.namelessPlay);
-      namelessPlayer = audio;
-      audio.controls = true;
-      button.after(audio);
-      await audio.play();
     } else if (button.dataset.namelessReview) {
       const [ref, version] = button.dataset.namelessReview.split(":");
       await api(`/api/nameless/review/${ref}/${version}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved: button.dataset.approved === "true" }) });
@@ -1478,7 +1531,7 @@ function groupLabel(groupId) {
 async function refreshSummary(onProgress, { includeModelCounts = false } = {}) {
   const query = includeModelCounts ? "" : "?include_model_counts=false";
   ui.summary = onProgress
-    ? await apiWithProgressStream("/api/summary/progress" + query, (percent) => onProgress(Math.round(percent * 0.9)))
+    ? await apiWithProgressStream("/api/summary/progress" + query, (percent, detail) => onProgress(Math.round(percent * 0.9), detail))
     : await api("/api/summary" + query);
   onProgress?.(90);
   renderSummaryData(ui.summary);
@@ -1542,6 +1595,29 @@ async function refreshPackageModelVersions() {
   return ui.modelAudioCounts;
 }
 
+function renderRuntimeLoadHealth(model) {
+  const health = byId("runtimeLoadHealth");
+  const age = Math.max(0, Number(model.load_progress_age_seconds) || 0);
+  const elapsed = Math.max(0, Number(model.load_elapsed_seconds) || 0);
+  health.hidden = false;
+  const apiWaitTooLong = model.load_waiting_api_too_long === true;
+  health.dataset.state = model.load_stalled ? "stalled" : apiWaitTooLong ? "waiting" : "active";
+  if (model.load_stalled) {
+    health.textContent = `${localizedText("Brak sygnału postępu od")} ${age} s · ${localizedText("możliwe zawieszenie")}. ${localizedText("Ostatni etap")}: ${model.load_stage || localizedText("nieznany")}.`;
+    return;
+  }
+  if (apiWaitTooLong) {
+    const stateAge = Math.max(0, Number(model.load_process_state_age_seconds) || 0);
+    health.textContent = `${localizedText("ComfyUI nadal działa, API nie odpowiada od")} ${stateAge} s · ${localizedText("pierwsze uruchomienie może trwać dłużej")}. ${localizedText("Ostatni etap")}: ${model.load_stage || localizedText("nieznany")}.`;
+    return;
+  }
+  const waitingForApi = model.load_process_state === "waiting_api";
+  const stateText = waitingForApi
+    ? localizedText("Proces ComfyUI działa, oczekuje na API")
+    : localizedText("Proces działa");
+  health.textContent = `${stateText} · ${localizedText("sygnał")} ${age} s temu · ${localizedText("ładowanie trwa")} ${elapsed} s.`;
+}
+
 function renderRuntime(data) {
   ui.supportsGenerationRecovery = data.capabilities?.generation_recovery === true;
   const model = data.model || {};
@@ -1560,6 +1636,9 @@ function renderRuntime(data) {
     byId("runtimeLoadStage").textContent = model.load_stage || "Przygotowanie modelu";
     byId("runtimeLoadPercent").textContent = percent + "%";
     byId("runtimeLoadBar").value = percent;
+    renderRuntimeLoadHealth(model);
+  } else {
+    byId("runtimeLoadHealth").hidden = true;
   }
   ui.modelStatus = status;
   const pill = byId("modelStatePill");
@@ -2060,11 +2139,14 @@ function renderLocalModelCards() {
   const container = byId("localModelCards");
   container.replaceChildren();
   ui.localModels.forEach((model) => {
-    const card = document.createElement("button");
-    card.type = "button";
+    const card = document.createElement("article");
     card.className = "local-model-card card-surface";
-    card.setAttribute("aria-pressed", String(model.id === ui.localModelId));
     card.dataset.modelId = model.id;
+    card.dataset.selected = String(model.id === ui.localModelId);
+    const select = document.createElement("button");
+    select.type = "button";
+    select.className = "local-model-card-select";
+    select.setAttribute("aria-pressed", String(model.id === ui.localModelId));
     const kind = document.createElement("span");
     kind.className = "label";
     kind.textContent = model.kind === "ASR" ? "ASR" : "TTS";
@@ -2084,12 +2166,26 @@ function renderLocalModelCards() {
     const pathLabel = document.createElement("span");
     pathLabel.textContent = localizedText("Lokalizacja plików");
     path.append(pathLabel, document.createTextNode(model.path || localizedText("Nie ustalono ścieżki")));
-    card.append(kind, name, purpose, state, size, path);
-    card.addEventListener("click", () => {
+    select.append(kind, name, purpose, state, size, path);
+    select.addEventListener("click", () => {
       ui.localModelId = model.id;
       renderLocalModelCards();
       renderLocalModelDetail();
     });
+    card.append(select);
+    if (model.loaded) {
+      const unload = document.createElement("button");
+      unload.type = "button";
+      unload.className = "button button-quiet local-model-unload";
+      unload.textContent = localizedText("Wyłącz i zwolnij pamięć");
+      unload.setAttribute("aria-label", `${localizedText("Wyłącz i zwolnij pamięć")}: ${model.name}`);
+      const installationBusy = LOCAL_MODEL_INSTALL_ACTIVE_STATES.includes(installState);
+      const transitionBusy = ["loading", "unloading"].includes(model.state);
+      unload.disabled = installationBusy || transitionBusy;
+      if (transitionBusy) unload.textContent = localizedText(LOCAL_MODEL_STATE_LABELS[model.state]);
+      unload.addEventListener("click", () => runLocalModelAction(model, unload));
+      card.append(unload);
+    }
     container.append(card);
   });
 }
@@ -2099,6 +2195,8 @@ function renderLocalModelDetail() {
   if (!model) return;
   byId("drama3SettingsPanel").hidden = !["drama3-q3", "drama3-q4"].includes(model.id);
   if (["drama3-q3", "drama3-q4"].includes(model.id)) refreshDrama3Settings().catch((error) => showToast(error.message, true));
+  byId("w4a8ResourcePanel").hidden = model.id !== "drama3-w4a8";
+  if (model.id === "drama3-w4a8") refreshW4a8ResourceSettings().catch((error) => showToast(error.message, true));
   byId("localModelDetailKind").textContent = model.kind === "ASR" ? "MODEL ASR · ROZPOZNAWANIE" : "MODEL TTS · SYNTEZA";
   byId("localModelDetailHeading").textContent = model.name;
   byId("localModelDetailSummary").textContent = `${model.repository} · ${localizedText(model.loaded ? "Wczytany do pamięci" : LOCAL_MODEL_STATE_LABELS[model.state] || "Sprawdzam…")}`;
@@ -2195,16 +2293,50 @@ async function refreshDrama3Settings() {
   const form = byId("drama3SettingsForm");
   const settings = await api("/api/drama3/settings");
   if (form.contains(document.activeElement)) return;
-  Object.entries(settings).forEach(([key, value]) => { if (form.elements.namedItem(key)) form.elements.namedItem(key).value = String(value); });
+  Object.entries(settings).forEach(([key, value]) => {
+    const field = form.elements.namedItem(key);
+    if (!field) return;
+    if (field.type === "checkbox") field.checked = value === true;
+    else field.value = String(value);
+  });
 }
 
 byId("drama3SettingsForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const values = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [key, Number(value)]));
+  const values = Object.fromEntries([...event.currentTarget.elements]
+    .filter((field) => field.name)
+    .map((field) => [field.name, field.type === "checkbox" ? field.checked : Number(field.value)]));
   try {
     await api("/api/drama3/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) });
     showToast("Zapisano ustawienia Drama 3.");
   } catch (error) { showToast(error.message, true); }
+});
+
+async function refreshW4a8ResourceSettings() {
+  const form = byId("w4a8ResourceForm");
+  const settings = await api("/api/drama3/w4a8/resources");
+  if (form.contains(document.activeElement)) return;
+  form.elements.namedItem("vram_cache_gb").value = String(settings.vram_cache_gb);
+  form.elements.namedItem("ram_budget_gb").value = String(settings.ram_budget_gb);
+  form.elements.namedItem("storage_mode").value = settings.storage_mode || "pinned_ram";
+}
+
+byId("w4a8ResourceForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type='submit']");
+  const settings = Object.fromEntries([...form.elements]
+    .filter((field) => field.name)
+    .map((field) => [field.name, field.type === "number" ? Number(field.value) : field.value]));
+  button.disabled = true;
+  try {
+    const saved = await api("/api/drama3/w4a8/resources", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
+    });
+    if (!saved.ram_budget_enforced) showToast("Zapisano tryb ekspertów i budżet. Limit RAM pozostaje celem, nie twardym ograniczeniem.");
+    else showToast("Zapisano budżet zasobów W4A8.");
+  } catch (error) { showToast(error.message, true); }
+  finally { button.disabled = false; }
 });
 
 function renderLocalModelInstallPanel(model) {
@@ -2518,7 +2650,11 @@ async function deleteLocalModel(model) {
   }
 }
 
-async function runLocalModelAction(model) {
+async function runLocalModelAction(model, trigger = null) {
+  if (trigger) {
+    trigger.disabled = true;
+    trigger.textContent = localizedText("Zwalniam pamięć…");
+  }
   try {
     if (model.kind === "ASR") {
       await changeAsrModel(model.loaded ? "unload" : "load");
@@ -2534,6 +2670,11 @@ async function runLocalModelAction(model) {
     await Promise.all([refreshRuntime(), refreshLocalModels()]);
   } catch (error) {
     showToast(error.message, true);
+  } finally {
+    if (trigger?.isConnected) {
+      trigger.disabled = false;
+      trigger.textContent = localizedText("Wyłącz i zwolnij pamięć");
+    }
   }
 }
 
@@ -3242,15 +3383,25 @@ function dramaReferenceValues() {
   return Object.fromEntries(dramaReferenceFields.map(([key]) => [key, Number(byId("dramaRef-" + key).value)]));
 }
 
+function dramaReferenceGender() {
+  return {
+    source: byId("dramaReferenceSourceGender").value,
+    target: byId("dramaReferenceTargetGender").value,
+  };
+}
+
 function renderDramaReferenceTuning(character) {
   const panel = byId("dramaReferencePanel");
-  panel.hidden = !["drama3-q3", "drama3-q4"].includes(ui.engineId);
+  panel.hidden = !["drama3-q3", "drama3-q4", "drama3-w4a8"].includes(ui.engineId);
   if (dramaReferenceSpeaker === character.speaker_id) return;
   dramaReferenceSpeaker = character.speaker_id;
   cancelDramaReferencePreview();
   clearDramaReferenceAudio();
   byId("dramaReferenceStatus").textContent = "";
   const settings = character.drama3_reference_tuning || {};
+  const gender = character.drama3_reference_gender || {};
+  byId("dramaReferenceSourceGender").value = gender.source || "unknown";
+  byId("dramaReferenceTargetGender").value = gender.target || "preserve";
   byId("dramaReferenceSliders").replaceChildren(...dramaReferenceFields.map(([key, title, min, max, step, unit]) => {
     const label = document.createElement("label");
     const heading = document.createElement("span");
@@ -3286,7 +3437,9 @@ async function previewDramaReference(original, signal, live = false) {
   if (!live) cancelDramaReferencePreview();
   const speaker = dramaReferenceSpeaker;
   const request = ++dramaReferenceRequest;
-  const values = original ? {} : dramaReferenceValues();
+  const values = original
+    ? {tuning: {}, gender: {source: "unknown", target: "preserve"}}
+    : {tuning: dramaReferenceValues(), gender: dramaReferenceGender()};
   const status = byId("dramaReferenceStatus");
   status.textContent = "Przygotowuję odsłuch…";
   try {
@@ -3326,6 +3479,8 @@ async function previewDramaReference(original, signal, live = false) {
 
 byId("dramaReferenceOriginal").addEventListener("click", () => previewDramaReference(true));
 byId("dramaReferencePreview").addEventListener("click", () => previewDramaReference(false));
+byId("dramaReferenceSourceGender").addEventListener("change", scheduleDramaReferencePreview);
+byId("dramaReferenceTargetGender").addEventListener("change", scheduleDramaReferencePreview);
 byId("dramaReferenceLive").addEventListener("change", () => {
   if (byId("dramaReferenceLive").checked) scheduleDramaReferencePreview();
   else {
@@ -3351,8 +3506,14 @@ byId("dramaReferenceSave").addEventListener("click", async () => {
     const character = activeVoiceProfile();
     if (character?.speaker_id === speaker) {
       character.drama3_reference_tuning = settings;
-      byId("dramaReferenceStatus").textContent = "Zapisano ustawienia postaci.";
     }
+    const genderResponse = await fetch("/api/voices/" + encodeURIComponent(speaker) + "/drama3-reference-gender", {
+      method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(dramaReferenceGender()),
+    });
+    const gender = await genderResponse.json();
+    if (!genderResponse.ok) throw new Error(gender.detail || "Nie udało się zapisać ustawień płci próbki.");
+    if (character?.speaker_id === speaker) character.drama3_reference_gender = gender;
+    byId("dramaReferenceStatus").textContent = "Zapisano ustawienia barwy postaci.";
   } catch (error) { byId("dramaReferenceStatus").textContent = error.message; }
 });
 
@@ -7206,12 +7367,11 @@ async function init() {
     renderCharacters();
   }
   let interfaceLoadStepsCompleted = 0;
-  let interfaceLoadDisplayedProgress = 0;
-  let interfaceLoadLastStepAt = performance.now();
-  let interfaceLoadAnimationFrame = 0;
-  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const startupRequestTimeoutMs = 125_000;
+  const startupStallWarningMs = 30_000;
   const loadingProgress = byId("interfaceLoadingProgress");
   const loadingSpinner = byId("interfaceLoadingSpinner");
+  const loadingHealth = byId("interfaceLoadingHealth");
   const interfaceLoadingStages = [
     { key: "background", label: "zadanie w tle" },
     ...startupTasks.map(([key, label]) => ({ key, label })),
@@ -7225,6 +7385,8 @@ async function init() {
     name.textContent = localizedText(label);
     const details = document.createElement("span");
     details.className = "interface-loading-log-details";
+    const activity = document.createElement("span");
+    activity.className = "interface-loading-log-activity";
     const state = document.createElement("span");
     state.className = "interface-loading-log-state";
     state.textContent = localizedText("Oczekuje");
@@ -7241,87 +7403,115 @@ async function init() {
     const fill = document.createElement("span");
     fill.className = "interface-loading-log-progress-fill";
     progress.append(fill);
+    const error = document.createElement("span");
+    error.className = "interface-loading-log-error";
+    error.hidden = true;
     details.append(state, percent);
-    item.append(name, details, progress);
+    item.append(name, details, activity, progress, error);
     byId("interfaceLoadingLog").append(item);
-    return [key, { item, state, percent, progress, fill }];
+    return [key, { item, state, percent, activity, progress, fill, error, value: 0, lastProgressAt: 0 }];
   }));
-  const setInterfaceLoadingLogProgress = (key, completed, total = 1) => {
+  const setInterfaceLoadingLogProgress = (key, completed, total = 1, detail = "") => {
     const stage = loadingStageItems.get(key);
-    if (!stage) return;
+    if (!stage || stage.item.dataset.state === "error") return;
     const percent = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
-    stage.percent.textContent = percent + "%";
-    stage.progress.setAttribute("aria-valuenow", String(percent));
-    stage.progress.setAttribute("aria-valuetext", percent + "%");
-    stage.fill.style.width = percent + "%";
+    stage.value = Math.max(stage.value, percent);
+    stage.lastProgressAt = performance.now();
+    stage.percent.textContent = stage.value + "%";
+    if (detail) stage.activity.textContent = localizedText(detail);
+    stage.progress.setAttribute("aria-valuenow", String(stage.value));
+    stage.progress.setAttribute("aria-valuetext", stage.value + "%");
+    stage.fill.style.width = stage.value + "%";
+    updateInterfaceLoadingProgress();
   };
-  const setInterfaceLoadingLogState = (key, status) => {
+  const setInterfaceLoadingLogState = (key, status, errorMessage = "") => {
     const stage = loadingStageItems.get(key);
     if (!stage) return;
     const statusLabels = { pending: "Oczekuje", loading: "Wczytywanie…", complete: "Gotowe", error: "Błąd" };
     stage.item.dataset.state = status;
     stage.state.textContent = localizedText(statusLabels[status]);
+    stage.error.hidden = status !== "error";
+    stage.error.textContent = status === "error" ? String(errorMessage || localizedText("Wczytywanie nie powiodło się.")).slice(0, 240) : "";
+    if (status === "loading") stage.lastProgressAt = performance.now();
     if (status === "complete") setInterfaceLoadingLogProgress(key, 1);
+    updateInterfaceLoadingProgress();
   };
   const setInterfaceLoadingStage = (label) => {
     byId("interfaceLoadingStage").textContent = localizedText(label);
   };
-  const updateInterfaceLoadingProgress = (now = performance.now()) => {
-    const confirmedPercent = (interfaceLoadStepsCompleted / interfaceLoadStepTotal) * 100;
-    const nextStepLimit = Math.min(99, confirmedPercent + 100 / interfaceLoadStepTotal * 0.96);
-    const elapsedRatio = prefersReducedMotion ? 0 : 1 - Math.exp(-(now - interfaceLoadLastStepAt) / 6000);
-    const estimatedPercent = confirmedPercent + (nextStepLimit - confirmedPercent) * elapsedRatio;
-    interfaceLoadDisplayedProgress = Math.max(interfaceLoadDisplayedProgress, estimatedPercent);
-    const progressPercent = interfaceLoadStepsCompleted === interfaceLoadStepTotal ? 100 : Math.floor(interfaceLoadDisplayedProgress);
-    const progressPosition = interfaceLoadStepsCompleted === interfaceLoadStepTotal ? 100 : interfaceLoadDisplayedProgress;
-    const progressDescription = "Około " + progressPercent + "%, ukończono " + interfaceLoadStepsCompleted + " z " + interfaceLoadStepTotal + " etapów";
-    loadingProgress.style.setProperty("--loading-progress", progressPosition + "%");
-    loadingSpinner.style.setProperty("--loading-progress", progressPosition + "%");
+  const updateInterfaceLoadingProgress = () => {
+    const totalProgress = [...loadingStageItems.values()].reduce((sum, stage) => sum + stage.value, 0);
+    const progressPercent = Math.floor(totalProgress / interfaceLoadStepTotal);
+    const progressDescription = progressPercent + "%, ukończono " + interfaceLoadStepsCompleted + " z " + interfaceLoadStepTotal + " etapów";
+    loadingProgress.style.setProperty("--loading-progress", progressPercent + "%");
+    loadingSpinner.style.setProperty("--loading-progress", progressPercent + "%");
     loadingSpinner.setAttribute("aria-valuenow", String(progressPercent));
     loadingSpinner.setAttribute("aria-valuetext", progressDescription);
     byId("interfaceLoadingPercent").textContent = progressPercent + "%";
   };
-  const animateInterfaceLoadingProgress = (now) => {
-    if (prefersReducedMotion || byId("interfaceLoading").hidden) return;
-    updateInterfaceLoadingProgress(now);
-    interfaceLoadAnimationFrame = window.requestAnimationFrame(animateInterfaceLoadingProgress);
+  const updateInterfaceLoadingHealth = () => {
+    const now = performance.now();
+    const staleStages = [...loadingStageItems.values()]
+      .filter((stage) => stage.item.dataset.state === "loading" && now - stage.lastProgressAt >= startupStallWarningMs)
+      .sort((left, right) => right.lastProgressAt - left.lastProgressAt);
+    if (!staleStages.length) {
+      loadingHealth.hidden = true;
+      return;
+    }
+    const [stage] = staleStages;
+    const elapsed = Math.floor((now - stage.lastProgressAt) / 1000);
+    const name = stage.item.querySelector(".interface-loading-log-name").textContent;
+    loadingHealth.textContent = elapsed >= 60
+      ? localizedText("Brak postępu od ") + elapsed + localizedText(" s · możliwe zawieszenie: ") + name + "."
+      : localizedText("Oczekuję na aktualizację od ") + elapsed + localizedText(" s · etap: ") + name + ".";
+    loadingHealth.hidden = false;
   };
-  if (!prefersReducedMotion) interfaceLoadAnimationFrame = window.requestAnimationFrame(animateInterfaceLoadingProgress);
+  const loadingHealthTimer = window.setInterval(updateInterfaceLoadingHealth, 1000);
+  const withStartupTimeout = (operation, label) => {
+    let timeoutId;
+    const timeout = new Promise((resolve, reject) => {
+      timeoutId = window.setTimeout(() => reject(new Error(localizedText("Przekroczono limit czasu wczytywania: ") + localizedText(label) + " (125 s).")), startupRequestTimeoutMs);
+    });
+    return Promise.race([Promise.resolve().then(operation), timeout]).finally(() => window.clearTimeout(timeoutId));
+  };
   const advanceInterfaceLoading = (label) => {
     interfaceLoadStepsCompleted = Math.min(interfaceLoadStepTotal, interfaceLoadStepsCompleted + 1);
-    interfaceLoadLastStepAt = performance.now();
     byId("interfaceLoadingCount").textContent = interfaceLoadStepsCompleted + " / " + interfaceLoadStepTotal;
     updateInterfaceLoadingProgress();
     setInterfaceLoadingStage(label);
   };
   const hideInterfaceLoading = () => {
-    window.cancelAnimationFrame(interfaceLoadAnimationFrame);
+    window.clearInterval(loadingHealthTimer);
+    loadingHealth.hidden = true;
     byId("pageLoadingBar").hidden = true;
     byId("interfaceLoading").hidden = true;
     byId("interfaceLoading").setAttribute("aria-busy", "false");
   };
 
+  let shouldResumeGenerationPolling = false;
   try {
     setInterfaceLoadingLogState("background", "loading");
     let restoredBackgroundTasks = 0;
-    const generationRestore = await Promise.allSettled([
-      restoreActiveGeneration(),
-      restoreActiveAudioVersionDeletion(),
-      restoreActiveAudioVersionSelection(),
-      restoreActiveHybridDubbing(),
-    ].map((request) => request.finally(() => {
+    const backgroundRestores = [
+      () => restoreActiveGeneration(),
+      () => restoreActiveAudioVersionDeletion(),
+      () => restoreActiveAudioVersionSelection(),
+      () => restoreActiveHybridDubbing(),
+    ];
+    const generationRestore = await Promise.allSettled(backgroundRestores.map((restore) => withStartupTimeout(restore, "zadanie w tle").finally(() => {
       restoredBackgroundTasks += 1;
       setInterfaceLoadingLogProgress("background", restoredBackgroundTasks, 4);
     })));
     const hasActiveGeneration = generationRestore[0].status === "fulfilled" && generationRestore[0].value;
-    setInterfaceLoadingLogState("background", generationRestore.every((result) => result.status === "fulfilled") ? "complete" : "error");
+    const backgroundFailure = generationRestore.find((result) => result.status === "rejected");
+    setInterfaceLoadingLogState("background", backgroundFailure ? "error" : "complete", backgroundFailure?.reason?.message);
     advanceInterfaceLoading("Sprawdzono zadanie w tle");
     const startupRequests = await Promise.allSettled(startupTasks.map(async ([key, label, load]) => {
       setInterfaceLoadingLogState(key, "loading");
       setInterfaceLoadingLogProgress(key, 0);
-      try { return await load((percent) => setInterfaceLoadingLogProgress(key, percent, 100)); }
+      try { return await withStartupTimeout(() => load((percent, detail) => setInterfaceLoadingLogProgress(key, percent, 100, detail)), label); }
       catch (error) {
-        setInterfaceLoadingLogState(key, "error");
+        setInterfaceLoadingLogState(key, "error", error.message);
         throw error;
       }
       finally {
@@ -7341,18 +7531,19 @@ async function init() {
     setInterfaceLoadingLogState("task", "loading");
     setInterfaceLoadingLogProgress("task", 0);
     setInterfaceLoadingStage("Przywracam status zadania…");
-    try { activeAfterStartup = await restoreActiveGeneration((percent) => setInterfaceLoadingLogProgress("task", percent, 100)); }
-    catch (error) { setInterfaceLoadingLogState("task", "error"); showToast(error.message, true); }
+    try { activeAfterStartup = await withStartupTimeout(() => restoreActiveGeneration((percent) => setInterfaceLoadingLogProgress("task", percent, 100)), "status zadania"); }
+    catch (error) { setInterfaceLoadingLogState("task", "error", error.message); showToast(error.message, true); }
     finally {
       if (loadingStageItems.get("task")?.item.dataset.state !== "error") setInterfaceLoadingLogState("task", "complete");
       advanceInterfaceLoading("Przywrócono status zadania");
     }
-    if (hasActiveGeneration || activeAfterStartup) await pollJob();
+    shouldResumeGenerationPolling = hasActiveGeneration || activeAfterStartup;
   } catch (error) {
     showToast(error.message, true);
   } finally {
     hideInterfaceLoading();
   }
+  if (shouldResumeGenerationPolling) pollJob();
   for (const [key, , load] of deferredStartupTasks) {
     if (key === "characters") {
       loadCharacterRosterInBackground();

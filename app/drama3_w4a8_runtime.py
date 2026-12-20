@@ -30,8 +30,29 @@ W4A8_MODEL_SIZE = 24_603_575_736
 W4A8_CODEC_SIZE = 1_565_647_484
 REFERENCE_AUDIO_MAX_BYTES = 128 * 1024**2
 W4A8_ENGINE_ID = "drama3-w4a8"
-MAX_PROMPT_LINES = 1
+W4A8_RESOURCE_DEFAULTS = {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram"}
+# A single ComfyUI prompt keeps the shared W4A8 expert bank, codec, and voice
+# references alive across four independent Generate nodes. STRREF audio stays separate.
+MAX_PROMPT_LINES = 4
 LOGGER = logging.getLogger(__name__)
+
+
+class _ComfyPromptFailed(RuntimeError):
+    """ComfyUI confirmed that a prompt reached a terminal error state."""
+
+
+def normalize_w4a8_resource_settings(values: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(values, dict) or set(values) - set(W4A8_RESOURCE_DEFAULTS):
+        raise ValueError("Nieznane ustawienie zasobów W4A8.")
+    settings = {**W4A8_RESOURCE_DEFAULTS, **values}
+    storage_mode = "pageable_ram" if settings["storage_mode"] == "disk_mmap" else settings["storage_mode"]
+    if not isinstance(storage_mode, str) or storage_mode not in {"pinned_ram", "pageable_ram"}:
+        raise ValueError("storage_mode musi mieć wartość pinned_ram albo pageable_ram.")
+    for key, low, high in (("vram_cache_gb", 0, 18), ("ram_budget_gb", 16, 128)):
+        value = settings[key]
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ValueError(f"{key} musi być liczbą całkowitą z zakresu {low}–{high} GB.")
+    return {**settings, "storage_mode": storage_mode}
 
 
 def w4a8_paths(root: Path) -> dict[str, Path]:
@@ -231,7 +252,12 @@ def _write_extra_model_paths_config(paths: dict[str, Path]) -> None:
         raise
 
 
-def inspect_w4a8(root: Path, loaded: bool = False) -> dict[str, Any]:
+def inspect_w4a8(root: Path, loaded: bool = False, progress: Any = None) -> dict[str, Any]:
+    def report(percent: int, stage: str) -> None:
+        if progress:
+            progress(percent, stage)
+
+    report(4, "Odczytuję ścieżki środowiska W4A8")
     try:
         paths = w4a8_paths(root)
     except ValueError as error:
@@ -251,6 +277,8 @@ def inspect_w4a8(root: Path, loaded: bool = False) -> dict[str, Any]:
     )
     nodes_ready = False
     comfy_revision_ready = False
+    report(10, "Sprawdzam pliki Pythona i bezpieczeństwo ścieżek")
+    report(16, "Sprawdzam przypiętą rewizję ComfyUI")
     if comfy_ready and paths_safe:
         try:
             result = subprocess.run(
@@ -260,6 +288,7 @@ def inspect_w4a8(root: Path, loaded: bool = False) -> dict[str, Any]:
             comfy_revision_ready = result.returncode == 0 and result.stdout.strip() == COMFYUI_REVISION
         except (OSError, subprocess.TimeoutExpired):
             comfy_revision_ready = False
+    report(22, "Sprawdzam przypiętą rewizję węzła Drama 3")
     if comfy_ready and paths_safe and paths["nodes"].is_dir():
         try:
             result = subprocess.run(
@@ -269,12 +298,19 @@ def inspect_w4a8(root: Path, loaded: bool = False) -> dict[str, Any]:
             nodes_ready = result.returncode == 0 and result.stdout.strip() == DRAMA3_NODE_REVISION
         except (OSError, subprocess.TimeoutExpired):
             nodes_ready = False
-    worktrees_clean = (paths_safe and _tracked_python_source_clean(paths["comfy"])
-                       and _tracked_python_source_clean(paths["nodes"])
-                       and _ignored_custom_node_code_clean(paths["comfy"])
-                       and _ignored_custom_node_code_clean(paths["nodes"])
-                       and _venv_startup_code_clean(paths["comfy"]))
+    report(30, "Sprawdzam zmiany w środowisku ComfyUI")
+    comfy_source_clean = paths_safe and _tracked_python_source_clean(paths["comfy"])
+    report(38, "Sprawdzam zmiany w węźle Drama 3")
+    nodes_source_clean = paths_safe and _tracked_python_source_clean(paths["nodes"])
+    report(46, "Sprawdzam dodatkowy kod środowiska")
+    custom_comfy_clean = paths_safe and _ignored_custom_node_code_clean(paths["comfy"])
+    custom_nodes_clean = paths_safe and _ignored_custom_node_code_clean(paths["nodes"])
+    report(52, "Sprawdzam pliki startowe środowiska Python")
+    startup_code_clean = paths_safe and _venv_startup_code_clean(paths["comfy"])
+    worktrees_clean = (comfy_source_clean and nodes_source_clean and custom_comfy_clean
+                       and custom_nodes_clean and startup_code_clean)
     runtime_ready = comfy_ready and comfy_revision_ready and nodes_ready and worktrees_clean
+    report(58, "Sprawdzam wagi W4A8 i kodek")
     files_ready = (all(paths[key].is_file() and not _has_redirect(paths[key]) for key in ("model", "codec"))
                    and paths["model"].stat().st_size == W4A8_MODEL_SIZE
                    and paths["codec"].stat().st_size == W4A8_CODEC_SIZE)
@@ -286,6 +322,7 @@ def inspect_w4a8(root: Path, loaded: bool = False) -> dict[str, Any]:
         state = "ready"
     elif any(path.exists() for path in (paths["comfy"], paths["model"], paths["codec"])):
         state = "incomplete"
+    report(64, "Kontrola W4A8 zakończona")
     return {
         "path": str(paths["model"]), "state": state, "size_bytes": size,
         "revision": f"ComfyUI {COMFYUI_REVISION} · Drama3 {DRAMA3_NODE_REVISION}",
@@ -408,16 +445,22 @@ class Drama3W4A8Adapter:
     sample_rate = 44100
     startup_timeout_seconds = 1800
     request_timeout_seconds = 7200
+    idle_unload_seconds = 300
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, on_idle_unload: Any = None,
+                 resource_settings: dict[str, Any] | None = None):
         self.root = root
         self.paths = w4a8_paths(root)
+        self.resource_settings = normalize_w4a8_resource_settings(resource_settings or {})
         self._lock = threading.RLock()
         self._process: subprocess.Popen | None = None
         self._base_url: str | None = None
         self._log_stream: Any = None
         self.model_warmed = False
-        self._pinExperts = True
+        self._pinExperts = self.resource_settings["storage_mode"] == "pinned_ram"
+        self._idle_timer: threading.Timer | None = None
+        self._idle_generation = 0
+        self._on_idle_unload = on_idle_unload
 
     def count_tokens(self, text: str) -> int:
         return max(1, len(text.split()))
@@ -436,12 +479,44 @@ class Drama3W4A8Adapter:
 
     def start(self, progress: Any = None, cancel_event: threading.Event | None = None) -> None:
         with self._lock:
+            self._cancel_idle_unload_locked()
             self._ensure_running(progress, cancel_event)
+
+    def _cancel_idle_unload_locked(self) -> None:
+        self._idle_generation += 1
+        timer, self._idle_timer = self._idle_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def schedule_idle_unload(self) -> None:
+        with self._lock:
+            self._cancel_idle_unload_locked()
+            if self._process is None or self._process.poll() is not None:
+                return
+            generation = self._idle_generation
+            timer = threading.Timer(self.idle_unload_seconds, self._unload_if_idle, args=(generation,))
+            timer.daemon = True
+            self._idle_timer = timer
+            timer.start()
+
+    def _unload_if_idle(self, generation: int) -> None:
+        with self._lock:
+            if generation != self._idle_generation:
+                return
+            self._idle_timer = None
+            self._unload_locked()
+        if self._on_idle_unload is not None:
+            self._on_idle_unload(self)
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._process is not None and self._process.poll() is None
 
     def _ensure_running(self, progress: Any, cancel_event: threading.Event | None) -> None:
         if self._process is not None and self._process.poll() is None and self._base_url:
+            self._cancel_idle_unload_locked()
             return
-        status = inspect_w4a8(self.root)
+        status = inspect_w4a8(self.root, progress=progress)
         if not status["files_ready"]:
             raise RuntimeError(f"Brak plików Drama 3 W4A8 lub kodeka. Wymagane katalogi: {status['path']} oraz {status['codec_path']}.")
         if not status["runtime_ready"]:
@@ -461,8 +536,10 @@ class Drama3W4A8Adapter:
         )
         self._base_url = f"http://127.0.0.1:{port}"
         deadline = time.monotonic() + self.startup_timeout_seconds
+        started_at = time.monotonic()
+        last_heartbeat = started_at
         if progress:
-            progress(15, "Uruchamiam izolowany runtime PyTorch · ComfyUI")
+            progress(70, "Proces ComfyUI działa, oczekuję na API (/system_stats)")
         while time.monotonic() < deadline:
             if cancel_event is not None and cancel_event.is_set():
                 self.unload()
@@ -472,9 +549,14 @@ class Drama3W4A8Adapter:
             try:
                 self._request("/system_stats", timeout=3)
                 if progress:
-                    progress(100, "Runtime Drama 3 W4A8 jest gotowy")
+                    progress(100, "ComfyUI odpowiada · runtime W4A8 jest gotowy")
                 return
             except (OSError, ValueError, urllib.error.URLError):
+                now = time.monotonic()
+                if progress and now - last_heartbeat >= 5:
+                    elapsed = int(now - started_at)
+                    progress(70, f"Proces ComfyUI działa, oczekuję na API · {elapsed} s")
+                    last_heartbeat = now
                 time.sleep(1)
         self.unload()
         raise RuntimeError(f"ComfyUI nie uruchomił się w czasie {self.startup_timeout_seconds}s. Log: {log_path}")
@@ -485,67 +567,116 @@ class Drama3W4A8Adapter:
         if not requests:
             return {}
         with self._lock:
-            audio: dict[str, numpy.ndarray] = {}
-            for offset in range(0, len(requests), MAX_PROMPT_LINES):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise RuntimeError("Generowanie Drama 3 W4A8 anulowano.")
-                batch = requests[offset:offset + MAX_PROMPT_LINES]
-                line_id = str(batch[0]["line_id"])
-                if lineStartedCallback:
-                    lineStartedCallback(line_id, offset, len(requests))
-                retriedWithoutPinnedMemory = False
-                outputPrefixes: dict[str, str] = {}
-                completedAudio: dict[str, numpy.ndarray] | None = None
-                while True:
-                    try:
-                        self._ensure_running(None, cancel_event)
-                        prompt, save_nodes, outputPrefixes = self._build_prompt(batch, self._pinExperts)
-                        queued = self._request("/prompt", {"prompt": prompt, "client_id": "planescape-w4a8"})
-                        prompt_id = queued.get("prompt_id")
-                        if not isinstance(prompt_id, str):
-                            raise RuntimeError("ComfyUI nie zwrócił identyfikatora zadania.")
-                        record = self._wait_for_prompt(prompt_id, cancel_event)
-                        completedAudio = self._read_outputs(record, save_nodes)
-                        break
-                    except Exception as error:
-                        self.cleanupOutputs(outputPrefixes.values())
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise
-                        if (not retriedWithoutPinnedMemory and self._pinExperts
-                                and _isPinnedMemoryMappingError(error)):
-                            LOGGER.warning(
-                                "Drama 3 W4A8 encountered a CUDA pinned-memory mapping failure; "
-                                "restarting ComfyUI and retrying once with unpinned experts.",
-                                exc_info=True,
-                            )
-                            self.unload()
-                            self._pinExperts = False
-                            self.model_warmed = False
-                            retriedWithoutPinnedMemory = True
-                            continue
-                        if errorCallback is None:
-                            raise
-                        errorCallback(line_id, error)
-                        if progress_callback:
-                            progress_callback(offset + len(batch), len(requests))
-                        break
-                if completedAudio is None:
-                    continue
-                if resultCallback is None:
-                    audio.update(completedAudio)
-                if resultCallback:
-                    for completed_line_id, samples in completedAudio.items():
-                        resultCallback(completed_line_id, samples)
-                self.model_warmed = True
-                if progress_callback:
-                    progress_callback(min(offset + len(batch), len(requests)), len(requests))
-            return audio
+            try:
+                return self._generate_batch_locked(requests, cancel_event, progress_callback,
+                                                   lineStartedCallback, resultCallback, errorCallback)
+            finally:
+                self.schedule_idle_unload()
 
-    def _build_prompt(self, requests: list[dict[str, Any]], pinExperts: bool = True
+    def _generate_batch_locked(self, requests: list[dict[str, Any]], cancel_event: threading.Event | None,
+                               progress_callback: Any, lineStartedCallback: Any,
+                               resultCallback: Any, errorCallback: Any) -> dict[str, numpy.ndarray]:
+        audio: dict[str, numpy.ndarray] = {}
+        pending = list(enumerate(requests))
+        completed_count = 0
+        serial_fallback = False
+        while pending:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Generowanie Drama 3 W4A8 anulowano.")
+            batch_limit = 1 if serial_fallback else MAX_PROMPT_LINES
+            indexed_batch = pending[:batch_limit]
+            pending = pending[batch_limit:]
+            batch = [request for _, request in indexed_batch]
+            if lineStartedCallback:
+                for offset, request in indexed_batch:
+                    lineStartedCallback(
+                        str(request["line_id"]), offset, len(requests), len(batch), indexed_batch[0][0],
+                    )
+            completedAudio, batch_error, retryable = self._execute_prompt_batch(batch, cancel_event)
+            if batch_error is not None:
+                if len(batch) > 1 and retryable:
+                    LOGGER.warning(
+                        "Drama 3 W4A8 batch of %s lines failed; retrying each line separately.", len(batch),
+                        exc_info=(type(batch_error), batch_error, batch_error.__traceback__),
+                    )
+                    pending = indexed_batch + pending
+                    serial_fallback = True
+                    continue
+                if errorCallback is None:
+                    raise batch_error
+                failed_requests = batch if len(batch) > 1 else batch[:1]
+                for request in failed_requests:
+                    errorCallback(str(request["line_id"]), batch_error)
+                completed_count += len(failed_requests)
+                if progress_callback:
+                    progress_callback(completed_count, len(requests))
+                continue
+            if resultCallback is None:
+                audio.update(completedAudio)
+            if resultCallback:
+                for completed_line_id, samples in completedAudio.items():
+                    resultCallback(completed_line_id, samples)
+            self.model_warmed = True
+            completed_count += len(batch)
+            if progress_callback:
+                progress_callback(completed_count, len(requests))
+        return audio
+
+    def _execute_prompt_batch(self, batch: list[dict[str, Any]], cancel_event: threading.Event | None
+                              ) -> tuple[dict[str, numpy.ndarray] | None, Exception | None, bool]:
+        retriedWithoutPinnedMemory = False
+        restartedAfterCrash = False
+        outputPrefixes: dict[str, str] = {}
+        prompt_terminal = False
+        while True:
+            try:
+                self._ensure_running(None, cancel_event)
+                pinExperts = self._pinExperts and not retriedWithoutPinnedMemory
+                prompt, save_nodes, outputPrefixes = self._build_prompt(batch, pinExperts)
+                queued = self._request("/prompt", {"prompt": prompt, "client_id": "planescape-w4a8"})
+                prompt_id = queued.get("prompt_id")
+                if not isinstance(prompt_id, str):
+                    raise RuntimeError("ComfyUI nie zwrócił identyfikatora zadania.")
+                record = self._wait_for_prompt(prompt_id, cancel_event)
+                prompt_terminal = True
+                return self._read_outputs(record, save_nodes), None, True
+            except Exception as error:
+                self.cleanupOutputs(outputPrefixes.values())
+                if cancel_event is not None and cancel_event.is_set():
+                    raise
+                if not retriedWithoutPinnedMemory and self._pinExperts and _isPinnedMemoryMappingError(error):
+                    LOGGER.warning(
+                        "Drama 3 W4A8 encountered a CUDA pinned-memory mapping failure; "
+                        "restarting ComfyUI and retrying once with unpinned experts.",
+                        exc_info=True,
+                    )
+                    self.unload()
+                    self.model_warmed = False
+                    retriedWithoutPinnedMemory = True
+                    continue
+                process = self._process
+                exit_code = process.poll() if process is not None else None
+                if process is not None and exit_code is not None and not restartedAfterCrash:
+                    LOGGER.warning(
+                        "Drama 3 W4A8 ComfyUI exited with code %s during a prompt; "
+                        "restarting once and retrying the current batch.",
+                        exit_code,
+                        exc_info=True,
+                    )
+                    self.unload()
+                    self.model_warmed = False
+                    restartedAfterCrash = True
+                    continue
+                return None, error, prompt_terminal or isinstance(error, _ComfyPromptFailed)
+
+    def _build_prompt(self, requests: list[dict[str, Any]], pinExperts: bool | None = None
                       ) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
+        if pinExperts is None:
+            pinExperts = self._pinExperts
         prompt: dict[str, Any] = {
             "1": {"class_type": "Drama3Loader", "inputs": {
-                "model_name": W4A8_MODEL_NAME, "experts": "in RAM", "expert_cache_gb": 12.0,
+                "model_name": W4A8_MODEL_NAME, "experts": "in RAM",
+                "expert_cache_gb": float(self.resource_settings["vram_cache_gb"]),
                 "second_gpu": "none", "split_layer": 0, "pin_experts": pinExperts,
             }},
             "2": {"class_type": "Drama3CodecLoader", "inputs": {"codec_name": W4A8_CODEC_NAME}},
@@ -663,7 +794,9 @@ class Drama3W4A8Adapter:
             if record and record.get("outputs"):
                 return record
             if record and record.get("status", {}).get("status_str") == "error":
-                raise RuntimeError("ComfyUI: " + json.dumps(record.get("status", {}), ensure_ascii=False)[:1200])
+                raise _ComfyPromptFailed(
+                    "ComfyUI: " + json.dumps(record.get("status", {}), ensure_ascii=False)[:1200]
+                )
             time.sleep(0.5)
         raise RuntimeError("Przekroczono limit czasu generowania Drama 3 W4A8.")
 
@@ -736,15 +869,20 @@ class Drama3W4A8Adapter:
 
     def unload(self) -> None:
         with self._lock:
-            process, self._process = self._process, None
-            self._base_url = None
-            if process is not None and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-            if self._log_stream is not None:
-                self._log_stream.close()
-                self._log_stream = None
+            self._cancel_idle_unload_locked()
+            self._unload_locked()
+
+    def _unload_locked(self) -> None:
+        process, self._process = self._process, None
+        self._base_url = None
+        self.model_warmed = False
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if self._log_stream is not None:
+            self._log_stream.close()
+            self._log_stream = None

@@ -6,14 +6,14 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=49">
-  <link rel="stylesheet" href="/static/voice-controls.css?v=50">
+  <link rel="stylesheet" href="/static/styles.css?v=51">
+  <link rel="stylesheet" href="/static/voice-controls.css?v=51">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=2">
   <link rel="stylesheet" href="/static/original-dubbing.css?v=2">
   <link rel="stylesheet" href="/static/hybrid-studio.css?v=3">
   <link rel="stylesheet" href="/static/omnivoice.css?v=3">
-  <link rel="stylesheet" href="/static/local-models.css?v=8">
+  <link rel="stylesheet" href="/static/local-models.css?v=9">
   <link rel="stylesheet" href="/static/acting-direction.css?v=3">
 </head>
 <body>
@@ -26,6 +26,7 @@
       <p id="interfaceLoadingDescription">Wczytuję dialogi, postacie, bibliotekę audio, ustawienia, statystyki i status zadania.</p>
       <div class="interface-loading-progress-copy"><span id="interfaceLoadingStage">Przygotowuję sesję…</span><strong id="interfaceLoadingCount">0 / 8</strong></div>
       <div class="interface-loading-track" id="interfaceLoadingProgress" aria-hidden="true"><span></span></div>
+      <p class="interface-loading-health" id="interfaceLoadingHealth" role="status" hidden></p>
       <section class="interface-loading-log" aria-labelledby="interfaceLoadingLogTitle">
         <h2 id="interfaceLoadingLogTitle">Dziennik wczytywania</h2>
         <ol id="interfaceLoadingLog" aria-live="polite"></ol>
@@ -86,7 +87,7 @@
         <div class="runtime-load-progress" id="runtimeLoadProgress" hidden>
           <div class="runtime-load-heading"><span id="runtimeLoadStage">Przygotowanie modelu</span><strong id="runtimeLoadPercent">0%</strong></div>
           <progress id="runtimeLoadBar" max="100" value="0" aria-label="Postęp ładowania modelu"></progress>
-          <small>Postęp według etapów ładowania.</small>
+          <small id="runtimeLoadHealth" class="runtime-load-health" hidden aria-live="polite"></small>
         </div>
         <div class="runtime-details" id="runtimeDetails">
         <div class="runtime-metrics">
@@ -239,10 +240,15 @@
             <details class="nameless-source"><summary>Własna próbka audio</summary><label>Wybierz plik WAV, OGG lub FLAC<input type="file" id="namelessUpload" accept=".wav,.ogg,.flac"></label></details>
             <details class="nameless-source"><summary>Próbki z gry</summary><p>Odsłuchaj nagranie i ustaw je jako głos Bezimiennego.</p><div id="namelessSamples"></div></details>
           </section>
-          <div class="nameless-filters"><label>Szukaj<input id="namelessSearch" type="search" placeholder="Tekst lub StrRef"></label><label>Rozmówca<input id="namelessSpeaker" placeholder="Nazwa postaci"></label><label>Status<select id="namelessStatus"><option value="all">Wszystkie</option><option value="missing">Bez audio</option><option value="review">Do odsłuchu</option><option value="approved">Zatwierdzone</option><option value="uncertain">Wymagające kontroli</option></select></label><button type="button" class="button button-quiet" id="namelessReset">Wyczyść filtry</button></div>
-          <label class="nameless-dialogue-filter">Dialog DLG<input id="namelessDialogue" placeholder="Kod dialogu"></label>
+          <div class="nameless-filter-panel card-surface">
+            <div class="nameless-filters"><label>Szukaj<input id="namelessSearch" type="search" placeholder="Tekst lub StrRef"></label><label>Rozmówca<input id="namelessSpeaker" placeholder="Nazwa postaci"></label><label>Dialog DLG<input id="namelessDialogue" placeholder="Kod dialogu"></label><button type="button" class="button button-quiet" id="namelessReset">Wyczyść filtry</button></div>
+            <div class="nameless-status-filters" role="group" aria-label="Filtruj odpowiedzi według statusu polskiego audio"><span class="toolbar-group-label">POLSKIE AUDIO · AKTYWNY MODEL</span><button type="button" class="button button-quiet" data-nameless-status="all" aria-pressed="true">Wszystkie</button><button type="button" class="button button-quiet" data-nameless-status="missing" aria-pressed="false">Bez polskiego audio</button><button type="button" class="button button-quiet" data-nameless-status="has_audio" aria-pressed="false">Z polskim audio</button><button type="button" class="button button-quiet" data-nameless-status="review" aria-pressed="false">Do zatwierdzenia</button><button type="button" class="button button-quiet" data-nameless-status="approved" aria-pressed="false">Zatwierdzone</button><button type="button" class="button button-quiet" data-nameless-status="uncertain" aria-pressed="false">Do sprawdzenia</button><input id="namelessStatus" type="hidden" value="all"></div>
+          </div>
           <p id="namelessCount" role="status"></p>
-          <div class="nameless-actions"><button type="button" class="button button-quiet" id="namelessSelectPage">Zaznacz stronę</button><button type="button" class="button button-quiet" id="namelessSelectAll">Zaznacz wszystkie do generowania</button><button type="button" class="button button-quiet" id="namelessClearSelection">Odznacz</button><button type="button" class="button button-primary" id="namelessGenerateSelected" disabled>Generuj zaznaczone</button></div>
+          <div class="nameless-bulk-panel card-surface">
+            <div class="nameless-actions" aria-label="Zaznaczanie odpowiedzi"><span class="toolbar-group-label">ZAZNACZ</span><button type="button" class="button button-quiet" id="namelessSelectPage">Zaznacz stronę</button><button type="button" class="button button-quiet" id="namelessSelectAll">Zaznacz wyniki filtra</button><button type="button" class="button button-quiet" id="namelessSelectMissing">Zaznacz bez audio</button><button type="button" class="button button-quiet" id="namelessSelectHasAudio">Zaznacz z audio</button><button type="button" class="button button-quiet" id="namelessClearSelection">Odznacz</button></div>
+            <div class="nameless-actions" aria-label="Operacje na zaznaczonych odpowiedziach"><button type="button" class="button button-primary" id="namelessGenerateSelected" disabled>Generuj zaznaczone</button><button type="button" class="button button-primary" id="namelessApproveSelected" disabled>Zatwierdź zaznaczone audio</button></div>
+          </div>
           <div class="nameless-file-actions" aria-label="Zarządzanie wygenerowanymi plikami audio"><strong>Pliki audio</strong><span id="namelessFileSelectionCount" role="status">0 zaznaczonych plików audio</span><small>Usuwanie obejmuje wygenerowane wersje; źródłowe nagrania z gry pozostają bez zmian.</small><small id="namelessFileManagementStatus" role="status" aria-live="polite" hidden></small><button type="button" class="button button-quiet" id="namelessSelectFilesPage">Zaznacz pliki na stronie</button><button type="button" class="button button-quiet" id="namelessClearFiles">Wyczyść wybór plików</button><button type="button" class="button button-danger" id="namelessDeleteSelected" disabled>Usuń zaznaczone pliki</button></div>
           <div id="namelessList" class="nameless-list"></div>
           <nav class="pagination"><button class="button button-quiet" id="namelessPrev">← Wstecz</button><span id="namelessPage"></span><button class="button button-quiet" id="namelessNext">Dalej →</button></nav>
@@ -372,10 +378,15 @@
               <div class="transcript-field"><label for="voiceTranscript"><span class="label">TRANSKRYPCJA REFERENCJI</span></label><div class="voice-transcript-input-row"><input id="voiceTranscript" type="text" placeholder="Potrzebna do wiernego trybu audio + tekst"><button type="button" class="button button-quiet" id="suggestVoiceTranscript">Zaproponuj Whisper</button><button type="button" class="button button-primary" id="saveVoiceTranscriptButton">Zapisz tekst</button></div><small id="voiceTranscriptSuggestionStatus" role="status" hidden></small></div>
             </div>
               <section class="drama-reference-panel" id="dramaReferencePanel" aria-labelledby="dramaReferenceTitle" hidden>
-                <div class="voice-tuning-heading"><div><span class="label">DRAMA 3 · REFERENCJA</span><strong id="dramaReferenceTitle">Dostrajanie barwy próbki</strong></div><small>Ustawienia dotyczą tej postaci i obu wariantów Q3 / Q4. Plik źródłowy pozostaje bez zmian.</small></div>
+                <div class="voice-tuning-heading"><div><span class="label">DRAMA 3 · REFERENCJA</span><strong id="dramaReferenceTitle">Dostrajanie barwy próbki</strong></div><small>Ustawienia dotyczą tej postaci w Q3, Q4 i W4A8. Plik źródłowy pozostaje bez zmian.</small></div>
                 <div class="drama-reference-presets">
                   <label><span class="label">GOTOWA BARWA</span><select id="dramaReferencePreset"><option value="">Własne ustawienia</option></select></label>
                   <small>Preset zmienia suwaki próbki. Efekt emocjonalny zależy od nagrania i modelu.</small>
+                </div>
+                <div class="voice-settings-grid drama-reference-gender">
+                  <label><span class="label">PŁEĆ PRÓBKI ŹRÓDŁOWEJ</span><select id="dramaReferenceSourceGender"><option value="unknown">Nie określaj</option><option value="female">Żeńska</option><option value="male">Męska</option></select></label>
+                  <label><span class="label">DOCELOWA BARWA GŁOSU</span><select id="dramaReferenceTargetGender"><option value="preserve">Zachowaj z próbki</option><option value="female">Bardziej żeńska</option><option value="male">Bardziej męska</option></select></label>
+                  <small>Wybierz płeć źródła, by eksperymentalnie skorygować wysokość i formanty. To nie jest pełna konwersja płci i nie gwarantuje naturalnego głosu — odsłuchaj podgląd i dostrój suwaki.</small>
                 </div>
                 <div class="drama-reference-sliders" id="dramaReferenceSliders"></div>
                 <label class="drama-reference-live"><input type="checkbox" id="dramaReferenceLive" checked> Automatyczny odsłuch po zmianie suwaków</label>
@@ -686,12 +697,24 @@
               <form id="drama3SettingsForm" class="omnivoice-adapter-import">
                 <label><span class="label">WARSTWY CPU · Q3</span><input name="cpu_expert_layers_q3" type="number" min="0" max="40" required></label>
                 <label><span class="label">WARSTWY CPU · Q4</span><input name="cpu_expert_layers_q4" type="number" min="0" max="40" required></label>
+                <label class="drama3-disk-toggle"><input name="disk_experts" type="checkbox"><span class="drama3-disk-copy"><span class="label">TRYB DYSKOWY EKSPERTÓW · MNIEJ RAM</span><small>Wczytuje wybrane banki ekspertów z pliku GGUF i ogranicza pamięć procesu. System może nadal buforować odczyty w odzyskiwalnym cache'u. Synteza może zwolnić; zalecany szybki dysk NVMe.</small></span></label>
+                <label><span class="label">CACHE EKSPERTÓW · NA WARSTWĘ</span><input name="expert_cache_size" type="number" min="8" max="256" required><small>8–256 wpisów; mniejszy cache oszczędza pamięć i zwiększa odczyty z dysku. Używany tylko w trybie dyskowym.</small></label>
                 <label><span class="label">KONTEKST</span><input name="context_length" type="number" min="512" max="8192" required></label>
                 <label><span class="label">LIMIT RAMEK</span><input name="max_tokens" type="number" min="64" max="4096" required></label>
                 <label><span class="label">TEMPERATURA</span><input name="temperature" type="number" min="0" max="2" step="0.05" required></label>
                 <label><span class="label">TOP P</span><input name="top_p" type="number" min="0.01" max="1" step="0.01" required></label>
                 <label><span class="label">ROZMIAR FRAGMENTU</span><input name="text_chunk_size" type="number" min="32" max="512" required></label>
                 <button class="button button-quiet" type="submit">Zapisz ustawienia</button>
+              </form>
+            </section>
+            <section id="w4a8ResourcePanel" class="local-model-download-info w4a8-resource-panel" hidden aria-labelledby="w4a8ResourceTitle">
+              <header><div><span class="label">ZASOBY · DRAMA 3 W4A8</span><h4 id="w4a8ResourceTitle">Budżet pamięci</h4></div></header>
+              <p>Wybierz sposób przechowywania ekspertów, limit cache’u VRAM i planowany budżet RAM. Runtime nadal nie egzekwuje twardego limitu RAM ani własnego, ograniczonego cache’u RAM.</p>
+              <form id="w4a8ResourceForm" class="w4a8-resource-form">
+                <label for="w4a8StorageMode"><span class="label">EKSPERCI · TRYB PAMIĘCI</span><select id="w4a8StorageMode" name="storage_mode"><option value="pinned_ram">Przypięte w RAM · szybciej</option><option value="pageable_ram">Nieprzypięte w RAM · stronicowanie systemu</option></select><small>Oba tryby ładują cały bank ekspertów do RAM. Nieprzypięta pamięć może być stronicowana przez system; nie oznacza odczytu ekspertów z dysku ani limitu RAM.</small></label>
+                <label for="w4a8VramCacheGb"><span class="label">CACHE EKSPERTÓW · VRAM (GB)</span><input id="w4a8VramCacheGb" name="vram_cache_gb" type="number" min="0" max="18" step="1" required><small>Limit cache’u przekazywany do ComfyUI. Maksimum 18 GB zostawia miejsce na model, kodek i pozostałe procesy GPU.</small></label>
+                <label for="w4a8RamBudgetGb"><span class="label">BUDŻET RAM · PLANOWANY (GB)</span><input id="w4a8RamBudgetGb" name="ram_budget_gb" type="number" min="16" max="128" step="1" required><small>Cel informacyjny. Nie stanowi twardego limitu pamięci procesu.</small></label>
+                <button class="button button-quiet" type="submit">Zapisz budżet zasobów</button>
               </form>
             </section>
             <section class="omnivoice-adapters" id="voxcpm2Adapters" aria-labelledby="voxcpm2AdaptersTitle" hidden>
@@ -808,6 +831,6 @@
   <script src="/static/drama-reference-live.js?v=1" defer></script>
   <script src="/static/drama-reference-presets.js?v=1" defer></script>
   <script src="/static/startup-task-policy.js?v=1" defer></script>
-  <script src="/static/app.js?v=109" defer></script>
+  <script src="/static/app.js?v=112" defer></script>
 </body>
 </html>

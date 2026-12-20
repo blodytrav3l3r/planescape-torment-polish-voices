@@ -685,6 +685,32 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
 }
 .drama3-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
 #drama3SettingsPanel > small { display: block; margin-bottom: 16px; color: var(--muted); line-height: 1.5; }
+#drama3SettingsForm .drama3-disk-toggle {
+  grid-column: span 2;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 58px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel2);
+}
+#drama3SettingsForm .drama3-disk-toggle input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  padding: 0;
+  appearance: auto;
+  accent-color: var(--gold);
+}
+#drama3SettingsForm .drama3-disk-copy { display: grid; gap: 5px; }
+#drama3SettingsForm .drama3-disk-copy small,
+#drama3SettingsForm label > small { color: var(--muted); font-size: 10px; line-height: 1.45; }
+@media (max-width: 640px) {
+  #drama3SettingsForm .drama3-disk-toggle { grid-column: auto; }
+}
 .drama-reference-panel {
   display: grid;
   gap: 16px;
@@ -702,6 +728,8 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
 }
 .drama-reference-presets label { display: grid; gap: 8px; min-width: min(220px, 100%); }
 .drama-reference-presets small { color: var(--muted); line-height: 1.5; }
+.drama-reference-gender { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+.drama-reference-gender > small { grid-column: 1 / -1; color: var(--muted); line-height: 1.5; }
 .drama-reference-sliders {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -739,5 +767,7 @@ audio::-webkit-media-controls-current-time-display,audio::-webkit-media-controls
   .drama-reference-sliders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 540px) {
+  .drama-reference-gender { grid-template-columns: minmax(0, 1fr); }
+  .drama-reference-gender > small { grid-column: auto; }
   .drama-reference-sliders { grid-template-columns: minmax(0, 1fr); }
 }

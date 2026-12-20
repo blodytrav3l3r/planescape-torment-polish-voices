@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import server
+from app import drama3_w4a8_runtime as w4a8_runtime
 from app.drama3_w4a8_runtime import (
     Drama3W4A8Adapter,
     _comfy_process_environment,
@@ -89,6 +90,89 @@ def test_w4a8_can_be_selected_as_a_model(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {"engine_id": "drama3-w4a8", "engine_name": "Drama 3 · W4A8 · PyTorch"}
     assert server.state_snapshot()["tts_engine"] == "drama3-w4a8"
+
+
+def test_w4a8_resource_budget_settings_are_persisted_and_explain_ram_limit(monkeypatch, tmp_path):
+    state = {**server.state_snapshot(), "w4a8_resource_settings": {
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pageable_ram",
+    }}
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    initial = client.get("/api/drama3/w4a8/resources")
+    updated = client.put("/api/drama3/w4a8/resources", json={
+        "vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram",
+    })
+
+    assert initial.status_code == 200
+    assert initial.json()["vram_cache_gb"] == 18
+    assert initial.json()["ram_budget_gb"] == 32
+    assert initial.json()["storage_mode"] == "pageable_ram"
+    assert initial.json()["ram_budget_enforced"] is False
+    assert updated.status_code == 200
+    assert updated.json()["ram_budget_gb"] == 34
+    assert server.state_snapshot()["w4a8_resource_settings"] == {
+        "vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram",
+    }
+    assert '"ram_budget_gb": 34' in (tmp_path / "state.json").read_text(encoding="utf-8")
+
+
+def test_w4a8_resource_settings_reject_out_of_range_budgets(monkeypatch):
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "w4a8_resource_settings": {"vram_cache_gb": 18, "ram_budget_gb": 32}})
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    vram = client.put("/api/drama3/w4a8/resources", json={"vram_cache_gb": 24, "ram_budget_gb": 32})
+    ram = client.put("/api/drama3/w4a8/resources", json={"vram_cache_gb": 18, "ram_budget_gb": 0})
+
+    assert vram.status_code == 400
+    assert ram.status_code == 400
+
+
+def test_w4a8_resource_settings_reject_unsupported_storage_mode(monkeypatch):
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "w4a8_resource_settings": {
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pageable_ram",
+    }})
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.put("/api/drama3/w4a8/resources", json={
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "magic_disk",
+    })
+
+    assert response.status_code == 400
+
+
+def test_w4a8_resource_settings_migrate_legacy_disk_mmap_state():
+    settings = w4a8_runtime.normalize_w4a8_resource_settings({
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "disk_mmap",
+    })
+
+    assert settings == {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pageable_ram"}
+
+
+def test_w4a8_resource_settings_are_passed_to_runtime_loader(monkeypatch):
+    settings = {"vram_cache_gb": 16, "ram_budget_gb": 34}
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "w4a8_resource_settings": settings})
+    monkeypatch.setattr(server, "TTS_MODEL", None)
+    captured = {}
+
+    class Adapter:
+        engine_id = "drama3-w4a8"
+
+        def __init__(self, _root, *, on_idle_unload, resource_settings):
+            captured["settings"] = resource_settings
+
+        def start(self, progress=None):
+            pass
+
+        def schedule_idle_unload(self):
+            pass
+
+    monkeypatch.setattr(server, "Drama3W4A8Adapter", Adapter)
+
+    server.load_drama3_w4a8()
+
+    assert captured["settings"] == settings
 
 
 def test_w4a8_generates_selected_lines_in_one_runtime_call_and_archives_by_engine(monkeypatch, tmp_path):
@@ -206,7 +290,9 @@ def test_w4a8_prompt_shares_loader_codec_and_reference_between_lines(tmp_path, m
     (comfy / "input").mkdir(parents=True)
     reference = tmp_path / "voice.wav"
     reference.write_bytes(b"mock wav")
-    adapter = Drama3W4A8Adapter(tmp_path)
+    adapter = Drama3W4A8Adapter(tmp_path, resource_settings={
+        "vram_cache_gb": 16, "ram_budget_gb": 34, "storage_mode": "pageable_ram",
+    })
     monkeypatch.setattr(adapter, "paths", {"comfy": comfy})
     segment = {"speaker_id": "deion", "text": "Tekst testowy.", "reference_audio": str(reference),
                "reference_text": "Próbka testowa."}
@@ -217,12 +303,222 @@ def test_w4a8_prompt_shares_loader_codec_and_reference_between_lines(tmp_path, m
     ])
 
     assert sum(node["class_type"] == "Drama3Loader" for node in prompt.values()) == 1
+    loader = next(node for node in prompt.values() if node["class_type"] == "Drama3Loader")
+    assert loader["inputs"]["expert_cache_gb"] == 16.0
+    assert loader["inputs"]["pin_experts"] is False
     assert sum(node["class_type"] == "Drama3CodecLoader" for node in prompt.values()) == 1
     assert sum(node["class_type"] == "Drama3EncodeVoice" for node in prompt.values()) == 1
     assert sum(node["class_type"] == "Drama3Generate" for node in prompt.values()) == 2
     assert sum(node["class_type"] == "SaveAudio" for node in prompt.values()) == 2
     assert set(save_nodes) == {"line-1", "line-2"}
     assert set(output_prefixes) == {"line-1", "line-2"}
+
+
+def test_w4a8_batches_four_real_lines_in_one_workflow_and_maps_each_output(monkeypatch, tmp_path):
+    assert w4a8_runtime.MAX_PROMPT_LINES == 4
+    adapter = Drama3W4A8Adapter(tmp_path)
+    requests = [{"line_id": f"STRREF-{index}", "segments": []} for index in range(4)]
+    submitted = []
+    started = []
+    progress = []
+
+    def build_prompt(batch, _pin=True):
+        return ({"workflow_size": len(batch)}, {item["line_id"]: f"save-{item['line_id']}" for item in batch}, {})
+
+    def submit(endpoint, payload=None, timeout=30):
+        if endpoint == "/prompt":
+            submitted.append(payload["prompt"]["workflow_size"])
+            return {"prompt_id": "prompt-batch"}
+        return {}
+
+    def read_outputs(_record, save_nodes):
+        return {line_id: numpy.full(16, 0.1, dtype=numpy.float32) for line_id in save_nodes}
+
+    monkeypatch.setattr(adapter, "_ensure_running", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_build_prompt", build_prompt)
+    monkeypatch.setattr(adapter, "_request", submit)
+    monkeypatch.setattr(adapter, "_wait_for_prompt", lambda *_args: {})
+    monkeypatch.setattr(adapter, "_read_outputs", read_outputs)
+    monkeypatch.setattr(adapter, "schedule_idle_unload", lambda: None)
+
+    outputs = adapter.generate_batch(
+        requests,
+        progress_callback=lambda completed, total: progress.append((completed, total)),
+        lineStartedCallback=lambda line_id, completed, total, _batch_size, _batch_start: started.append(line_id),
+    )
+
+    assert submitted == [4]
+    assert set(outputs) == {item["line_id"] for item in requests}
+    assert started == [item["line_id"] for item in requests]
+    assert progress == [(4, 4)]
+
+
+def test_w4a8_retries_a_failed_multi_line_workflow_as_individual_lines(monkeypatch, tmp_path):
+    adapter = Drama3W4A8Adapter(tmp_path)
+    requests = [{"line_id": f"STRREF-{index}", "segments": []} for index in range(4)]
+    submitted = []
+    errors = []
+    progress = []
+
+    def build_prompt(batch, _pin=True):
+        return ({"workflow_size": len(batch)}, {item["line_id"]: f"save-{item['line_id']}" for item in batch}, {})
+
+    def submit(endpoint, payload=None, timeout=30):
+        if endpoint == "/prompt":
+            submitted.append(payload["prompt"]["workflow_size"])
+            return {"prompt_id": f"prompt-{len(submitted)}"}
+        return {}
+
+    def wait(prompt_id, _cancel_event):
+        if prompt_id in {"prompt-1", "prompt-3"}:
+            raise w4a8_runtime._ComfyPromptFailed(f"workflow failed: {prompt_id}")
+        return {}
+
+    monkeypatch.setattr(adapter, "_ensure_running", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_build_prompt", build_prompt)
+    monkeypatch.setattr(adapter, "_request", submit)
+    monkeypatch.setattr(adapter, "_wait_for_prompt", wait)
+    monkeypatch.setattr(adapter, "_read_outputs", lambda _record, nodes: {
+        line_id: numpy.ones(16, dtype=numpy.float32) for line_id in nodes
+    })
+    monkeypatch.setattr(adapter, "cleanupOutputs", lambda *_args: None)
+    monkeypatch.setattr(adapter, "schedule_idle_unload", lambda: None)
+
+    outputs = adapter.generate_batch(
+        requests,
+        progress_callback=lambda completed, total: progress.append((completed, total)),
+        errorCallback=lambda line_id, error: errors.append((line_id, str(error))),
+    )
+
+    assert submitted == [4, 1, 1, 1, 1]
+    assert set(outputs) == {"STRREF-0", "STRREF-2", "STRREF-3"}
+    assert errors == [("STRREF-1", "workflow failed: prompt-3")]
+    assert progress == [(1, 4), (2, 4), (3, 4), (4, 4)]
+
+
+def test_w4a8_does_not_duplicate_a_batch_after_ambiguous_transport_failure(monkeypatch, tmp_path):
+    adapter = Drama3W4A8Adapter(tmp_path)
+    requests = [{"line_id": f"STRREF-{index}", "segments": []} for index in range(4)]
+    submitted = []
+    errors = []
+    progress = []
+
+    def build_prompt(batch, _pin=True):
+        return ({"workflow_size": len(batch)}, {item["line_id"]: f"save-{item['line_id']}" for item in batch}, {})
+
+    def submit(endpoint, payload=None, timeout=30):
+        if endpoint == "/prompt":
+            submitted.append(payload["prompt"]["workflow_size"])
+            return {"prompt_id": "prompt-unknown-status"}
+        return {}
+
+    monkeypatch.setattr(adapter, "_ensure_running", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_build_prompt", build_prompt)
+    monkeypatch.setattr(adapter, "_request", submit)
+    monkeypatch.setattr(adapter, "_wait_for_prompt", lambda *_args: (_ for _ in ()).throw(TimeoutError("history timeout")))
+    monkeypatch.setattr(adapter, "cleanupOutputs", lambda *_args: None)
+    monkeypatch.setattr(adapter, "schedule_idle_unload", lambda: None)
+
+    outputs = adapter.generate_batch(
+        requests,
+        progress_callback=lambda completed, total: progress.append((completed, total)),
+        errorCallback=lambda line_id, error: errors.append((line_id, str(error))),
+    )
+
+    assert outputs == {}
+    assert submitted == [4]
+    assert [line_id for line_id, _ in errors] == [item["line_id"] for item in requests]
+    assert all("history timeout" in message for _, message in errors)
+    assert progress == [(4, 4)]
+
+
+def test_w4a8_restarts_once_after_confirmed_comfyui_crash(monkeypatch, tmp_path):
+    adapter = Drama3W4A8Adapter(tmp_path)
+    requests = [{"line_id": "STRREF-1", "segments": []}]
+    submitted = []
+    unloads = []
+    starts = []
+
+    class Process:
+        def __init__(self, return_code):
+            self.return_code = return_code
+
+        def poll(self):
+            return self.return_code
+
+    adapter._process = Process(1)
+
+    def ensure_running(*_args):
+        starts.append(True)
+        if adapter._process is None:
+            adapter._process = Process(None)
+
+    def unload():
+        unloads.append(True)
+        adapter._process = None
+        adapter._base_url = None
+
+    def build_prompt(batch, _pin=True):
+        return ({}, {item["line_id"]: "save" for item in batch}, {item["line_id"]: "prefix" for item in batch})
+
+    def submit(endpoint, payload=None, timeout=30):
+        if endpoint == "/prompt":
+            submitted.append(True)
+            return {"prompt_id": f"prompt-{len(submitted)}"}
+        return {}
+
+    def wait(prompt_id, _cancel_event):
+        if prompt_id == "prompt-1":
+            raise TimeoutError("ComfyUI exited while generating")
+        return {"outputs": {}}
+
+    monkeypatch.setattr(adapter, "_ensure_running", ensure_running)
+    monkeypatch.setattr(adapter, "unload", unload)
+    monkeypatch.setattr(adapter, "_build_prompt", build_prompt)
+    monkeypatch.setattr(adapter, "_request", submit)
+    monkeypatch.setattr(adapter, "_wait_for_prompt", wait)
+    monkeypatch.setattr(adapter, "_read_outputs", lambda *_args: {"STRREF-1": numpy.ones(10, dtype=numpy.float32)})
+    monkeypatch.setattr(adapter, "cleanupOutputs", lambda *_args: None)
+    monkeypatch.setattr(adapter, "schedule_idle_unload", lambda: None)
+
+    result = adapter.generate_batch(requests)
+
+    assert result["STRREF-1"].shape == (10,)
+    assert len(submitted) == 2
+    assert len(unloads) == 1
+    assert len(starts) == 2
+
+
+def test_w4a8_does_not_restart_comfyui_on_timeout_while_process_is_alive(monkeypatch, tmp_path):
+    adapter = Drama3W4A8Adapter(tmp_path)
+    requests = [{"line_id": "STRREF-1", "segments": []}]
+    submitted = []
+    unloads = []
+    errors = []
+
+    class Process:
+        def poll(self):
+            return None
+
+    adapter._process = Process()
+    monkeypatch.setattr(adapter, "_ensure_running", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_build_prompt", lambda batch, _pin=True: (
+        {}, {item["line_id"]: "save" for item in batch}, {item["line_id"]: "prefix" for item in batch}
+    ))
+    monkeypatch.setattr(adapter, "_request", lambda endpoint, *_args, **_kwargs: (
+        submitted.append(True) or {"prompt_id": "prompt-live"} if endpoint == "/prompt" else {}
+    ))
+    monkeypatch.setattr(adapter, "_wait_for_prompt", lambda *_args: (_ for _ in ()).throw(TimeoutError("history timeout")))
+    monkeypatch.setattr(adapter, "cleanupOutputs", lambda *_args: None)
+    monkeypatch.setattr(adapter, "unload", lambda: unloads.append(True))
+    monkeypatch.setattr(adapter, "schedule_idle_unload", lambda: None)
+
+    result = adapter.generate_batch(requests, errorCallback=lambda line_id, error: errors.append((line_id, str(error))))
+
+    assert result == {}
+    assert submitted == [True]
+    assert unloads == []
+    assert errors == [("STRREF-1", "history timeout")]
 
 
 def testW4a8RetriesPinnedCudaMappingFailureWithUnpinnedExperts(tmp_path, monkeypatch):
@@ -264,6 +560,7 @@ def testW4a8RetriesPinnedCudaMappingFailureWithUnpinnedExperts(tmp_path, monkeyp
 
     assert pins == [True, False]
     assert queued == [True, False]
+    assert adapter._pinExperts is True
     assert restarts == [True]
     assert result["line-1"].shape == (10,)
 
@@ -280,6 +577,44 @@ def test_w4a8_rejects_drive_relative_output_subfolders(tmp_path, monkeypatch):
         assert "niebezpieczny katalog" in str(error)
     else:
         raise AssertionError("Drive-relative output subfolder must be rejected")
+
+
+def test_w4a8_inspection_reports_incremental_loading_stages(tmp_path):
+    progress = []
+
+    w4a8_runtime.inspect_w4a8(tmp_path, progress=lambda percent, stage: progress.append((percent, stage)))
+
+    assert [entry[0] for entry in progress] == sorted(entry[0] for entry in progress)
+    assert len(progress) >= 5
+    assert any("rewiz" in entry[1].casefold() for entry in progress)
+    assert any("wag" in entry[1].casefold() or "kodek" in entry[1].casefold() for entry in progress)
+
+
+def test_w4a8_startup_emits_heartbeat_while_process_waits_for_api(tmp_path, monkeypatch):
+    adapter = Drama3W4A8Adapter(tmp_path)
+    events = []
+
+    class Process:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(w4a8_runtime, "inspect_w4a8", lambda *_args, **_kwargs: {
+        "files_ready": True, "runtime_ready": True,
+    })
+    monkeypatch.setattr(w4a8_runtime, "_available_loopback_port", lambda: 34567)
+    monkeypatch.setattr(w4a8_runtime, "_write_extra_model_paths_config", lambda *_args: None)
+    monkeypatch.setattr("app.drama3_w4a8_runtime.subprocess.Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(adapter, "_request", lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError()))
+    monkeypatch.setattr("app.drama3_w4a8_runtime.time.sleep", lambda _delay: None)
+    monkeypatch.setattr(adapter, "unload", lambda: None)
+    ticks = iter(range(100))
+    monkeypatch.setattr("app.drama3_w4a8_runtime.time.monotonic", lambda: float(next(ticks)))
+    adapter.startup_timeout_seconds = 20
+
+    with pytest.raises(RuntimeError, match="nie uruchomił się"):
+        adapter._ensure_running(lambda percent, stage: events.append((percent, stage)), None)
+
+    assert any("ComfyUI" in stage and "API" in stage for _, stage in events), events
 
 
 def test_w4a8_runtime_rejects_redirected_parent_directories(tmp_path, monkeypatch):

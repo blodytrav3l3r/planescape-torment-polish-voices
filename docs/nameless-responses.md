@@ -11,9 +11,9 @@ Widok **Bezimienny** jest osobnym katalogiem odpowiedzi gracza, dostępnym przyc
 
 ## Przeglądanie i generowanie
 
-Katalog ma filtry tekstu/StrRefu, rozmówcy, kodu dialogu i statusu audio. Lista jest stronicowana; można zaznaczyć stronę albo wszystkie pozycje z bieżących filtrów. Aplikacja pomija przy generowaniu pozycje z nieustalonym kontekstem rozmówcy, współdzielone z tekstem NPC lub zawierające zmienne, ponieważ nie ma pewności, że wypowiada je Bezimienny.
+Katalog ma filtry tekstu/StrRefu, rozmówcy, kodu dialogu i statusu polskiego audio aktywnego silnika: bez audio, z audio, do zatwierdzenia, zatwierdzone i wymagające sprawdzenia. Lista jest stronicowana; można zaznaczyć stronę, wszystkie kwalifikujące się wyniki filtrów albo osobno wyniki bez audio i z audio. Aplikacja pomija przy generowaniu i zatwierdzaniu pozycje z nieustalonym kontekstem rozmówcy, współdzielone z tekstem NPC lub zawierające zmienne, ponieważ nie ma pewności, że wypowiada je Bezimienny.
 
-Wygeneruj pojedynczą odpowiedź lub zaznaczoną listę. Kolejka działa sekwencyjnie i można ją anulować w panelu zadania. Każdy wynik jest osobną wersją przypisaną do aktywnego silnika; samo wygenerowanie nie zatwierdza audio. Wiersz odpowiedzi pozwala odtworzyć, zatwierdzić/cofnąć zatwierdzenie i usunąć wersję. Można również zaznaczyć wiele wersji na stronie i usunąć je grupowo. Usuwanie dotyczy tylko wygenerowanych plików, nie nagrań źródłowych z gry. Zatwierdzenie dotyczy wersji audio konkretnego silnika i odpowiedzi.
+Wygeneruj pojedynczą odpowiedź lub zaznaczoną listę. Kolejka działa sekwencyjnie i można ją anulować w panelu zadania. Każdy wynik jest osobną wersją przypisaną do aktywnego silnika; samo wygenerowanie nie zatwierdza audio. Wiersz odpowiedzi pozwala odtworzyć, zatwierdzić/cofnąć zatwierdzenie i usunąć wersję. Grupowa akcja zatwierdzania zatwierdza najnowszą istniejącą wersję aktywnego silnika dla każdej zaznaczonej odpowiedzi i pokazuje liczbę pominiętych pozycji bez audio. Można również zaznaczyć wiele wersji na stronie i usunąć je grupowo. Usuwanie dotyczy tylko wygenerowanych plików, nie nagrań źródłowych z gry. Zatwierdzenie dotyczy wersji audio konkretnego silnika i odpowiedzi.
 
 ## Eksport odpowiedzi
 

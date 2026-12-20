@@ -31,18 +31,25 @@ Moving runs as a background task. The dialog polls its REST status and displays 
 
 ## Batch workflow
 
-One generation job is split into groups of up to 32 dialogue lines to bound workflow and audio memory. Each group uses one shared Drama 3 model loader and one shared codec loader. Reference audio is encoded once per unique audio/transcript pair. Each dialogue line has its own generation, decode, and save nodes; returned files are archived under the `drama3-w4a8` engine ID so approval and mod packaging can select them independently.
+An app generation job can contain up to 32 dialogue lines; the runtime splits it into ComfyUI workflows of at most four lines. Each workflow uses one shared Drama 3 model loader and one shared codec loader. Reference audio is encoded once per unique audio/transcript pair. Each dialogue line has its own generation, decode, and save nodes; returned files are archived under the `drama3-w4a8` engine ID so approval and mod packaging can select them independently.
 
-ComfyUI keeps the loaded model available between groups and lines. Unloading the engine terminates the isolated process and releases its GPU and pinned host memory. Reference files over 128 MB are rejected. Generated temporary WAVs are removed from ComfyUI's output directory after transfer to the app.
+The runtime sends up to four lines in one ComfyUI workflow. They remain separate generation nodes and produce one file per STRREF while sharing the loaded model, codec, and encoded voice reference. After a confirmed execution failure, the app retries those lines individually. It does not retry after an ambiguous transport failure, because the original workflow may still be running. On this computer, after warming the model, four different Dak'kon lines (37.84 seconds of audio total) took 52.70 seconds as separate workflows and 18.28 seconds in one workflow (2.9× faster). The resulting WAV samples were bit-identical in both modes. The cold runtime start in this measurement took 52.58 seconds and is a separate first-use cost.
+
+The W4A8 loader reserves 18 GB of VRAM for its expert cache. This can reduce reads from RAM and improve generation speed, but it does not reduce the RAM occupied by the full expert set. On a 24 GB GPU, less memory remains for other buffers, so other GPU workloads may cause an out-of-memory error.
+
+In **Local models → Drama 3 · W4A8 → Memory budget**, choose whether experts are pinned in RAM. Both modes still load the full expert bank into system memory; disabling pinning only allows the OS to page that memory and does not move experts to disk. The RAM budget field is informational: the runtime does not enforce a hard RAM cap or maintain its own bounded expert cache. The VRAM cache value is passed as `expert_cache_gb`. Changing these settings stops the active runtime and takes effect the next time it starts.
+
+ComfyUI keeps the loaded model available between groups and jobs so it does not reload weights for every line. After five idle minutes, the app automatically stops the isolated process and releases GPU and host memory. The next job starts the runtime again. Manual unload and app shutdown also release memory. Reference files over 128 MB are rejected. Generated temporary WAVs are removed from ComfyUI's output directory after transfer to the app.
 
 ## Model selection and export
 
 Choose **Drama 3 · W4A8 · PyTorch** in the synthesis selector. Existing and new recordings remain separated by engine ID. The same choice is available in mod audio-source and Nameless-response export selectors.
 
-Before generating, select voice references with saved, exact transcripts. The first generation starts the separate runtime and loads W4A8; subsequent jobs reuse that runtime until it is unloaded.
+Before generating, select voice references with saved, exact transcripts. The first generation starts the separate runtime and loads W4A8; jobs started within five minutes reuse the same process. After a longer idle period, W4A8 is unloaded automatically.
 
 ## Limitations
 
 - The app does not download the 24.6 GB model, codec, ComfyUI, or the PyTorch environment automatically.
 - W4A8 exposes Drama 3's temperature and top-p defaults; Q3/Q4 `audio.cpp` controls do not apply.
-- The reference tuning sliders are currently shown for Q3/Q4 only.
+- The **Reference timbre tuning** panel in voice settings works with Q3, Q4, and W4A8. Changes are per character; the source reference file is left untouched.
+- The panel can optionally specify the source sample's gender and target timbre. For an explicit female-to-male or male-to-female choice, the app experimentally shifts pitch and formants across all Drama 3 variants. This is not model-based gender conversion and does not guarantee a natural result; listen to the preview and fine-tune the sliders.

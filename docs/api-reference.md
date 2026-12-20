@@ -76,8 +76,8 @@ Widok korzysta z osobnego katalogu wyborów gracza z DLG gry. Pozycje o niepewny
 
 | Metoda i ścieżka | Parametry / treść | Zastosowanie |
 | --- | --- | --- |
-| `GET /api/nameless/responses` | `query`, `speaker`, `dialogue`, `status`, `offset`, `limit` | Stronicowany katalog; status to `all`, `missing`, `review`, `approved` albo `uncertain`, limit 1–100 (domyślnie 50). Statusy audio odnoszą się do aktywnego silnika TTS. |
-| `GET /api/nameless/selectable-refs` | Te same filtry, bez paginacji | Zwraca StrRefy kwalifikujące się do generowania w zakresie filtrów. |
+| `GET /api/nameless/responses` | `query`, `speaker`, `dialogue`, `status`, `offset`, `limit` | Stronicowany katalog; status to `all`, `missing`, `has_audio`, `review`, `approved` albo `uncertain`, limit 1–100 (domyślnie 50). Statusy audio odnoszą się do aktywnego silnika TTS. |
+| `GET /api/nameless/selectable-refs` | Te same filtry, bez paginacji | Zwraca kwalifikujące się StrRefy w bieżącym zakresie filtrów; `has_audio` wybiera odpowiedzi z audio aktywnego silnika. |
 | `GET /api/nameless/samples` | — | Lista próbek głosu z zasobów gry dla profilu Bezimiennego. |
 | `GET /api/nameless/summary` | — | Liczba odpowiedzi i zapisanych/zatwierdzonych odpowiedzi według każdego silnika. |
 | `PUT /api/nameless/direction/{strref}` | `intent`, `delivery`, opcjonalnie `custom_instruction` | Zapisuje emocję i sposób wykonania dla odpowiedzi. |
@@ -85,6 +85,7 @@ Widok korzysta z osobnego katalogu wyborów gracza z DLG gry. Pozycje o niepewny
 | `POST /api/nameless/generate` | `{"strrefs":[706, ...]}` | Rozpoczyna sekwencyjne generowanie listy odpowiedzi. Zwraca `job_id`; status i anulowanie obsługują wspólne trasy `/api/generation/{job_id}` i `/cancel`. |
 | `GET /api/nameless/audio/{strref}/{version}` | Opcjonalny nagłówek `Range` | Odtwarza konkretną zapisaną wersję audio. |
 | `PUT /api/nameless/review/{strref}/{version}` | `{"approved":true}` albo `false` | Zatwierdza lub cofa zatwierdzenie wersji. Zatwierdzenie zastępuje wcześniejszą zatwierdzoną wersję tego samego silnika dla tej odpowiedzi. |
+| `PUT /api/nameless/review` | `{"strrefs":[706,...],"approved":true}`; maks. 50 000 | Grupowo zatwierdza najnowszą istniejącą wersję audio aktywnego silnika dla zaznaczonych odpowiedzi. Zwraca liczbę zatwierdzonych i pominiętych pozycji; pomija brak audio oraz odpowiedzi wymagające kontroli. |
 | `DELETE /api/nameless/audio` | `{"items":[{"strref":706,"version":"<32 znaki hex>"}]}`; 1–250 pozycji | Usuwa wskazane wygenerowane wersje; nie usuwa źródłowych nagrań z gry. Blokowane podczas aktywnych zadań projektu. |
 | `GET /api/nameless/export` | `audio_source` — identyfikator silnika | Pobiera osobny ZIP WeiDU z aktualnymi, zatwierdzonymi wersjami wybranego silnika. |
 

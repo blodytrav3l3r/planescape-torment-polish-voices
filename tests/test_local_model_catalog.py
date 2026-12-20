@@ -571,3 +571,52 @@ def test_whisper_runtime_deletes_only_when_unloaded_and_resets_status(tmp_path):
     assert removed == 3
     assert not model_path.exists()
     assert runtime.status()["state"] == "missing"
+
+
+def test_tts_unload_api_releases_loaded_runtime_and_reports_unloaded(monkeypatch):
+    released = []
+
+    class FakeDramaAdapter:
+        def unload(self):
+            released.append(True)
+
+    monkeypatch.setattr(server, "Drama3Adapter", FakeDramaAdapter)
+    monkeypatch.setattr(server, "TTS_MODEL", FakeDramaAdapter())
+    monkeypatch.setattr(server, "TORCH_MODULE", None)
+    monkeypatch.setattr(server, "MODEL_STATUS", {
+        "status": "loaded", "engine_id": "drama3-q4", "loaded_at": 10,
+        "device": "cuda", "last_error": None,
+    })
+    monkeypatch.setattr(server, "state_snapshot", lambda: {"tts_engine": "drama3-q4"})
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.delete("/api/model")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "unloaded"
+    assert released == [True]
+    assert server.MODEL_STATUS["status"] == "unloaded"
+
+
+def test_whisper_unload_api_reports_released_model(monkeypatch):
+    class FakeWhisperRuntime:
+        def __init__(self):
+            self.state = "loaded"
+
+        def unload(self):
+            self.state = "downloaded"
+            return {"accepted": True, "state": self.state}
+
+        def status(self):
+            return {"state": self.state, "loaded": self.state == "loaded"}
+
+    runtime = FakeWhisperRuntime()
+    monkeypatch.setattr(server, "_asr_runtime", lambda: runtime)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.post("/api/game-dubbing/model/unload")
+
+    assert response.status_code == 200
+    assert response.json()["accepted"] is True
+    assert response.json()["state"] == "downloaded"
+    assert response.json()["model"]["loaded"] is False
