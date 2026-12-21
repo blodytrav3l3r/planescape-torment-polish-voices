@@ -34,6 +34,8 @@ The launcher asks for the game and English mod directories on first start, saves
 
 VoxCPM2, Reverb-TTS, OmniVoice, and Drama 3 Q3_K_S, Q4_K_S and W4A8 are available local synthesis engines. Q3/Q4 use `audio.cpp`; W4A8 runs in a separate, isolated ComfyUI/PyTorch environment. W4A8 requires the runtime and weights described in the [W4A8 guide](docs/en/drama3-w4a8.md); the app does not download that environment. Whisper large-v3-turbo is used for local transcription and quality checks. See the [application guide](docs/en/application.md), [hybrid dubbing](docs/en/hybrid-game-dubbing.md) and [Nameless One responses](docs/en/nameless-responses.md).
 
+Report Polish dubbing issues through the [GitHub Issues form](https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml). No Voice Studio or extra tools are required. STRREF and screenshots are optional. See the [issue reporting guide](docs/en/reporting-audio-issues.md).
+
 ## Tests
 
 ```powershell

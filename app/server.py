@@ -3914,6 +3914,17 @@ def write_package_scaffold(work_dir: Path, version: str = "0.1") -> tuple[Path, 
     audio_root = root / "audio"
     tra_root = root / "tra" / "pl_PL"
     tra_root.mkdir(parents=True)
+    (work_dir / "README.txt").write_text(
+        "Polski dubbing do Planescape: Torment: Enhanced Edition\n\n"
+        "Zgłoś błąd audio: https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml\n\n"
+        "Wybierz rodzaj problemu i krótko opisz, co słychać. STRREF i wersje gry/moda są opcjonalne; zrzut nie jest potrzebny.\n"
+        "Do wysłania zgłoszenia wymagane jest konto GitHub. Nie dołączaj plików gry ani oryginalnych nagrań.\n\n"
+        "Polish dubbing for Planescape: Torment: Enhanced Edition\n\n"
+        "Report an audio issue: https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml\n\n"
+        "Choose an issue type and briefly describe what you hear. STRREF and game/mod versions are optional; no screenshot is needed.\n"
+        "A GitHub account is required to submit. Do not attach game files or original recordings.\n",
+        encoding="utf-8-sig",
+    )
     (work_dir / "setup-PST_PL_Voices.exe").write_bytes(WEIDU_EXE.read_bytes())
     (tra_root / "setup.tra").write_text("@1 = ~Towarzysze~\n@2 = ~Ważni NPC~\n@3 = ~NPC poboczni~\n@4 = ~NPC pomniejsi~\n", encoding="utf-8")
     tp2 = ["BACKUP ~PST_PL_Voices/backup~", "AUTHOR ~Polski dubbing fanowski~", f"VERSION ~v{version}~", "LANGUAGE ~Polski~ ~pl_PL~ ~PST_PL_Voices/tra/pl_PL/setup.tra~", ""]

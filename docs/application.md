@@ -14,6 +14,7 @@ Planescape: Torment Polish Voice Studio to lokalna aplikacja do przygotowywania 
 - [Generowanie i kontrola audio](#generowanie-i-kontrola-audio)
 - [Kompilowanie paczki WeiDU](#kompilowanie-paczki-weidu)
 - [API](#api)
+- [Zgłaszanie błędów dubbingu](#zgłaszanie-błędów-dubbingu)
 - [Bezpieczeństwo i prywatność](#bezpieczeństwo-i-prywatność)
 - [Testy i CI](#testy-i-ci)
 - [Rozwiązywanie problemów](#rozwiązywanie-problemów)
@@ -281,7 +282,7 @@ Kompilator sprawdza m.in.:
 - nieobsługiwane długie ResRef bez jawnego mapowania;
 - obecność lokalnego pliku wykonywalnego WeiDU.
 
-Kompilacja tworzy ZIP w `generated/packages/` zawierający moduł WeiDU, polskie TRA i dopasowane zasoby dźwiękowe. Audio wejściowe PCM WAV jest konwertowane na mono Ogg Vorbis 22,05 kHz pod wymaganym rozszerzeniem `.WAV`. Przed budową można nadać wersję semver i opisać zmiany. Opcja **Głośniczki odpowiedzi Bezimiennego w grze** dodaje eksperymentalny komponent, który patchuje `UI.MENU` i pozwala odsłuchać zatwierdzone odpowiedzi przed wyborem. Wymaga jednoczesnego eksportu odpowiedzi Bezimiennego i zgodnego układu `UI.MENU`; modyfikacja innego moda może uniemożliwić zastosowanie patcha. Odpowiedzi są dopasowywane po znormalizowanym tekście, dlatego identyczne powtórzone teksty nie otrzymują głośniczka, a teksty ze zmiennymi są pomijane. Działanie należy sprawdzić w kopii PST:EE. Historia wydań, pełne archiwa ZIP i ich SHA-256 są zapisywane lokalnie; manifest w każdym archiwum zawiera wersję, zakres kwestii i sumy kontrolne plików.
+Kompilacja tworzy ZIP w `generated/packages/` zawierający moduł WeiDU, polskie TRA, dopasowane zasoby dźwiękowe i krótki `README.txt` z linkiem do formularza błędów obok instalatora. Audio wejściowe PCM WAV jest konwertowane na mono Ogg Vorbis 22,05 kHz pod wymaganym rozszerzeniem `.WAV`. Przed budową można nadać wersję semver i opisać zmiany. Opcja **Głośniczki odpowiedzi Bezimiennego w grze** dodaje eksperymentalny komponent, który patchuje `UI.MENU` i pozwala odsłuchać zatwierdzone odpowiedzi przed wyborem. Wymaga jednoczesnego eksportu odpowiedzi Bezimiennego i zgodnego układu `UI.MENU`; modyfikacja innego moda może uniemożliwić zastosowanie patcha. Odpowiedzi są dopasowywane po znormalizowanym tekście, dlatego identyczne powtórzone teksty nie otrzymują głośniczka, a teksty ze zmiennymi są pomijane. Działanie należy sprawdzić w kopii PST:EE. Historia wydań, pełne archiwa ZIP i ich SHA-256 są zapisywane lokalnie; manifest w każdym archiwum zawiera wersję, zakres kwestii i sumy kontrolne plików.
 
 Wydanie typu `Aktualizacja` również zawiera pełny, samodzielny instalator, ale zapisuje wybraną wersję bazową jako informację o ścieżce wydania. TP2 zachowuje tę samą nazwę i kolejność czterech komponentów, by WeiDU rozpoznawało istniejącą instalację i jej aktualizację. Nie jest to delta; użytkownik może przejść bezpośrednio do wybranej wersji bez pobierania wcześniejszych aktualizacji. Aplikacja jedynie tworzy archiwum do pobrania i nie uruchamia instalatora ani nie modyfikuje katalogu gry. W trakcie budowy panel pokazuje etap, aktualny StrRef i ostatnie wpisy dziennika; historia zadania trzyma maksymalnie 80 zdarzeń. Porównywane są snapshoty tekstów, wykluczeń oraz plików źródłowych audio; zmiana danych przerywa wydanie zamiast zapisać niespójny ZIP. Instalator należy przetestować na kopii gry i używać zgodnie z prawami do materiałów źródłowych.
 
@@ -296,6 +297,10 @@ Invoke-RestMethod http://127.0.0.1:8765/api/runtime
 ```
 
 Modyfikujące metody HTTP wymagają lokalnego nagłówka `Origin` z tym samym hostem i portem. Zapytania spoza loopback są odrzucane.
+
+## Zgłaszanie błędów dubbingu
+
+Użytkownicy moda zgłaszają błędy przez publiczny [formularz GitHub Issues](https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml). Nie wymaga to instalacji Voice Studio ani dodatkowych narzędzi. Wybór rodzaju problemu i krótki opis wystarczą; STRREF, wersje gry/moda i zrzut są opcjonalne. Zobacz [instrukcję zgłaszania błędów](reporting-audio-issues.md).
 
 ## Bezpieczeństwo i prywatność
 

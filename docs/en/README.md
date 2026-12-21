@@ -10,6 +10,7 @@
 - [Drama 3 W4A8 · PyTorch / ComfyUI](drama3-w4a8.md)
 - [Hybrid dubbing](hybrid-game-dubbing.md)
 - [API reference](api-reference.md)
+- [Reporting Polish dubbing issues](reporting-audio-issues.md)
 - [Promotional site](promo-site.md)
 - [Local tools](../../tools/README.en.md)
 - [Pronunciation data and license](../../resources/pronunciation/README.en.md)

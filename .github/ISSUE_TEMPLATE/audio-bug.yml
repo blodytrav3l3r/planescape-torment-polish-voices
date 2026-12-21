@@ -5,7 +5,7 @@ labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: "Opisz problem po polsku lub angielsku. Nie dołączaj plików gry ani prywatnych danych. / Describe the issue in Polish or English. Do not attach game files or private data."
+      value: "Wybierz rodzaj problemu i krótko opisz, co słychać. STRREF, wersje i zrzut nie są wymagane. Nie dołączaj plików gry ani prywatnych danych. / Choose an issue type and briefly describe what you hear. STRREF, versions and screenshots are not required. Do not attach game files or private data."
   - type: dropdown
     id: issue_type
     attributes:
@@ -20,6 +20,14 @@ body:
     validations:
       required: true
   - type: input
+    id: strref
+    attributes:
+      label: STRREF kwestii / Dialogue STRREF
+      description: "Numer widoczny w grze po włączeniu Show Strrefs. Jeśli go nie znasz, zostaw puste. / The number shown in-game when Show Strrefs is enabled. Leave blank if unknown."
+      placeholder: "np. 9806 / e.g. 9806"
+    validations:
+      required: false
+  - type: input
     id: character
     attributes:
       label: Postać lub kwestia / Character or line
@@ -33,16 +41,10 @@ body:
       description: Co słyszysz i czego się spodziewasz? / What do you hear, and what did you expect?
     validations:
       required: true
-  - type: textarea
-    id: reproduce
-    attributes:
-      label: Jak odtworzyć problem? / Steps to reproduce
-      description: Podaj kroki lub miejsce w grze, w którym słychać problem. / List the steps or in-game location where it occurs.
-    validations:
-      required: false
   - type: input
-    id: version
+    id: versions
     attributes:
-      label: Wersja moda lub gry / Mod or game version
+      label: Wersja gry i moda (opcjonalnie) / Game and mod version (optional)
+      placeholder: "np. PST:EE 3.2, mod v0.1.1 / e.g. PST:EE 3.2, mod v0.1.1"
     validations:
       required: false

@@ -34,6 +34,8 @@ Przy pierwszym uruchomieniu launcher zapyta o katalogi gry i angielskiego moda, 
 
 VoxCPM2, Reverb-TTS, OmniVoice oraz Drama 3 Q3_K_S, Q4_K_S i W4A8 są wariantami lokalnej syntezy. Q3/Q4 używają `audio.cpp`; W4A8 korzysta z osobnego, izolowanego środowiska ComfyUI/PyTorch. W4A8 wymaga przygotowania runtime i wag zgodnie z [instrukcją W4A8](docs/drama3-w4a8.md); aplikacja nie pobiera tego środowiska. Whisper large-v3-turbo służy do lokalnej transkrypcji i kontroli jakości. Zobacz [instrukcję dubbingu hybrydowego](docs/hybrid-game-dubbing.md) i [odpowiedzi Bezimiennego](docs/nameless-responses.md).
 
+Błędy polskiego dubbingu zgłaszaj przez [formularz GitHub Issues](https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml). Nie potrzeba Voice Studio ani dodatkowych narzędzi. STRREF i zrzut ekranu są opcjonalne. Szczegóły: [instrukcja zgłaszania błędów](docs/reporting-audio-issues.md).
+
 ## Testy
 
 ```powershell
