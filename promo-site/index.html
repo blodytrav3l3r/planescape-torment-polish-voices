@@ -27,8 +27,8 @@
     <link rel="preload" href="./assets/fonts/Cinzel-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="preload" href="./assets/fonts/CrimsonPro-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="icon" href="./assets/sigil-voices-mark.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="./styles.css?v=1.0.13">
-    <script src="./site.js?v=1.0.13" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=1.0.14">
+    <script src="./site.js?v=1.0.14" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main" data-i18n="skipLink">Przejdź do treści</a>
@@ -385,7 +385,24 @@
         <p data-i18n="footerDisclaimer"><i>Planescape: Torment</i> jest znakiem i własnością jego właścicieli. Ta niezależna inicjatywa fanowska nie jest z nimi powiązana ani przez nich wspierana.</p>
         <a class="footer-github" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="footerGithub">GitHub</span> <span aria-hidden="true">↗</span></a>
       </div>
-      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span class="footer-version"><span data-i18n="footerVersionLabel">Wersja strony</span> <span id="siteVersion">1.0.13</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
+      <div class="wrap share-row" aria-labelledby="share-title">
+        <div class="share-copy">
+          <span class="share-kicker" data-i18n="shareKicker">PODAJ DALEJ</span>
+          <p id="share-title" data-i18n="shareBody">Udostępnij projekt znajomym.</p>
+        </div>
+        <div class="share-actions" role="group" aria-label="Udostępnij projekt" data-i18n-aria-label="shareGroupLabel">
+          <button class="share-button share-native" id="shareNative" type="button" data-i18n="shareInstagram">Instagram / inne aplikacje</button>
+          <a class="share-button" data-share-platform="facebook" href="https://www.facebook.com/" target="_blank" rel="noopener noreferrer" data-i18n="shareFacebook">Facebook</a>
+          <a class="share-button" data-share-platform="x" href="https://x.com/" target="_blank" rel="noopener noreferrer">X</a>
+          <a class="share-button" data-share-platform="whatsapp" href="https://wa.me/" target="_blank" rel="noopener noreferrer">WhatsApp</a>
+          <a class="share-button" data-share-platform="telegram" href="https://t.me/" target="_blank" rel="noopener noreferrer">Telegram</a>
+          <a class="share-button" data-share-platform="reddit" href="https://www.reddit.com/submit" target="_blank" rel="noopener noreferrer">Reddit</a>
+          <a class="share-button" data-share-platform="linkedin" href="https://www.linkedin.com/" target="_blank" rel="noopener noreferrer">LinkedIn</a>
+          <button class="share-button" id="copyShareLink" type="button" data-i18n="shareCopy">Kopiuj link</button>
+        </div>
+        <p class="share-status" id="shareStatus" role="status" aria-live="polite"></p>
+      </div>
+      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span class="footer-version"><span data-i18n="footerVersionLabel">Wersja strony</span> <span id="siteVersion">1.0.14</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
     </footer>
 
     <div class="quick-nav is-visible" id="quickNav">

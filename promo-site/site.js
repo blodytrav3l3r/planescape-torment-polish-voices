@@ -195,6 +195,17 @@ const copy = {
     footerProjectName: "Głosy Sigil",
     footerVersionLabel: "Wersja strony",
     footerSignoff: "Stworzone z szacunkiem do opowieści.",
+    shareKicker: "PODAJ DALEJ",
+    shareBody: "Udostępnij projekt znajomym.",
+    shareGroupLabel: "Udostępnij projekt w serwisie społecznościowym",
+    shareInstagram: "Instagram / inne aplikacje",
+    shareFacebook: "Facebook",
+    shareCopy: "Kopiuj link",
+    shareDataTitle: "Polskie głosy do Planescape: Torment",
+    shareDataText: "Poznaj fanowski projekt polskiego audio do Planescape: Torment EE.",
+    shareCopied: "Link do projektu skopiowany.",
+    shareCopyFailed: "Nie udało się skopiować linku. Skopiuj adres strony z paska przeglądarki.",
+    shareUnavailable: "Menu udostępniania jest niedostępne — link został skopiowany.",
     visitPage: "Odwiedź stronę",
     linkComingSoon: "Link wkrótce",
     nexusActive: "Strona moda na Nexus Mods",
@@ -392,6 +403,17 @@ const copy = {
     footerProjectName: "Sigil Voices",
     footerVersionLabel: "Website version",
     footerSignoff: "Made with respect for the story.",
+    shareKicker: "PASS IT ON",
+    shareBody: "Share the project with your friends.",
+    shareGroupLabel: "Share the project on a social network",
+    shareInstagram: "Instagram / other apps",
+    shareFacebook: "Facebook",
+    shareCopy: "Copy link",
+    shareDataTitle: "Polish voices for Planescape: Torment",
+    shareDataText: "Discover this fan-made Polish voice-over project for Planescape: Torment EE.",
+    shareCopied: "Project link copied.",
+    shareCopyFailed: "Could not copy the link. Copy the page address from your browser.",
+    shareUnavailable: "The share menu is unavailable; the link has been copied.",
     visitPage: "Visit page",
     linkComingSoon: "Coming soon",
     nexusActive: "Nexus Mods mod page",
@@ -1048,10 +1070,84 @@ const applyLinks = (links) => {
   }
 };
 
+const projectShareUrl = "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/";
+
+const updateShareLinks = (strings) => {
+  const encodedUrl = encodeURIComponent(projectShareUrl);
+  const encodedTitle = encodeURIComponent(strings.shareDataTitle);
+  const encodedText = encodeURIComponent(strings.shareDataText);
+  const shareUrls = {
+    facebook: `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`,
+    x: `https://twitter.com/intent/tweet?text=${encodedText}&url=${encodedUrl}`,
+    whatsapp: `https://wa.me/?text=${encodeURIComponent(`${strings.shareDataText} ${projectShareUrl}`)}`,
+    telegram: `https://t.me/share/url?url=${encodedUrl}&text=${encodedText}`,
+    reddit: `https://www.reddit.com/submit?url=${encodedUrl}&title=${encodedTitle}`,
+    linkedin: `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`
+  };
+
+  document.querySelectorAll("[data-share-platform]").forEach((link) => {
+    const url = shareUrls[link.dataset.sharePlatform];
+    if (url) link.href = url;
+  });
+};
+
+const copyTextToClipboard = async (value) => {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // Try the legacy copy command for browsers that deny the Clipboard API.
+  }
+
+  const field = document.createElement("textarea");
+  field.value = value;
+  field.setAttribute("readonly", "");
+  field.style.position = "fixed";
+  field.style.opacity = "0";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+  }
+};
+
+const showShareStatus = (message) => {
+  const status = document.querySelector("#shareStatus");
+  if (status) status.textContent = message;
+};
+
+document.querySelector("#copyShareLink")?.addEventListener("click", async () => {
+  const copied = await copyTextToClipboard(projectShareUrl);
+  showShareStatus(copied ? copy[currentLanguage].shareCopied : copy[currentLanguage].shareCopyFailed);
+});
+
+document.querySelector("#shareNative")?.addEventListener("click", async () => {
+  const strings = copy[currentLanguage];
+  if (typeof navigator.share === "function") {
+    try {
+      await navigator.share({ title: strings.shareDataTitle, text: strings.shareDataText, url: projectShareUrl });
+      showShareStatus("");
+      return;
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+    }
+  }
+
+  const copied = await copyTextToClipboard(projectShareUrl);
+  showShareStatus(copied ? copy[currentLanguage].shareUnavailable : copy[currentLanguage].shareCopyFailed);
+});
+
 const setLanguage = (language) => {
   const selectedLanguage = copy[language] ? language : "pl";
   const strings = copy[selectedLanguage];
   currentLanguage = selectedLanguage;
+  updateShareLinks(strings);
   document.documentElement.lang = selectedLanguage;
   document.title = strings.documentTitle;
   const openGraphLocale = document.querySelector("meta[property='og:locale']");
