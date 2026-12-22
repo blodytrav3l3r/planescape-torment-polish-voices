@@ -27,8 +27,8 @@
     <link rel="preload" href="./assets/fonts/Cinzel-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="preload" href="./assets/fonts/CrimsonPro-Variable.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="icon" href="./assets/sigil-voices-mark.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="./styles.css?v=1.0.14">
-    <script src="./site.js?v=1.0.14" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=1.0.15">
+    <script src="./site.js?v=1.0.15" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main" data-i18n="skipLink">Przejdź do treści</a>
@@ -385,24 +385,61 @@
         <p data-i18n="footerDisclaimer"><i>Planescape: Torment</i> jest znakiem i własnością jego właścicieli. Ta niezależna inicjatywa fanowska nie jest z nimi powiązana ani przez nich wspierana.</p>
         <a class="footer-github" href="https://github.com/blodytrav3l3r/planescape-torment-polish-voices" target="_blank" rel="noopener noreferrer"><span data-i18n="footerGithub">GitHub</span> <span aria-hidden="true">↗</span></a>
       </div>
-      <div class="wrap share-row" aria-labelledby="share-title">
+      <div class="wrap share-row" id="udostepnij" aria-labelledby="share-title">
         <div class="share-copy">
           <span class="share-kicker" data-i18n="shareKicker">PODAJ DALEJ</span>
           <p id="share-title" data-i18n="shareBody">Udostępnij projekt znajomym.</p>
         </div>
         <div class="share-actions" role="group" aria-label="Udostępnij projekt" data-i18n-aria-label="shareGroupLabel">
-          <button class="share-button share-native" id="shareNative" type="button" data-i18n="shareInstagram">Instagram / inne aplikacje</button>
-          <a class="share-button" data-share-platform="facebook" href="https://www.facebook.com/" target="_blank" rel="noopener noreferrer" data-i18n="shareFacebook">Facebook</a>
-          <a class="share-button" data-share-platform="x" href="https://x.com/" target="_blank" rel="noopener noreferrer">X</a>
-          <a class="share-button" data-share-platform="whatsapp" href="https://wa.me/" target="_blank" rel="noopener noreferrer">WhatsApp</a>
-          <a class="share-button" data-share-platform="telegram" href="https://t.me/" target="_blank" rel="noopener noreferrer">Telegram</a>
-          <a class="share-button" data-share-platform="reddit" href="https://www.reddit.com/submit" target="_blank" rel="noopener noreferrer">Reddit</a>
-          <a class="share-button" data-share-platform="linkedin" href="https://www.linkedin.com/" target="_blank" rel="noopener noreferrer">LinkedIn</a>
-          <button class="share-button" id="copyShareLink" type="button" data-i18n="shareCopy">Kopiuj link</button>
+          <button class="share-button share-native" id="shareNative" data-share-native="true" data-share-message="sharePostInstagram" type="button" aria-label="Otwórz menu udostępniania dla Instagramu" data-i18n-aria-label="shareInstagramLabel" data-i18n-title="shareInstagramLabel" title="Otwórz menu udostępniania dla Instagramu">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.25" y="3.25" width="17.5" height="17.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="4.15" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17.65" cy="6.55" r="1.15"/></svg>
+          </button>
+          <button class="share-button share-native" data-share-native="true" data-share-message="sharePostTikTok" type="button" aria-label="Otwórz menu udostępniania z tekstem dla TikToka" data-i18n-aria-label="shareTikTokLabel" data-i18n-title="shareTikTokLabel" title="Otwórz menu udostępniania z tekstem dla TikToka">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16.2 3h-3.1v12.05a2.76 2.76 0 1 1-2.76-2.76c.34 0 .67.06.98.18V9.3a6.05 6.05 0 1 0 4.9 5.92V8.77a7.3 7.3 0 0 0 4.27 1.37V7.03A4.2 4.2 0 0 1 16.2 3Z"/></svg>
+          </button>
+          <a class="share-button" data-share-platform="pinterest" href="https://www.pinterest.com/pin/create/button/" target="_blank" rel="noopener noreferrer" aria-label="Udostępnij przez Pinterest" data-i18n-aria-label="sharePinterestLabel" data-i18n-title="sharePinterestLabel" title="Udostępnij przez Pinterest">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.2a9.8 9.8 0 0 0-3.57 18.93c-.02-.78 0-1.72.19-2.58l1.35-5.73s-.34-.67-.34-1.66c0-1.55.9-2.7 2.01-2.7.95 0 1.4.72 1.4 1.59 0 .97-.62 2.43-.94 3.78-.27 1.13.57 2.05 1.68 2.05 2.02 0 3.58-2.13 3.58-5.2 0-2.72-1.95-4.62-4.73-4.62-3.22 0-5.11 2.41-5.11 4.9 0 .97.37 2.02.84 2.59.09.11.1.2.07.31l-.31 1.26c-.05.2-.17.24-.38.14-1.42-.66-2.31-2.74-2.31-4.42 0-3.6 2.62-6.9 7.56-6.9 3.97 0 7.06 2.83 7.06 6.62 0 3.95-2.49 7.13-5.95 7.13-1.16 0-2.26-.6-2.64-1.31l-.72 2.75c-.26 1-.96 2.25-1.43 3.02A9.8 9.8 0 1 0 12 2.2Z"/></svg>
+          </a>
+          <a class="share-button" data-share-platform="snapchat" href="https://www.snapchat.com/" target="_blank" rel="noopener noreferrer" aria-label="Udostępnij przez Snapchat" data-i18n-aria-label="shareSnapchatLabel" data-i18n-title="shareSnapchatLabel" title="Udostępnij przez Snapchat">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.2c-2.54 0-4.29 1.83-4.29 4.48 0 .83.13 1.6.27 2.33-.27.18-.62.38-.98.38-.28 0-.59-.1-.92-.3a.8.8 0 0 0-.42-.12c-.49 0-.81.43-.81.84 0 .3.17.55.46.68.4.18.92.34 1.42.37-.18.47-.53.97-1.17 1.51-.69.58-1.37.93-2.03 1.04-.5.08-.73.37-.73.73 0 .4.3.65.8.68.89.06 1.39.34 1.62.92.13.33.37.47.75.43.5-.06.9-.18 1.3-.18.78 0 1.43.27 2.12.86.64.55 1.47.83 2.61.83s1.97-.28 2.61-.83c.69-.59 1.34-.86 2.12-.86.4 0 .8.12 1.3.18.38.04.62-.1.75-.43.23-.58.73-.86 1.62-.92.5-.03.8-.28.8-.68 0-.36-.23-.65-.73-.73-.66-.11-1.34-.46-2.03-1.04-.64-.54-.99-1.04-1.17-1.51.5-.03 1.02-.19 1.42-.37.29-.13.46-.38.46-.68 0-.41-.32-.84-.81-.84a.8.8 0 0 0-.42.12c-.33.2-.64.3-.92.3-.36 0-.71-.2-.98-.38.14-.73.27-1.5.27-2.33 0-2.65-1.75-4.48-4.29-4.48Z"/></svg>
+          </a>
+          <button class="share-button share-native" data-share-native="true" data-share-message="sharePostWeChat" type="button" aria-label="Otwórz menu udostępniania z tekstem dla WeChat" data-i18n-aria-label="shareWeChatLabel" data-i18n-title="shareWeChatLabel" title="Otwórz menu udostępniania z tekstem dla WeChat">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.1 4.1c-4.31 0-7.8 2.76-7.8 6.16 0 1.98 1.2 3.74 3.08 4.87l-.78 2.37 2.8-1.4c.83.2 1.75.32 2.7.32.16 0 .32 0 .48-.01a5.93 5.93 0 0 1-.38-2.04c0-3.15 2.9-5.7 6.48-5.7.23 0 .46.01.68.03-.76-2.63-3.69-4.6-7.26-4.6Zm-2.7 5.03a.88.88 0 1 1 0-1.76.88.88 0 0 1 0 1.76Zm5.25 0a.88.88 0 1 1 0-1.76.88.88 0 0 1 0 1.76ZM22 14.37c0-2.76-2.8-5-6.25-5s-6.25 2.24-6.25 5 2.8 5 6.25 5c.72 0 1.42-.1 2.06-.29l2.26 1.13-.63-1.92c1.56-.91 2.56-2.33 2.56-3.92Zm-8.37-.84a.72.72 0 1 1 0-1.44.72.72 0 0 1 0 1.44Zm4.25 0a.72.72 0 1 1 0-1.44.72.72 0 0 1 0 1.44Z"/></svg>
+          </button>
+          <button class="share-button share-native" data-share-native="true" data-share-message="sharePostDouyin" type="button" aria-label="Otwórz menu udostępniania z tekstem dla Douyin" data-i18n-aria-label="shareDouyinLabel" data-i18n-title="shareDouyinLabel" title="Otwórz menu udostępniania z tekstem dla Douyin">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14.75 3h-3.1v11.2a2.4 2.4 0 1 1-2.4-2.4c.34 0 .67.07.98.2V8.75a5.72 5.72 0 1 0 4.52 5.58V9.1a7.1 7.1 0 0 0 4.05 1.25V7.18A4.13 4.13 0 0 1 14.75 3Z"/><path d="M6.1 13.95a2.4 2.4 0 1 0 3.68-2.03v-.01a2.4 2.4 0 0 0-3.68 2.04Z"/></svg>
+          </button>
+          <button class="share-button share-native" data-share-native="true" data-share-message="sharePostBilibili" type="button" aria-label="Otwórz menu udostępniania z tekstem dla Bilibili" data-i18n-aria-label="shareBilibiliLabel" data-i18n-title="shareBilibiliLabel" title="Otwórz menu udostępniania z tekstem dla Bilibili">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8.2 3.1 5.4 5.5l-1.2-1.4L3 5.3l1.5 1.8H3.2A2.2 2.2 0 0 0 1 9.3v9.4a2.2 2.2 0 0 0 2.2 2.2h17.6a2.2 2.2 0 0 0 2.2-2.2V9.3a2.2 2.2 0 0 0-2.2-2.2h-1.3L21 5.3l-1.2-1.2-1.2 1.4-2.8-2.4-1.1 1.3 2.3 1.9h-8l2.3-1.9-1.1-1.3ZM3.2 8.8h17.6c.28 0 .5.22.5.5v9.4c0 .28-.22.5-.5.5H3.2a.5.5 0 0 1-.5-.5V9.3c0-.28.22-.5.5-.5Zm4.3 3.1a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Zm9 0a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Z"/></svg>
+          </button>
+          <a class="share-button" data-share-platform="weibo" href="https://service.weibo.com/share/share.php" target="_blank" rel="noopener noreferrer" aria-label="Udostępnij przez Weibo" data-i18n-aria-label="shareWeiboLabel" data-i18n-title="shareWeiboLabel" title="Udostępnij przez Weibo">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.08 12.1c1.16-3.6 5.36-6.3 9.89-6.3 1.4 0 2.74.24 3.91.68l-1.23 2.2a7.38 7.38 0 0 0-2.68-.5c-3.67 0-6.65 2.13-6.65 4.75s2.98 4.75 6.65 4.75c3.06 0 5.63-1.48 6.42-3.5.34-.87.07-1.54-.68-1.92-.55-.27-1.28-.37-2.14-.3.44-.8.52-1.48.15-1.95-.52-.65-1.81-.66-3.32-.09l1.37-2.43c2.4-.25 4.25.27 4.94 1.54.42.77.31 1.74-.25 2.8 1.65.3 2.69 1.01 2.94 2.08.54 2.33-3.5 5.43-9.02 6.91-5.53 1.49-10.43.8-10.97-1.53-.27-1.19.68-2.61 2.51-3.92-1.57-.92-2.26-2.07-1.84-3.37Z"/><path d="M12.96 10.1a3.15 3.15 0 1 0 0 6.3 3.15 3.15 0 0 0 0-6.3Zm0 4.58a1.43 1.43 0 1 1 0-2.86 1.43 1.43 0 0 1 0 2.86Z"/></svg>
+          </a>
+          <button class="share-button share-native" data-share-native="true" data-share-message="sharePostFacebook" type="button" aria-label="Otwórz menu udostępniania z tekstem dla Facebooka" data-i18n-aria-label="shareFacebookLabel" data-i18n-title="shareFacebookLabel" title="Otwórz menu udostępniania z tekstem dla Facebooka">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.55 21v-8.2h2.76l.41-3.2h-3.17V7.56c0-.93.26-1.56 1.59-1.56h1.7V3.14c-.3-.04-1.32-.14-2.51-.14-2.48 0-4.18 1.51-4.18 4.29V9.6H7.35v3.2h2.8V21h3.4Z"/></svg>
+          </button>
+          <a class="share-button" data-share-platform="x" href="https://x.com/" target="_blank" rel="noopener noreferrer" aria-label="Udostępnij przez X" data-i18n-aria-label="shareXLabel" data-i18n-title="shareXLabel" title="Udostępnij przez X">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18.9 3H21l-6.88 7.86L22.22 21h-6.34l-4.96-6.48L5.25 21H3.12l7.36-8.42L2.78 3h6.5l4.49 5.94L18.9 3Zm-1.12 16.2h1.18L8.47 4.7H7.2l10.58 14.5Z"/></svg>
+          </a>
+          <a class="share-button" data-share-platform="whatsapp" href="https://wa.me/" target="_blank" rel="noopener noreferrer" aria-label="Udostępnij przez WhatsApp" data-i18n-aria-label="shareWhatsAppLabel" data-i18n-title="shareWhatsAppLabel" title="Udostępnij przez WhatsApp">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.04 2a9.78 9.78 0 0 0-8.33 14.9L2.3 22l5.22-1.37A9.8 9.8 0 1 0 12.04 2Zm0 17.8a8 8 0 0 1-4.08-1.12l-.29-.17-3.1.82.83-3.02-.19-.31A8 8 0 1 1 12.04 19.8Zm4.4-5.98c-.24-.12-1.42-.7-1.64-.78-.22-.08-.38-.12-.54.12-.16.24-.62.78-.76.94-.14.16-.28.18-.52.06-.24-.12-1.02-.38-1.95-1.2-.72-.64-1.2-1.43-1.34-1.67-.14-.24-.02-.37.1-.49.1-.1.24-.28.36-.42.12-.14.16-.24.24-.4.08-.16.04-.3-.02-.42-.06-.12-.54-1.3-.74-1.78-.2-.47-.4-.4-.54-.4h-.46c-.16 0-.42.06-.64.3-.22.24-.84.82-.84 2s.86 2.32.98 2.48c.12.16 1.68 2.56 4.07 3.59.57.25 1.01.4 1.35.5.57.18 1.09.15 1.5.09.46-.07 1.42-.58 1.62-1.14.2-.56.2-1.04.14-1.14-.06-.1-.22-.16-.46-.28Z"/></svg>
+          </a>
+          <a class="share-button" data-share-platform="telegram" href="https://t.me/" target="_blank" rel="noopener noreferrer" aria-label="Udostępnij przez Telegram" data-i18n-aria-label="shareTelegramLabel" data-i18n-title="shareTelegramLabel" title="Udostępnij przez Telegram">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21.52 3.1a1.2 1.2 0 0 0-1.22-.19L2.5 9.85c-1.06.4-1.04 1.9.03 2.27l4.57 1.58 1.73 5.43a1.13 1.13 0 0 0 1.94.38l2.54-2.72 4.65 3.42a1.2 1.2 0 0 0 1.88-.7l2.28-15.3a1.2 1.2 0 0 0-.6-1.11ZM9.16 13.3l8.95-6.4-7.4 7.93-.3 2.75-1.25-4.28Z"/></svg>
+          </a>
+          <a class="share-button" data-share-platform="reddit" href="https://www.reddit.com/submit" target="_blank" rel="noopener noreferrer" aria-label="Udostępnij przez Reddit" data-i18n-aria-label="shareRedditLabel" data-i18n-title="shareRedditLabel" title="Udostępnij przez Reddit">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4.2a1.22 1.22 0 1 0 1.19 1.5l3.12.67-.45 2.12a7.1 7.1 0 0 0-7.72.08 1.8 1.8 0 1 0-1.57 2.68c-.05.28-.08.56-.08.85 0 2.78 2.47 5.03 5.52 5.03s5.52-2.25 5.52-5.03c0-.32-.04-.63-.1-.93a1.8 1.8 0 1 0-1.49-2.74l.51-2.4a.78.78 0 0 0-.6-.93l-3.84-.82A1.22 1.22 0 0 0 12 4.2ZM9.55 12a.96.96 0 1 1 0-1.92.96.96 0 0 1 0 1.92Zm4.9 0a.96.96 0 1 1 0-1.92.96.96 0 0 1 0 1.92Zm-5.2 2.14a.48.48 0 0 1 .68-.02c.54.5 1.24.75 2.07.75.84 0 1.53-.25 2.07-.75a.48.48 0 1 1 .66.7c-.72.68-1.64 1.02-2.73 1.02-1.08 0-2-.34-2.73-1.02a.48.48 0 0 1-.02-.68ZM12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z"/></svg>
+          </a>
+          <button class="share-button share-native" data-share-native="true" data-share-message="sharePostLinkedIn" type="button" aria-label="Otwórz menu udostępniania z tekstem dla LinkedIn" data-i18n-aria-label="shareLinkedInLabel" data-i18n-title="shareLinkedInLabel" title="Otwórz menu udostępniania z tekstem dla LinkedIn">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.2 8.3a2.1 2.1 0 1 0 0-4.2 2.1 2.1 0 0 0 0 4.2ZM3.4 20.5h3.6V9.7H3.4v10.8Zm5.9 0h3.6v-6c0-1.58.3-3.11 2.27-3.11 1.94 0 1.96 1.8 1.96 3.21v5.9h3.6v-6.66c0-3.27-.7-5.79-4.53-5.79-1.84 0-3.08 1.01-3.59 1.97h-.05V9.7H9.3v10.8Z"/></svg>
+          </button>
+          <button class="share-button" id="copyShareLink" type="button" aria-label="Kopiuj link do projektu" data-i18n-aria-label="shareCopyLabel" data-i18n-title="shareCopyLabel" title="Kopiuj link do projektu">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3.25h8.5a2.25 2.25 0 0 1 2.25 2.25v11H18V5.5a.5.5 0 0 0-.5-.5H9V3.25ZM6.5 7h8A2.5 2.5 0 0 1 17 9.5v10A2.5 2.5 0 0 1 14.5 22h-8A2.5 2.5 0 0 1 4 19.5v-10A2.5 2.5 0 0 1 6.5 7Zm0 1.75a.75.75 0 0 0-.75.75v10c0 .41.34.75.75.75h8c.41 0 .75-.34.75-.75v-10a.75.75 0 0 0-.75-.75h-8Z"/></svg>
+          </button>
         </div>
         <p class="share-status" id="shareStatus" role="status" aria-live="polite"></p>
       </div>
-      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span class="footer-version"><span data-i18n="footerVersionLabel">Wersja strony</span> <span id="siteVersion">1.0.14</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
+      <div class="wrap footer-bottom"><span>© <span id="year">2026</span> <span data-i18n="footerProjectName">Głosy Sigil</span></span><span class="footer-version"><span data-i18n="footerVersionLabel">Wersja strony</span> <span id="siteVersion">1.0.15</span></span><span data-i18n="footerSignoff">Stworzone z szacunkiem do opowieści.</span></div>
     </footer>
 
     <div class="quick-nav is-visible" id="quickNav">
@@ -417,6 +454,7 @@
         <a href="#mod" data-i18n="navMod">Mod i instalacja</a>
         <a href="#wsparcie" data-i18n="navSupport">Wsparcie</a>
         <a href="#displate" data-i18n="navDisplate">Displate</a>
+        <a href="#udostepnij" data-i18n="navShare">Podaj dalej</a>
       </nav>
       <button class="quick-nav-toggle" id="quickNavToggle" type="button" aria-expanded="false" aria-controls="quickNavMenu" aria-label="Otwórz menu sekcji">
         <span aria-hidden="true">↑</span>
