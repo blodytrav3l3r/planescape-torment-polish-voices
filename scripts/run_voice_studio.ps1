@@ -67,4 +67,28 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "Pracownia działa lokalnie: http://127.0.0.1:$Port"
 Write-Host "Zatrzymaj serwer skrótem Ctrl+C."
-& $python -m uvicorn app.server:app --host 127.0.0.1 --port $Port
+$studioUrl = "http://127.0.0.1:$Port/"
+$browserJob = Start-Job -ArgumentList $studioUrl -ScriptBlock {
+    param([string]$Url)
+
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+        try {
+            $response = Invoke-WebRequest -Uri $Url -TimeoutSec 2 -UseBasicParsing
+            if ($response.StatusCode -eq 200) {
+                Start-Process $Url
+                return
+            }
+        } catch {
+            # The server is still starting; retry until its root page is available.
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+try {
+    & $python -m uvicorn app.server:app --host 127.0.0.1 --port $Port
+} finally {
+    if ($browserJob.State -eq "Running") {
+        Stop-Job $browserJob
+    }
+    Remove-Job $browserJob -Force
+}
