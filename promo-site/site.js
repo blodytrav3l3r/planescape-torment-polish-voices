@@ -197,16 +197,16 @@ const copy = {
     footerVersionLabel: "Wersja strony",
     footerSignoff: "Stworzone z szacunkiem do opowieści.",
     shareKicker: "PODAJ DALEJ",
-    shareBody: "Ikona otworzy formularz albo skopiuje tekst posta do wklejenia.",
+    shareBody: "Ikona otworzy formularz albo pobierze grafikę i skopiuje tekst posta.",
     shareGroupLabel: "Udostępnij projekt w serwisie społecznościowym",
-    shareInstagramLabel: "Skopiuj tekst posta i otwórz Instagram",
+    shareInstagramLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz Instagram",
     shareFacebookLabel: "Udostępnij projekt na Facebooku",
-    shareTikTokLabel: "Skopiuj tekst posta i otwórz TikToka",
+    shareTikTokLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz TikToka",
     sharePinterestLabel: "Udostępnij przez Pinterest",
     shareSnapchatLabel: "Udostępnij przez Snapchat",
-    shareWeChatLabel: "Skopiuj tekst posta i otwórz WeChat",
-    shareDouyinLabel: "Skopiuj tekst posta i otwórz Douyin",
-    shareBilibiliLabel: "Skopiuj tekst posta i otwórz Bilibili",
+    shareWeChatLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz WeChat",
+    shareDouyinLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz Douyin",
+    shareBilibiliLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz Bilibili",
     shareWeiboLabel: "Udostępnij przez Weibo",
     shareXLabel: "Udostępnij przez X",
     shareWhatsAppLabel: "Udostępnij przez WhatsApp",
@@ -216,24 +216,29 @@ const copy = {
     shareCopyLabel: "Kopiuj link do projektu",
     shareDataTitle: "Polskie głosy do Planescape: Torment",
     shareDataText: "Poznaj fanowski projekt polskiego audio do Planescape: Torment EE.",
-    sharePostInstagram: "Każdy głos ma swoją historię. Poznaj polskie audio do Planescape: Torment EE.",
-    sharePostTikTok: "Planescape: Torment EE z polskimi głosami AI. Posłuchaj próbek i poznaj projekt.",
-    sharePostPinterest: "Polskie audio do Planescape: Torment EE — fanowski projekt i próbki głosów.",
-    sharePostWeChat: "Poznaj polski projekt audio do kultowego Planescape: Torment EE.",
-    sharePostDouyin: "Każdy głos ma swoją historię — polskie audio do Planescape: Torment EE.",
-    sharePostBilibili: "Fanowski projekt polskich głosów do Planescape: Torment EE. Zobacz i posłuchaj.",
-    sharePostWeibo: "Każdy głos ma swoją historię — polskie audio do Planescape: Torment EE.",
-    sharePostSnapchat: "Poznaj polskie audio do Planescape: Torment EE.",
-    sharePostFacebook: "Polskie głosy do Planescape: Torment EE — poznaj projekt i posłuchaj próbek.",
-    sharePostX: "Polskie głosy do Planescape: Torment EE. Fanowski projekt, 14 303 kwestie.",
-    sharePostWhatsApp: "Zobacz fanowski projekt pełnego polskiego audio do Planescape: Torment EE.",
-    sharePostTelegram: "Projekt polskiego audio do Planescape: Torment EE — 14 303 kwestie i próbki.",
-    sharePostReddit: "Fanowski projekt: polskie głosy do Planescape: Torment EE.",
+    shareGraphicPath: "./assets/social-promo-pl.jpg",
+    shareGraphicUrl: "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/assets/social-promo-pl.jpg",
+    shareGraphicFile: "planescape-torment-polish-voices-pl.jpg",
+    ogPromoImageAlt: "Plakat fanowskiego polskiego audio do Planescape: Torment EE z oryginalnym logo gry i polską flagą.",
+    sharePostInstagram: "Każdy głos ma swoją historię. Posłuchaj 14 303 polskich kwestii do Planescape: Torment EE — bezpłatnego projektu fanowskiego.",
+    sharePostTikTok: "Sigil po polsku? 14 303 kwestie w fanowskim modzie do Planescape: Torment EE. Posłuchaj próbek.",
+    sharePostPinterest: "14 303 polskie kwestie do Planescape: Torment EE. Bezpłatny fanowski mod z próbkami audio.",
+    sharePostWeChat: "Poznaj bezpłatny fanowski projekt polskiego audio do Planescape: Torment EE — 14 303 kwestie dialogowe.",
+    sharePostDouyin: "Planescape: Torment EE po polsku — 14 303 kwestie stworzone z użyciem syntezy AI. Fanowski projekt.",
+    sharePostBilibili: "Planescape: Torment EE z polskim audio: 14 303 kwestie, próbki głosów i bezpłatny fanowski mod.",
+    sharePostWeibo: "Każdy głos ma swoją historię — 14 303 polskie kwestie do Planescape: Torment EE.",
+    sharePostSnapchat: "Poznaj polskie audio do Planescape: Torment EE — bezpłatny projekt fanowski.",
+    sharePostFacebook: "Każdy głos ma swoją historię. Poznaj bezpłatny fanowski projekt polskiego audio do Planescape: Torment EE: 14 303 kwestie i próbki głosów.",
+    sharePostX: "Planescape: Torment EE po polsku: 14 303 kwestie audio wygenerowane przez AI. Bezpłatny mod fanowski. Posłuchaj próbek.",
+    sharePostWhatsApp: "Zobacz bezpłatny fanowski projekt polskiego audio do Planescape: Torment EE — 14 303 kwestie i próbki głosów.",
+    sharePostTelegram: "Polskie audio do Planescape: Torment EE — 14 303 kwestie dialogowe. Bezpłatny mod fanowski z próbkami głosów.",
+    sharePostReddit: "Stworzyłem bezpłatny fanowski mod z polskim audio do Planescape: Torment EE. Zawiera 14 303 wygenerowane kwestie dialogowe.",
     sharePostLinkedIn: "Projekt pełnego polskiego audio do Planescape: Torment EE — synteza AI i otwarty proces tworzenia.",
     shareCopied: "Link do projektu skopiowany.",
     shareCopyFailed: "Nie udało się skopiować linku. Skopiuj adres strony z paska przeglądarki.",
     sharePostCopyFailed: "Nie udało się skopiować tekstu posta. Otwarty serwis możesz uzupełnić ręcznie.",
-    sharePrepared: "Tekst posta i link skopiowano. Wklej je w otwartym serwisie i opublikuj.",
+    sharePrepared: "Tekst posta skopiowano, grafika promocyjna pobrana. Wklej tekst, dodaj obraz i opublikuj.",
+    shareComposerPrepared: "Tekst skopiowano. Jeśli formularz go nie wstawi, wklej go przed publikacją i sprawdź podgląd grafiki.",
     visitPage: "Odwiedź stronę",
     linkComingSoon: "Link wkrótce",
     nexusActive: "Strona moda na Nexus Mods",
@@ -433,16 +438,16 @@ const copy = {
     footerVersionLabel: "Website version",
     footerSignoff: "Made with respect for the story.",
     shareKicker: "PASS IT ON",
-    shareBody: "An icon opens a share form or copies post text for you to paste.",
+    shareBody: "An icon opens a share form or downloads the graphic and copies post text.",
     shareGroupLabel: "Share the project on a social network",
-    shareInstagramLabel: "Copy the post text and open Instagram",
+    shareInstagramLabel: "Download the graphic, copy the post text, and open Instagram",
     shareFacebookLabel: "Share the project on Facebook",
-    shareTikTokLabel: "Copy the post text and open TikTok",
+    shareTikTokLabel: "Download the graphic, copy the post text, and open TikTok",
     sharePinterestLabel: "Share via Pinterest",
     shareSnapchatLabel: "Share via Snapchat",
-    shareWeChatLabel: "Copy the post text and open WeChat",
-    shareDouyinLabel: "Copy the post text and open Douyin",
-    shareBilibiliLabel: "Copy the post text and open Bilibili",
+    shareWeChatLabel: "Download the graphic, copy the post text, and open WeChat",
+    shareDouyinLabel: "Download the graphic, copy the post text, and open Douyin",
+    shareBilibiliLabel: "Download the graphic, copy the post text, and open Bilibili",
     shareWeiboLabel: "Share via Weibo",
     shareXLabel: "Share via X",
     shareWhatsAppLabel: "Share via WhatsApp",
@@ -452,24 +457,29 @@ const copy = {
     shareCopyLabel: "Copy project link",
     shareDataTitle: "Polish voices for Planescape: Torment",
     shareDataText: "Discover this fan-made Polish voice-over project for Planescape: Torment EE.",
-    sharePostInstagram: "Every voice has a story. Discover the Polish audio for Planescape: Torment EE.",
-    sharePostTikTok: "Planescape: Torment EE with Polish AI voices. Listen to samples and explore the project.",
-    sharePostPinterest: "Polish audio for Planescape: Torment EE — a fan project with voice samples.",
-    sharePostWeChat: "Discover this Polish audio project for the classic Planescape: Torment EE.",
-    sharePostDouyin: "Every voice has a story — Polish audio for Planescape: Torment EE.",
-    sharePostBilibili: "A fan-made Polish voice project for Planescape: Torment EE. Watch and listen.",
-    sharePostWeibo: "Every voice has a story — Polish audio for Planescape: Torment EE.",
-    sharePostSnapchat: "Discover the Polish audio for Planescape: Torment EE.",
-    sharePostFacebook: "Polish voices for Planescape: Torment EE — explore the project and listen to samples.",
-    sharePostX: "Polish voices for Planescape: Torment EE. Fan project, 14,303 dialogue lines.",
-    sharePostWhatsApp: "Take a look at this fan-made full Polish audio project for Planescape: Torment EE.",
-    sharePostTelegram: "Polish audio project for Planescape: Torment EE — 14,303 lines and voice samples.",
-    sharePostReddit: "Fan project: Polish voices for Planescape: Torment EE.",
+    shareGraphicPath: "./assets/social-promo-en.jpg",
+    shareGraphicUrl: "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/assets/social-promo-en.jpg",
+    shareGraphicFile: "planescape-torment-polish-voices-en.jpg",
+    ogPromoImageAlt: "Promotional poster for the Polish Planescape: Torment EE voice-over, with the original game logo and Polish flag.",
+    sharePostInstagram: "Every voice has a story. Hear 14,303 Polish lines for Planescape: Torment EE in this free fan-made project.",
+    sharePostTikTok: "What would Sigil sound like in Polish? 14,303 lines in a fan-made Planescape: Torment EE mod. Listen to samples.",
+    sharePostPinterest: "14,303 Polish dialogue lines for Planescape: Torment EE. A free fan-made mod with voice samples.",
+    sharePostWeChat: "Discover a free fan-made Polish audio project for Planescape: Torment EE, featuring 14,303 dialogue lines.",
+    sharePostDouyin: "Planescape: Torment EE in Polish — 14,303 lines created with AI voice synthesis. A fan-made project.",
+    sharePostBilibili: "Planescape: Torment EE with Polish audio: 14,303 lines, voice samples, and a free fan-made mod.",
+    sharePostWeibo: "Every voice has a story — 14,303 Polish lines for Planescape: Torment EE.",
+    sharePostSnapchat: "Discover the Polish audio for Planescape: Torment EE — a free fan-made project.",
+    sharePostFacebook: "Every voice has a story. Discover this free fan-made Polish audio project for Planescape: Torment EE: 14,303 lines and voice samples.",
+    sharePostX: "Planescape: Torment EE in Polish: 14,303 AI-generated dialogue lines. Free fan-made mod. Listen to samples.",
+    sharePostWhatsApp: "Take a look at this free fan-made Polish audio project for Planescape: Torment EE — 14,303 lines and voice samples.",
+    sharePostTelegram: "Polish audio for Planescape: Torment EE — 14,303 dialogue lines. Free fan-made mod with voice samples.",
+    sharePostReddit: "I made a free fan-made mod with Polish audio for Planescape: Torment EE. It includes 14,303 generated dialogue lines.",
     sharePostLinkedIn: "A complete Polish audio project for Planescape: Torment EE — AI voice synthesis and an open creative process.",
     shareCopied: "Project link copied.",
     shareCopyFailed: "Could not copy the link. Copy the page address from your browser.",
     sharePostCopyFailed: "Could not copy the post text. You can enter it manually in the open service.",
-    sharePrepared: "The post text and link were copied. Paste them into the open service and publish.",
+    sharePrepared: "The post text was copied and the promo graphic downloaded. Paste the text, attach the image, and publish.",
+    shareComposerPrepared: "The post text was copied. If the form does not prefill it, paste it before publishing and check the graphic preview.",
     visitPage: "Visit page",
     linkComingSoon: "Coming soon",
     nexusActive: "Nexus Mods mod page",
@@ -1138,7 +1148,7 @@ const updateShareLinks = (strings) => {
     reddit: `https://www.reddit.com/submit?url=${encodedUrl}&title=${encodedPost("sharePostReddit")}`,
     facebook: `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`,
     linkedin: `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`,
-    pinterest: `https://www.pinterest.com/pin/create/button/?url=${encodedUrl}&media=${encodeURIComponent("https://blodytrav3l3r.github.io/planescape-torment-polish-voices/assets/torment-inspired-backdrop.webp")}&description=${encodedPost("sharePostPinterest")}`,
+    pinterest: `https://www.pinterest.com/pin/create/button/?url=${encodedUrl}&media=${encodeURIComponent(strings.shareGraphicUrl)}&description=${encodedPost("sharePostPinterest")}`,
     snapchat: `https://www.snapchat.com/share?link=${encodedUrl}`,
     weibo: `https://service.weibo.com/share/share.php?url=${encodedUrl}&title=${encodedPost("sharePostWeibo")}`
   };
@@ -1180,6 +1190,15 @@ const showShareStatus = (message) => {
   if (status) status.textContent = message;
 };
 
+const downloadShareGraphic = (strings) => {
+  const link = document.createElement("a");
+  link.href = strings.shareGraphicPath;
+  link.download = strings.shareGraphicFile;
+  document.body.append(link);
+  link.click();
+  link.remove();
+};
+
 document.querySelector("#copyShareLink")?.addEventListener("click", async () => {
   const copied = await copyTextToClipboard(projectShareUrl);
   showShareStatus(copied ? copy[currentLanguage].shareCopied : copy[currentLanguage].shareCopyFailed);
@@ -1198,6 +1217,7 @@ document.querySelectorAll("[data-share-native]").forEach((button) => {
     };
     const destination = destinations[button.dataset.sharePortal];
     if (destination) window.open(destination, "_blank", "noopener,noreferrer");
+    downloadShareGraphic(strings);
     const copied = await copyTextToClipboard(`${post} ${projectShareUrl}`);
     showShareStatus(copied ? copy[currentLanguage].sharePrepared : copy[currentLanguage].sharePostCopyFailed);
   });
@@ -1208,7 +1228,7 @@ document.querySelectorAll("[data-share-platform][data-share-message]").forEach((
     const strings = copy[currentLanguage];
     const post = strings[link.dataset.shareMessage] ?? strings.shareDataText;
     const copied = await copyTextToClipboard(`${post} ${projectShareUrl}`);
-    showShareStatus(copied ? copy[currentLanguage].sharePrepared : copy[currentLanguage].sharePostCopyFailed);
+    showShareStatus(copied ? copy[currentLanguage].shareComposerPrepared : copy[currentLanguage].sharePostCopyFailed);
   });
 });
 
