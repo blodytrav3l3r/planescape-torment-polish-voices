@@ -197,22 +197,22 @@ const copy = {
     footerVersionLabel: "Wersja strony",
     footerSignoff: "Stworzone z szacunkiem do opowieści.",
     shareKicker: "PODAJ DALEJ",
-    shareBody: "Ikona otworzy formularz albo pobierze grafikę i skopiuje tekst posta.",
+    shareBody: "Facebook, X, Pinterest, WhatsApp i Telegram przygotują udostępnienie linku. W pozostałych serwisach dodaj grafikę i wklej skopiowany tekst ręcznie.",
     shareGroupLabel: "Udostępnij projekt w serwisie społecznościowym",
-    shareInstagramLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz Instagram",
+    shareInstagramLabel: "Otwórz Instagram, pobierz grafikę i skopiuj tekst posta",
     shareFacebookLabel: "Udostępnij projekt na Facebooku",
-    shareTikTokLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz TikToka",
+    shareTikTokLabel: "Otwórz TikToka, pobierz grafikę i skopiuj tekst posta",
     sharePinterestLabel: "Udostępnij przez Pinterest",
     shareSnapchatLabel: "Udostępnij przez Snapchat",
-    shareWeChatLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz WeChat",
-    shareDouyinLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz Douyin",
-    shareBilibiliLabel: "Pobierz grafikę, skopiuj tekst posta i otwórz Bilibili",
-    shareWeiboLabel: "Udostępnij przez Weibo",
+    shareWeChatLabel: "Otwórz WeChat, pobierz grafikę i skopiuj tekst posta",
+    shareDouyinLabel: "Otwórz Douyin, pobierz grafikę i skopiuj tekst posta",
+    shareBilibiliLabel: "Otwórz Bilibili, pobierz grafikę i skopiuj tekst posta",
+    shareWeiboLabel: "Otwórz Weibo; wklej skopiowany tekst i link",
     shareXLabel: "Udostępnij przez X",
     shareWhatsAppLabel: "Udostępnij przez WhatsApp",
     shareTelegramLabel: "Udostępnij przez Telegram",
-    shareRedditLabel: "Udostępnij przez Reddit",
-    shareLinkedInLabel: "Udostępnij projekt na LinkedIn",
+    shareRedditLabel: "Otwórz Reddit; sprawdź i uzupełnij post",
+    shareLinkedInLabel: "Otwórz LinkedIn; dodaj post ręcznie",
     shareCopyLabel: "Kopiuj link do projektu",
     shareDataTitle: "Polskie głosy do Planescape: Torment",
     shareDataText: "Poznaj fanowski projekt polskiego audio do Planescape: Torment EE.",
@@ -238,7 +238,7 @@ const copy = {
     shareCopyFailed: "Nie udało się skopiować linku. Skopiuj adres strony z paska przeglądarki.",
     sharePostCopyFailed: "Nie udało się skopiować tekstu posta. Otwarty serwis możesz uzupełnić ręcznie.",
     sharePrepared: "Tekst posta skopiowano, grafika promocyjna pobrana. Wklej tekst, dodaj obraz i opublikuj.",
-    shareComposerPrepared: "Tekst skopiowano. Jeśli formularz go nie wstawi, wklej go przed publikacją i sprawdź podgląd grafiki.",
+    shareComposerPrepared: "Tekst skopiowano. Sprawdź formularz lub stronę serwisu; dodaj link i grafikę ręcznie, jeśli są potrzebne.",
     visitPage: "Odwiedź stronę",
     linkComingSoon: "Link wkrótce",
     nexusActive: "Strona moda na Nexus Mods",
@@ -438,22 +438,22 @@ const copy = {
     footerVersionLabel: "Website version",
     footerSignoff: "Made with respect for the story.",
     shareKicker: "PASS IT ON",
-    shareBody: "An icon opens a share form or downloads the graphic and copies post text.",
+    shareBody: "Facebook, X, Pinterest, WhatsApp, and Telegram prepare a link share. On other services, add the graphic and paste the copied text manually.",
     shareGroupLabel: "Share the project on a social network",
-    shareInstagramLabel: "Download the graphic, copy the post text, and open Instagram",
+    shareInstagramLabel: "Open Instagram, download the graphic, and copy the post text",
     shareFacebookLabel: "Share the project on Facebook",
-    shareTikTokLabel: "Download the graphic, copy the post text, and open TikTok",
+    shareTikTokLabel: "Open TikTok, download the graphic, and copy the post text",
     sharePinterestLabel: "Share via Pinterest",
     shareSnapchatLabel: "Share via Snapchat",
-    shareWeChatLabel: "Download the graphic, copy the post text, and open WeChat",
-    shareDouyinLabel: "Download the graphic, copy the post text, and open Douyin",
-    shareBilibiliLabel: "Download the graphic, copy the post text, and open Bilibili",
-    shareWeiboLabel: "Share via Weibo",
+    shareWeChatLabel: "Open WeChat, download the graphic, and copy the post text",
+    shareDouyinLabel: "Open Douyin, download the graphic, and copy the post text",
+    shareBilibiliLabel: "Open Bilibili, download the graphic, and copy the post text",
+    shareWeiboLabel: "Open Weibo; paste the copied text and link",
     shareXLabel: "Share via X",
     shareWhatsAppLabel: "Share via WhatsApp",
     shareTelegramLabel: "Share via Telegram",
-    shareRedditLabel: "Share via Reddit",
-    shareLinkedInLabel: "Share the project on LinkedIn",
+    shareRedditLabel: "Open Reddit; review and complete the post",
+    shareLinkedInLabel: "Open LinkedIn; create the post manually",
     shareCopyLabel: "Copy project link",
     shareDataTitle: "Polish voices for Planescape: Torment",
     shareDataText: "Discover this fan-made Polish voice-over project for Planescape: Torment EE.",
@@ -479,7 +479,7 @@ const copy = {
     shareCopyFailed: "Could not copy the link. Copy the page address from your browser.",
     sharePostCopyFailed: "Could not copy the post text. You can enter it manually in the open service.",
     sharePrepared: "The post text was copied and the promo graphic downloaded. Paste the text, attach the image, and publish.",
-    shareComposerPrepared: "The post text was copied. If the form does not prefill it, paste it before publishing and check the graphic preview.",
+    shareComposerPrepared: "The text was copied. Review the form or platform page; add the link and graphic manually if needed.",
     visitPage: "Visit page",
     linkComingSoon: "Coming soon",
     nexusActive: "Nexus Mods mod page",
@@ -1145,12 +1145,8 @@ const updateShareLinks = (strings) => {
     x: `https://x.com/intent/tweet?text=${encodedPost("sharePostX")}&url=${encodedUrl}`,
     whatsapp: `https://wa.me/?text=${encodeURIComponent(`${strings.sharePostWhatsApp} ${projectShareUrl}`)}`,
     telegram: `https://t.me/share/url?url=${encodedUrl}&text=${encodedPost("sharePostTelegram")}`,
-    reddit: `https://www.reddit.com/submit?url=${encodedUrl}&title=${encodedPost("sharePostReddit")}`,
     facebook: `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`,
-    linkedin: `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`,
     pinterest: `https://www.pinterest.com/pin/create/button/?url=${encodedUrl}&media=${encodeURIComponent(strings.shareGraphicUrl)}&description=${encodedPost("sharePostPinterest")}`,
-    snapchat: `https://www.snapchat.com/share?link=${encodedUrl}`,
-    weibo: `https://service.weibo.com/share/share.php?url=${encodedUrl}&title=${encodedPost("sharePostWeibo")}`
   };
 
   document.querySelectorAll("[data-share-platform]").forEach((link) => {
@@ -1194,6 +1190,8 @@ const downloadShareGraphic = (strings) => {
   const link = document.createElement("a");
   link.href = strings.shareGraphicPath;
   link.download = strings.shareGraphicFile;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
   document.body.append(link);
   link.click();
   link.remove();
@@ -1204,24 +1202,27 @@ document.querySelector("#copyShareLink")?.addEventListener("click", async () => 
   showShareStatus(copied ? copy[currentLanguage].shareCopied : copy[currentLanguage].shareCopyFailed);
 });
 
-document.querySelectorAll("[data-share-native]").forEach((button) => {
-  button.addEventListener("click", async () => {
+document.querySelectorAll("a[data-share-native]").forEach((link) => {
+  link.addEventListener("click", async () => {
     const strings = copy[currentLanguage];
-    const post = strings[button.dataset.shareMessage] ?? strings.shareDataText;
-    const destinations = {
-      instagram: "https://www.instagram.com/",
-      tiktok: "https://www.tiktok.com/upload/",
-      wechat: "https://www.wechat.com/",
-      douyin: "https://creator.douyin.com/creator-micro/content/upload",
-      bilibili: "https://member.bilibili.com/platform/upload/video/frame"
-    };
-    const destination = destinations[button.dataset.sharePortal];
-    if (destination) window.open(destination, "_blank", "noopener,noreferrer");
-    downloadShareGraphic(strings);
+    const post = strings[link.dataset.shareMessage] ?? strings.shareDataText;
+    window.setTimeout(() => downloadShareGraphic(strings), 0);
     const copied = await copyTextToClipboard(`${post} ${projectShareUrl}`);
     showShareStatus(copied ? copy[currentLanguage].sharePrepared : copy[currentLanguage].sharePostCopyFailed);
   });
 });
+
+const snapchatButtons = document.querySelectorAll(".snapchat-share-button");
+if (snapchatButtons.length) {
+  window.snapKitInit = () => {
+    window.snap?.creativekit?.initalizeShareButtons?.(snapchatButtons);
+  };
+  const snapchatScript = document.createElement("script");
+  snapchatScript.id = "snapkit-creative-kit-sdk";
+  snapchatScript.src = "https://sdk.snapkit.com/js/v1/create.js";
+  snapchatScript.async = true;
+  document.head.append(snapchatScript);
+}
 
 document.querySelectorAll("[data-share-platform][data-share-message]").forEach((link) => {
   link.addEventListener("click", async () => {
