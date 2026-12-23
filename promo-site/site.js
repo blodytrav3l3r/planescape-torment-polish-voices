@@ -197,22 +197,22 @@ const copy = {
     footerVersionLabel: "Wersja strony",
     footerSignoff: "Stworzone z szacunkiem do opowieści.",
     shareKicker: "PODAJ DALEJ",
-    shareBody: "Udostępnij projekt znajomym.",
+    shareBody: "Ikona otworzy formularz albo skopiuje tekst posta do wklejenia.",
     shareGroupLabel: "Udostępnij projekt w serwisie społecznościowym",
-    shareInstagramLabel: "Otwórz menu udostępniania dla Instagramu",
-    shareFacebookLabel: "Otwórz menu udostępniania z tekstem dla Facebooka",
-    shareTikTokLabel: "Otwórz menu udostępniania z tekstem dla TikToka",
+    shareInstagramLabel: "Skopiuj tekst posta i otwórz Instagram",
+    shareFacebookLabel: "Udostępnij projekt na Facebooku",
+    shareTikTokLabel: "Skopiuj tekst posta i otwórz TikToka",
     sharePinterestLabel: "Udostępnij przez Pinterest",
     shareSnapchatLabel: "Udostępnij przez Snapchat",
-    shareWeChatLabel: "Otwórz menu udostępniania z tekstem dla WeChat",
-    shareDouyinLabel: "Otwórz menu udostępniania z tekstem dla Douyin",
-    shareBilibiliLabel: "Otwórz menu udostępniania z tekstem dla Bilibili",
+    shareWeChatLabel: "Skopiuj tekst posta i otwórz WeChat",
+    shareDouyinLabel: "Skopiuj tekst posta i otwórz Douyin",
+    shareBilibiliLabel: "Skopiuj tekst posta i otwórz Bilibili",
     shareWeiboLabel: "Udostępnij przez Weibo",
     shareXLabel: "Udostępnij przez X",
     shareWhatsAppLabel: "Udostępnij przez WhatsApp",
     shareTelegramLabel: "Udostępnij przez Telegram",
     shareRedditLabel: "Udostępnij przez Reddit",
-    shareLinkedInLabel: "Otwórz menu udostępniania z tekstem dla LinkedIn",
+    shareLinkedInLabel: "Udostępnij projekt na LinkedIn",
     shareCopyLabel: "Kopiuj link do projektu",
     shareDataTitle: "Polskie głosy do Planescape: Torment",
     shareDataText: "Poznaj fanowski projekt polskiego audio do Planescape: Torment EE.",
@@ -223,6 +223,7 @@ const copy = {
     sharePostDouyin: "Każdy głos ma swoją historię — polskie audio do Planescape: Torment EE.",
     sharePostBilibili: "Fanowski projekt polskich głosów do Planescape: Torment EE. Zobacz i posłuchaj.",
     sharePostWeibo: "Każdy głos ma swoją historię — polskie audio do Planescape: Torment EE.",
+    sharePostSnapchat: "Poznaj polskie audio do Planescape: Torment EE.",
     sharePostFacebook: "Polskie głosy do Planescape: Torment EE — poznaj projekt i posłuchaj próbek.",
     sharePostX: "Polskie głosy do Planescape: Torment EE. Fanowski projekt, 14 303 kwestie.",
     sharePostWhatsApp: "Zobacz fanowski projekt pełnego polskiego audio do Planescape: Torment EE.",
@@ -231,7 +232,8 @@ const copy = {
     sharePostLinkedIn: "Projekt pełnego polskiego audio do Planescape: Torment EE — synteza AI i otwarty proces tworzenia.",
     shareCopied: "Link do projektu skopiowany.",
     shareCopyFailed: "Nie udało się skopiować linku. Skopiuj adres strony z paska przeglądarki.",
-    shareUnavailable: "Menu udostępniania jest niedostępne — tekst posta i link zostały skopiowane.",
+    sharePostCopyFailed: "Nie udało się skopiować tekstu posta. Otwarty serwis możesz uzupełnić ręcznie.",
+    sharePrepared: "Tekst posta i link skopiowano. Wklej je w otwartym serwisie i opublikuj.",
     visitPage: "Odwiedź stronę",
     linkComingSoon: "Link wkrótce",
     nexusActive: "Strona moda na Nexus Mods",
@@ -431,22 +433,22 @@ const copy = {
     footerVersionLabel: "Website version",
     footerSignoff: "Made with respect for the story.",
     shareKicker: "PASS IT ON",
-    shareBody: "Share the project with your friends.",
+    shareBody: "An icon opens a share form or copies post text for you to paste.",
     shareGroupLabel: "Share the project on a social network",
-    shareInstagramLabel: "Open the share menu for Instagram",
-    shareFacebookLabel: "Open the share menu with prepared Facebook text",
-    shareTikTokLabel: "Open the share menu with prepared TikTok text",
+    shareInstagramLabel: "Copy the post text and open Instagram",
+    shareFacebookLabel: "Share the project on Facebook",
+    shareTikTokLabel: "Copy the post text and open TikTok",
     sharePinterestLabel: "Share via Pinterest",
     shareSnapchatLabel: "Share via Snapchat",
-    shareWeChatLabel: "Open the share menu with prepared WeChat text",
-    shareDouyinLabel: "Open the share menu with prepared Douyin text",
-    shareBilibiliLabel: "Open the share menu with prepared Bilibili text",
+    shareWeChatLabel: "Copy the post text and open WeChat",
+    shareDouyinLabel: "Copy the post text and open Douyin",
+    shareBilibiliLabel: "Copy the post text and open Bilibili",
     shareWeiboLabel: "Share via Weibo",
     shareXLabel: "Share via X",
     shareWhatsAppLabel: "Share via WhatsApp",
     shareTelegramLabel: "Share via Telegram",
     shareRedditLabel: "Share via Reddit",
-    shareLinkedInLabel: "Open the share menu with prepared LinkedIn text",
+    shareLinkedInLabel: "Share the project on LinkedIn",
     shareCopyLabel: "Copy project link",
     shareDataTitle: "Polish voices for Planescape: Torment",
     shareDataText: "Discover this fan-made Polish voice-over project for Planescape: Torment EE.",
@@ -457,6 +459,7 @@ const copy = {
     sharePostDouyin: "Every voice has a story — Polish audio for Planescape: Torment EE.",
     sharePostBilibili: "A fan-made Polish voice project for Planescape: Torment EE. Watch and listen.",
     sharePostWeibo: "Every voice has a story — Polish audio for Planescape: Torment EE.",
+    sharePostSnapchat: "Discover the Polish audio for Planescape: Torment EE.",
     sharePostFacebook: "Polish voices for Planescape: Torment EE — explore the project and listen to samples.",
     sharePostX: "Polish voices for Planescape: Torment EE. Fan project, 14,303 dialogue lines.",
     sharePostWhatsApp: "Take a look at this fan-made full Polish audio project for Planescape: Torment EE.",
@@ -465,7 +468,8 @@ const copy = {
     sharePostLinkedIn: "A complete Polish audio project for Planescape: Torment EE — AI voice synthesis and an open creative process.",
     shareCopied: "Project link copied.",
     shareCopyFailed: "Could not copy the link. Copy the page address from your browser.",
-    shareUnavailable: "The share menu is unavailable; the post text and link have been copied.",
+    sharePostCopyFailed: "Could not copy the post text. You can enter it manually in the open service.",
+    sharePrepared: "The post text and link were copied. Paste them into the open service and publish.",
     visitPage: "Visit page",
     linkComingSoon: "Coming soon",
     nexusActive: "Nexus Mods mod page",
@@ -1128,10 +1132,12 @@ const updateShareLinks = (strings) => {
   const encodedUrl = encodeURIComponent(projectShareUrl);
   const encodedPost = (key) => encodeURIComponent(strings[key] ?? strings.shareDataText);
   const shareUrls = {
-    x: `https://twitter.com/intent/tweet?text=${encodedPost("sharePostX")}&url=${encodedUrl}`,
+    x: `https://x.com/intent/tweet?text=${encodedPost("sharePostX")}&url=${encodedUrl}`,
     whatsapp: `https://wa.me/?text=${encodeURIComponent(`${strings.sharePostWhatsApp} ${projectShareUrl}`)}`,
     telegram: `https://t.me/share/url?url=${encodedUrl}&text=${encodedPost("sharePostTelegram")}`,
     reddit: `https://www.reddit.com/submit?url=${encodedUrl}&title=${encodedPost("sharePostReddit")}`,
+    facebook: `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`,
+    linkedin: `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`,
     pinterest: `https://www.pinterest.com/pin/create/button/?url=${encodedUrl}&media=${encodeURIComponent("https://blodytrav3l3r.github.io/planescape-torment-polish-voices/assets/torment-inspired-backdrop.webp")}&description=${encodedPost("sharePostPinterest")}`,
     snapchat: `https://www.snapchat.com/share?link=${encodedUrl}`,
     weibo: `https://service.weibo.com/share/share.php?url=${encodedUrl}&title=${encodedPost("sharePostWeibo")}`
@@ -1183,18 +1189,26 @@ document.querySelectorAll("[data-share-native]").forEach((button) => {
   button.addEventListener("click", async () => {
     const strings = copy[currentLanguage];
     const post = strings[button.dataset.shareMessage] ?? strings.shareDataText;
-    if (typeof navigator.share === "function") {
-      try {
-        await navigator.share({ title: strings.shareDataTitle, text: post, url: projectShareUrl });
-        showShareStatus("");
-        return;
-      } catch (error) {
-        if (error?.name === "AbortError") return;
-      }
-    }
-
+    const destinations = {
+      instagram: "https://www.instagram.com/",
+      tiktok: "https://www.tiktok.com/upload/",
+      wechat: "https://www.wechat.com/",
+      douyin: "https://creator.douyin.com/creator-micro/content/upload",
+      bilibili: "https://member.bilibili.com/platform/upload/video/frame"
+    };
+    const destination = destinations[button.dataset.sharePortal];
+    if (destination) window.open(destination, "_blank", "noopener,noreferrer");
     const copied = await copyTextToClipboard(`${post} ${projectShareUrl}`);
-    showShareStatus(copied ? copy[currentLanguage].shareUnavailable : copy[currentLanguage].shareCopyFailed);
+    showShareStatus(copied ? copy[currentLanguage].sharePrepared : copy[currentLanguage].sharePostCopyFailed);
+  });
+});
+
+document.querySelectorAll("[data-share-platform][data-share-message]").forEach((link) => {
+  link.addEventListener("click", async () => {
+    const strings = copy[currentLanguage];
+    const post = strings[link.dataset.shareMessage] ?? strings.shareDataText;
+    const copied = await copyTextToClipboard(`${post} ${projectShareUrl}`);
+    showShareStatus(copied ? copy[currentLanguage].sharePrepared : copy[currentLanguage].sharePostCopyFailed);
   });
 });
 
