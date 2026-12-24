@@ -1248,9 +1248,13 @@ function voiceLibraryCharacters() {
   return ui.voiceLibraryCharacters || ui.characters;
 }
 
+const NAMELESS_PAGE_SIZE = 50;
 let namelessOffset = 0;
+let namelessPageCount = 1;
 const namelessSelection = new Set();
 const namelessFileSelection = new Set();
+let namelessLoading = false;
+let namelessRefreshToken = 0;
 let namelessPageItems = [];
 let namelessPageFiles = [];
 let namelessDeletePending = false;
@@ -1259,10 +1263,14 @@ function updateNamelessSelection() {
   byId("namelessGenerateSelected").textContent = "Generuj zaznaczone (" + namelessSelection.size + ")";
   byId("namelessApproveSelected").disabled = !namelessSelection.size || Boolean(ui.jobId);
   byId("namelessApproveSelected").textContent = "Zatwierdź zaznaczone audio (" + namelessSelection.size + ")";
-  byId("namelessSelectPage").disabled = Boolean(ui.jobId);
-  byId("namelessSelectAll").disabled = Boolean(ui.jobId);
-  byId("namelessSelectMissing").disabled = Boolean(ui.jobId);
-  byId("namelessSelectHasAudio").disabled = Boolean(ui.jobId);
+  byId("namelessIncludeSelected").disabled = !namelessSelection.size || Boolean(ui.jobId) || namelessLoading;
+  byId("namelessIncludeSelected").textContent = "Uwzględnij zaznaczone jako Bezimiennego (" + namelessSelection.size + ")";
+  byId("namelessSelectPage").disabled = Boolean(ui.jobId) || namelessLoading;
+  byId("namelessSelectAll").disabled = Boolean(ui.jobId) || namelessLoading;
+  byId("namelessSelectReviewable").disabled = Boolean(ui.jobId) || namelessLoading;
+  byId("namelessSelectMissing").disabled = Boolean(ui.jobId) || namelessLoading;
+  byId("namelessSelectHasAudio").disabled = Boolean(ui.jobId) || namelessLoading;
+  byId("namelessSelectUnassigned").disabled = Boolean(ui.jobId) || namelessLoading;
   byId("namelessClearSelection").disabled = !namelessSelection.size;
   byId("namelessList").querySelectorAll("[data-nameless-check]").forEach((input) => {
     input.checked = namelessSelection.has(Number(input.dataset.namelessCheck));
@@ -1281,6 +1289,7 @@ function updateNamelessFileSelection() {
         ? "zaznaczone pliki audio" : "zaznaczonych plików audio";
   byId("namelessFileSelectionCount").textContent = count + " " + selectionLabel;
   byId("namelessDeleteSelected").disabled = !namelessFileSelection.size || Boolean(ui.jobId) || namelessDeletePending;
+  byId("namelessSelectFilesAll").disabled = Boolean(ui.jobId) || namelessDeletePending;
   const status = byId("namelessFileManagementStatus");
   const statusText = namelessDeletePending
     ? (window.StudioI18n?.locale === "en" ? "Deleting selected recordings…" : "Usuwam zaznaczone nagrania…")
@@ -1311,10 +1320,19 @@ async function deleteNamelessFiles(keys) {
   namelessDeletePending = true;
   updateNamelessFileSelection();
   try {
-    const result = await api("/api/nameless/audio", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }) });
-    keys.forEach((key) => namelessFileSelection.delete(key));
+    let deleted = 0;
+    for (let offset = 0; offset < items.length; offset += 250) {
+      const batch = items.slice(offset, offset + 250);
+      const result = await api("/api/nameless/audio", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: batch }) });
+      deleted += result.deleted;
+      batch.forEach((item) => namelessFileSelection.delete(namelessFileKey(item.strref, item.version)));
+      updateNamelessFileSelection();
+      const status = byId("namelessFileManagementStatus");
+      status.textContent = "Usunięto " + formatNumber(deleted) + " z " + formatNumber(keys.length) + " plików audio.";
+      status.hidden = false;
+    }
     await refreshNameless();
-    showToast(window.StudioI18n?.locale === "en" ? `Deleted ${result.deleted} audio files.` : `Usunięto ${result.deleted} plików audio.`);
+    showToast(window.StudioI18n?.locale === "en" ? `Deleted ${deleted} audio files.` : `Usunięto ${deleted} plików audio.`);
   } finally {
     namelessDeletePending = false;
     updateNamelessFileSelection();
@@ -1327,36 +1345,69 @@ async function startNamelessGeneration(refs) {
     : `Wygenerować ${formatNumber(refs.length)} odpowiedzi Bezimiennego? To może potrwać bardzo długo. Zadanie można przerwać w trakcie.`)) return;
   const result = await api("/api/nameless/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strrefs: refs }) });
   restoreGenerationId(result.job_id);
-  namelessSelection.clear();
   updateNamelessSelection();
   updateNamelessFileSelection();
   pollJob();
 }
 function namelessRowHtml(r) {
-  const blocked = r.shared_with_npc || r.has_tokens || r.uncertain_context;
+  const selectable = typeof r.nameless_selectable === "boolean"
+    ? r.nameless_selectable
+    : !r.has_tokens && (!(r.shared_with_npc || r.uncertain_context) || r.nameless_included);
+  const blocked = !selectable;
   const versions = r.versions.map((v, index) => {
     const checkboxLabel = window.StudioI18n?.locale === "en"
       ? `Select audio for STRREF ${r.strref}, version ${index + 1}`
       : `Zaznacz audio STRREF ${r.strref}, wersja ${index + 1}`;
-    return '<div class="nameless-version"><label class="nameless-file-check"><input type="checkbox" data-nameless-file-check="' + namelessFileKey(r.strref, v.id) + '" aria-label="' + checkboxLabel + '"></label><span>Wersja ' + (index + 1) + ' · ' + escapeHtml(v.engine) + (v.approved ? ' · zatwierdzona' : ' · do odsłuchu') + '</span><audio controls preload="none" src="' + escapeHtml(v.audio_url) + '" aria-label="Odtwarzacz wersji ' + (index + 1) + '"></audio><button class="button button-quiet" data-nameless-review="' + r.strref + ':' + v.id + '" data-approved="' + !v.approved + '">' + (v.approved ? 'Cofnij zatwierdzenie' : 'Zatwierdź wersję') + '</button><button class="button button-danger" data-nameless-delete="' + r.strref + ':' + v.id + '">Usuń plik</button></div>';
+    return '<div class="nameless-version"><label class="nameless-file-check"><input type="checkbox" data-nameless-file-check="' + namelessFileKey(r.strref, v.id) + '" aria-label="' + checkboxLabel + '"></label><span>Wersja ' + (index + 1) + ' · ' + escapeHtml(v.engine) + (v.approved ? ' · zatwierdzona' : ' · do odsłuchu') + (!v.current ? ' · nieaktualny głos lub podział' : '') + '</span><audio controls preload="none" src="' + escapeHtml(v.audio_url) + '" aria-label="Odtwarzacz wersji ' + (index + 1) + '"></audio><button class="button button-quiet" data-nameless-review="' + r.strref + ':' + v.id + '" data-approved="' + !v.approved + '" ' + (!v.current && !v.approved ? 'disabled' : '') + '>' + (v.approved ? 'Cofnij zatwierdzenie' : 'Zatwierdź wersję') + '</button><button class="button button-danger" data-nameless-delete="' + r.strref + ':' + v.id + '">Usuń plik</button></div>';
   }).join("");
-  const statuses = { missing: "Bez audio", review: "Do odsłuchu", approved: "Zatwierdzone" };
-  const contexts = r.contexts.map((c) => '<li>' + escapeHtml((c.speakers.join(", ") || "Nieustalony rozmówca") + " · " + c.dialogue + " · stan " + c.state + " · przejście " + c.transition) + (c.condition ? '<pre>' + escapeHtml(c.condition) + '</pre>' : '') + '</li>').join("");
+  const statuses = { missing: localizedText("Bez audio"), outdated: localizedText("Nieaktualne"), review: localizedText("Do odsłuchu"), approved: localizedText("Zatwierdzone") };
+  const contexts = r.contexts.map((c) => '<li>' + escapeHtml((c.speakers.join(", ") || "Nieustalony rozmówca") + " · " + c.dialogue + (c.mapped_speakers?.length ? " · powiązany kontekst: " + c.mapped_speakers.join(", ") : "") + " · stan " + c.state + " · przejście " + c.transition) + (c.condition ? '<pre>' + escapeHtml(c.condition) + '</pre>' : '') + '</li>').join("");
   const direction = r.direction || {};
   const options = (values, selected) => Object.entries(values).map(([value, label]) => '<option value="' + value + '" ' + (value === (selected || "neutral") ? "selected" : "") + '>' + label + '</option>').join("");
+  const automaticLabel = r.text_structure === "mixed" ? "Automatycznie · narrator + Bezimienny" : r.text_structure === "quoted" ? "Automatycznie · Bezimienny" : "Automatycznie · Narrator";
+  const voiceOptionIds = new Set((r.voice_options || []).map((option) => option.id));
+  const assignmentInContext = r.voice_assignment === "auto" || voiceOptionIds.has(r.voice_assignment);
+  const voiceOptions = '<option value="auto" ' + (assignmentInContext && r.voice_assignment === "auto" ? "selected" : "") + '>' + automaticLabel + '</option>' + (r.voice_options || []).map((option) => '<option value="' + escapeHtml(option.id) + '" ' + (option.id === r.voice_assignment ? "selected" : "") + '>' + escapeHtml(option.label) + '</option>').join("");
+  const selectedCharacter = !assignmentInContext ? ui.characters.find((character) => character.speaker_id === r.voice_assignment) : null;
+  const voiceControlsDisabled = ui.jobId ? "disabled" : "";
+  const voiceRoute = r.text_structure === "narration"
+    ? '<div class="nameless-voice-route nameless-narrator-route"><strong>Głos narratora</strong><small>Tekst bez cudzysłowu zawsze czyta Narrator.</small></div>'
+    : '<div class="nameless-voice-route"><label>Głos wypowiedzi w cudzysłowie<select data-nameless-voice="' + r.strref + '" ' + voiceControlsDisabled + '>' + voiceOptions + '</select></label><label>Inna postać z obsady<input type="search" list="namelessCharacterOptions" data-nameless-character-voice="' + r.strref + '" value="' + escapeHtml(selectedCharacter?.speaker_name || "") + '" placeholder="Wpisz nazwę postaci" ' + voiceControlsDisabled + '></label><small>' + (r.text_structure === "mixed" ? "Tekst bez cudzysłowu czyta Narrator. Część w cudzysłowie domyślnie czyta Bezimienny albo wybrana postać." : "Wypowiedź w cudzysłowie domyślnie czyta Bezimienny albo wybrana postać.") + '</small></div>';
   const acting = '<details><summary>Kierunek wykonania</summary><form class="nameless-direction" data-nameless-direction="' + r.strref + '"><label>Emocja<select name="intent">' + options({neutral:"Neutralna",happy:"Radość",sad:"Smutek",angry:"Gniew",afraid:"Strach",ironic:"Ironia",tender:"Czułość",curious:"Ciekawość",reluctant:"Niechęć",disgusted:"Wstręt",determined:"Determinacja"}, direction.intent) + '</select></label><label>Sposób mówienia<select name="delivery">' + options({neutral:"Naturalnie",whisper:"Szept",hiss:"Syk",raised:"Podniesiony głos",calm:"Spokojnie",firm:"Stanowczo",trembling:"Drżąco",breathy:"Oddechowo",crying:"Płacz",laughing:"Śmiech",slow:"Powoli",quick:"Szybko"}, direction.delivery) + '</select></label><label>Własna instrukcja<input name="custom_instruction" maxlength="300" value="' + escapeHtml(direction.custom_instruction || "") + '"></label><button class="button button-quiet" type="submit">Zapisz kierunek</button></form></details>';
   return '<article class="nameless-row dialogue-card card-surface">' +
     '<div class="nameless-row-head"><label><input type="checkbox" class="row-check" data-nameless-check="' + r.strref + '" data-nameless-blocked="' + blocked + '" ' + (blocked ? 'disabled' : '') + '> <span class="strref">STRREF ' + r.strref + '</span></label>' +
     '<span class="speaker-tag">Bezimienny</span><span class="status-tag">' + escapeHtml(statuses[r.status] || r.status) + '</span>' +
     '<button class="button button-quiet nameless-generate" data-nameless-generate="' + r.strref + '" data-nameless-blocked="' + blocked + '" ' + (blocked || ui.jobId ? 'disabled' : '') + '>Generuj</button></div>' +
     '<p class="nameless-line-text">' + escapeHtml(r.polish) + '</p>' +
-    (blocked ? '<small>Wymaga kontroli: ' + (r.shared_with_npc ? 'tekst współdzielony z NPC' : 'zmienne tekstowe lub niepewny kontekst') + '.</small>' : '') +
+    voiceRoute +
+    (r.has_tokens ? '<small>Generowanie zablokowane: tekst zawiera zmienne gry.</small>' : r.shared_with_npc ? '<small>' + (r.nameless_included ? 'Ręcznie dopuszczono osobne nagranie mimo tekstu współdzielonego z NPC.' : 'Tekst jest współdzielony z NPC. Po sprawdzeniu możesz ręcznie dopuścić osobne nagranie Bezimiennego.') + '</small>' : '') +
+    ((r.uncertain_context || r.shared_with_npc) && !r.has_tokens ? '<div class="nameless-attribution"><label><input type="checkbox" data-nameless-attribution="' + r.strref + '" ' + (r.nameless_included ? 'checked ' : '') + voiceControlsDisabled + '> Po sprawdzeniu uwzględnij jako kwestię Bezimiennego</label><small>' + (r.shared_with_npc ? 'Tekst jest współdzielony z kwestią NPC. Zaznaczenie utworzy osobne nagranie przypisane odpowiedzi Bezimiennego.' : r.dialogue_context_speakers?.length ? 'Powiązany rozmówca: ' + escapeHtml(r.dialogue_context_speakers.join(", ")) + '. To wskazuje kontekst dialogu, nie potwierdza automatycznie autora kwestii.' : 'Nie ustalono rozmówcy DLG. Po ręcznym sprawdzeniu możesz mimo to przypisać tę odpowiedź Bezimiennemu.') + '</small></div>' : '') +
     (versions ? '<div class="nameless-versions">' + versions + '</div>' : '') +
     '<div class="nameless-row-details"><details><summary>Kontekst i EN</summary><p>' + escapeHtml(r.english) + '</p><ul>' + contexts + '</ul></details>' + acting + '</div></article>';
 }
 async function refreshNameless() {
-  const params = new URLSearchParams({ query: byId("namelessSearch").value, speaker: byId("namelessSpeaker").value, dialogue: byId("namelessDialogue").value, status: byId("namelessStatus").value, offset: String(namelessOffset) });
-  const [data, samples, summary] = await Promise.all([api("/api/nameless/responses?" + params), api("/api/nameless/samples"), api("/api/nameless/summary")]);
+  const refreshToken = ++namelessRefreshToken;
+  namelessLoading = true;
+  byId("namelessCount").textContent = localizedText("Filtrowanie odpowiedzi…");
+  byId("namelessList").setAttribute("aria-busy", "true");
+  updateNamelessSelection();
+  try {
+    await refreshNamelessData(refreshToken);
+  } finally {
+    if (refreshToken === namelessRefreshToken) {
+      namelessLoading = false;
+      byId("namelessList").removeAttribute("aria-busy");
+      updateNamelessSelection();
+    }
+  }
+}
+async function refreshNamelessData(refreshToken) {
+  const params = new URLSearchParams({ query: byId("namelessSearch").value, speaker: byId("namelessSpeaker").value, dialogue: byId("namelessDialogue").value, status: byId("namelessStatus").value, structure: byId("namelessStructure").value, assignment: byId("namelessAssignment").value, offset: String(namelessOffset), limit: String(NAMELESS_PAGE_SIZE) });
+  const [data, samples, summary, voice] = await Promise.all([
+    api("/api/nameless/responses?" + params), api("/api/nameless/samples"),
+    api("/api/nameless/summary"), api("/api/voices/nameless"),
+  ]);
+  if (refreshToken !== namelessRefreshToken) return;
   const counts = summary.models[summary.active_engine];
   byId("namelessSummary").textContent = selectedEngineName(summary.active_engine) + " · wygenerowane " + formatNumber(counts.generated) + " · zatwierdzone " + formatNumber(counts.approved);
   byId("namelessMetricTotal").textContent = formatNumber(summary.total);
@@ -1370,11 +1421,18 @@ async function refreshNameless() {
   document.querySelectorAll("[data-nameless-status]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.namelessStatus === byId("namelessStatus").value));
   });
-  byId("namelessPage").textContent = "Strona " + (Math.floor(namelessOffset / 50) + 1);
+  namelessPageCount = Math.max(1, Math.ceil(data.total / NAMELESS_PAGE_SIZE));
+  const namelessCurrentPage = Math.floor(namelessOffset / NAMELESS_PAGE_SIZE) + 1;
+  byId("namelessPage").textContent = window.StudioI18n?.locale === "en"
+    ? `Page ${namelessCurrentPage} of ${namelessPageCount}`
+    : `Strona ${namelessCurrentPage} z ${namelessPageCount}`;
+  byId("namelessPageInput").max = String(namelessPageCount);
+  byId("namelessPageInput").value = String(namelessCurrentPage);
   byId("namelessPrev").disabled = namelessOffset === 0;
-  byId("namelessNext").disabled = namelessOffset + 50 >= data.total;
+  byId("namelessNext").disabled = namelessCurrentPage >= namelessPageCount;
   byId("namelessSamples").innerHTML = samples.items.map((s) => '<div class="nameless-sample"><strong>' + escapeHtml(s.id) + ' · slot ' + s.slot + '</strong><small>' + escapeHtml(s.label || "Reakcja głosowa") + '</small><audio controls preload="none" src="' + escapeHtml(s.audio_url) + '"></audio><button class="button button-quiet" data-nameless-sample="' + escapeHtml(s.id) + '">Ustaw głos</button></div>').join("");
-  const voice = await api("/api/voices/nameless");
+  byId("namelessCharacterOptions").innerHTML = ui.characters.flatMap((character) => [...new Set([character.speaker_name, character.polish_name].filter(Boolean))]
+    .map((name) => '<option value="' + escapeHtml(name) + '"></option>')).join("");
   byId("namelessVoiceStatus").textContent = voice.voice_reference?.game_resref ? "Aktywna próbka: " + voice.voice_reference.game_resref : voice.voice_reference ? "Aktywna próbka własna" : "Wybierz próbkę głosu przed generowaniem.";
   const player = byId("namelessVoiceAudio");
   player.hidden = !voice.audio_url;
@@ -1384,7 +1442,9 @@ async function refreshNameless() {
     byId("namelessTranscript").value = voice.transcript || "";
     byId("namelessTranscript").defaultValue = voice.transcript || "";
   }
-  namelessPageItems = data.items.filter((r) => !r.shared_with_npc && !r.has_tokens && !r.uncertain_context).map((r) => r.strref);
+  namelessPageItems = data.items.filter((r) => typeof r.nameless_selectable === "boolean"
+    ? r.nameless_selectable
+    : !r.has_tokens && (!(r.shared_with_npc || r.uncertain_context) || r.nameless_included)).map((r) => r.strref);
   namelessPageFiles = data.items.flatMap((r) => r.versions.map((v) => namelessFileKey(r.strref, v.id)));
   byId("namelessList").innerHTML = data.items.map(namelessRowHtml).join("");
   updateNamelessSelection();
@@ -1396,6 +1456,8 @@ function namelessResponseFilters() {
     speaker: byId("namelessSpeaker").value,
     dialogue: byId("namelessDialogue").value,
     status: byId("namelessStatus").value,
+    structure: byId("namelessStructure").value,
+    assignment: byId("namelessAssignment").value,
   });
 }
 async function selectAllNamelessResults() {
@@ -1419,6 +1481,53 @@ async function selectNamelessByAudioStatus(status) {
   updateNamelessSelection();
   showToast("Zaznaczono " + formatNumber(result.selectable_total) + " odpowiedzi. Pominięto " + formatNumber(result.total - result.selectable_total) + " wymagających kontroli.");
 }
+async function selectUnassignedNamelessResults() {
+  if (ui.jobId) return;
+  const filters = namelessResponseFilters();
+  filters.set("assignment", "unassigned");
+  const result = await api("/api/nameless/selectable-refs?" + filters);
+  namelessSelection.clear();
+  result.refs.forEach((ref) => namelessSelection.add(ref));
+  updateNamelessSelection();
+  const skipped = formatNumber(result.total - result.selectable_total);
+  showToast(window.StudioI18n?.locale === "en"
+    ? `Selected ${formatNumber(result.selectable_total)} responses without a manual voice assignment. Skipped ${skipped} requiring review.`
+    : "Zaznaczono " + formatNumber(result.selectable_total) + " odpowiedzi bez ręcznego przypisania głosu. Pominięto " + skipped + " wymagających kontroli.");
+}
+async function selectReviewableNamelessResults() {
+  if (ui.jobId) return;
+  const result = await api("/api/nameless/reviewable-refs?" + namelessResponseFilters());
+  namelessSelection.clear();
+  result.refs.forEach((ref) => namelessSelection.add(ref));
+  updateNamelessSelection();
+  showToast("Zaznaczono " + formatNumber(result.total) + " kwestii wymagających ręcznej decyzji.");
+}
+async function includeSelectedNamelessResponses() {
+  if (ui.jobId || !namelessSelection.size) return;
+  const refs = [...namelessSelection];
+  if (!window.confirm("Uwzględnić " + formatNumber(refs.length) + " zaznaczonych kwestii jako odpowiedzi Bezimiennego? Po tej decyzji będzie można je generować i zatwierdzać.")) return;
+  const result = await api("/api/nameless/attribution", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ strrefs: refs, include: true }),
+  });
+  await refreshNameless();
+  showToast("Uwzględniono " + formatNumber(result.updated) + " kwestii. Pominięto " + formatNumber(result.skipped) + " niedopuszczalnych do przypisania.");
+}
+async function selectAllFilteredNamelessAudioFiles() {
+  if (ui.jobId || namelessDeletePending) return;
+  const button = byId("namelessSelectFilesAll");
+  button.disabled = true;
+  try {
+    const result = await api("/api/nameless/audio-files?" + namelessResponseFilters());
+    namelessFileSelection.clear();
+    result.items.forEach((item) => namelessFileSelection.add(namelessFileKey(item.strref, item.version)));
+    updateNamelessFileSelection();
+    showToast("Zaznaczono " + formatNumber(result.total) + " plików audio z wyników filtra.");
+  } finally {
+    button.disabled = Boolean(ui.jobId) || namelessDeletePending;
+  }
+}
 async function approveSelectedNamelessResponses() {
   if (ui.jobId || !namelessSelection.size) return;
   const result = await api("/api/nameless/review", {
@@ -1431,9 +1540,59 @@ async function approveSelectedNamelessResponses() {
   showToast("Zatwierdzono " + formatNumber(result.updated) + " nagrań. Pominięto " + formatNumber(result.skipped) + " bez aktualnego audio aktywnego modelu.");
 }
 byId("namelessList").addEventListener("change", (event) => {
+  const voiceRef = event.target.dataset.namelessVoice;
+  if (voiceRef) {
+    const speakerId = event.target.value;
+    event.target.disabled = true;
+    api("/api/nameless/voice/" + voiceRef, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ speaker_id: speakerId }),
+    }).then(() => refreshNameless()).catch((error) => {
+      showToast(error.message, true);
+      refreshNameless().catch(() => {});
+    });
+    return;
+  }
+  const characterVoiceRef = event.target.dataset.namelessCharacterVoice;
+  if (characterVoiceRef) {
+    const enteredName = event.target.value.trim();
+    const character = enteredName ? ui.characters.find((item) => item.speaker_name.toLocaleLowerCase() === enteredName.toLocaleLowerCase()
+      || item.polish_name?.toLocaleLowerCase() === enteredName.toLocaleLowerCase()
+      || item.speaker_id.toLocaleLowerCase() === enteredName.toLocaleLowerCase()) : null;
+    if (enteredName && !character) {
+      showToast("Wybierz postać z podpowiedzi listy obsady.", true);
+      refreshNameless().catch(() => {});
+      return;
+    }
+    event.target.disabled = true;
+    api("/api/nameless/voice/" + characterVoiceRef, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ speaker_id: character?.speaker_id || "auto" }),
+    }).then(() => refreshNameless()).catch((error) => {
+      showToast(error.message, true);
+      refreshNameless().catch(() => {});
+    });
+    return;
+  }
+  const attributionRef = event.target.dataset.namelessAttribution;
+  if (attributionRef) {
+    const include = event.target.checked;
+    event.target.disabled = true;
+    api("/api/nameless/attribution/" + attributionRef, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ include }),
+    }).then(() => refreshNameless()).catch((error) => {
+      event.target.checked = !include;
+      event.target.disabled = false;
+      showToast(error.message, true);
+    });
+    return;
+  }
   const fileKey = event.target.dataset.namelessFileCheck;
   if (fileKey) {
-    if (event.target.checked && namelessFileSelection.size >= 250) { event.target.checked = false; showToast("Maksymalnie 250 plików.", true); return; }
     event.target.checked ? namelessFileSelection.add(fileKey) : namelessFileSelection.delete(fileKey);
     updateNamelessFileSelection();
     return;
@@ -1445,11 +1604,15 @@ byId("namelessList").addEventListener("change", (event) => {
 });
 byId("namelessSelectPage").addEventListener("click", () => { namelessPageItems.forEach((ref) => namelessSelection.add(ref)); updateNamelessSelection(); });
 byId("namelessSelectAll").addEventListener("click", () => selectAllNamelessResults().catch((error) => showToast(error.message, true)));
+byId("namelessSelectReviewable").addEventListener("click", () => selectReviewableNamelessResults().catch((error) => showToast(error.message, true)));
 byId("namelessSelectMissing").addEventListener("click", () => selectNamelessByAudioStatus("missing").catch((error) => showToast(error.message, true)));
 byId("namelessSelectHasAudio").addEventListener("click", () => selectNamelessByAudioStatus("has_audio").catch((error) => showToast(error.message, true)));
+byId("namelessSelectUnassigned").addEventListener("click", () => selectUnassignedNamelessResults().catch((error) => showToast(error.message, true)));
 byId("namelessClearSelection").addEventListener("click", () => { namelessSelection.clear(); updateNamelessSelection(); });
 byId("namelessApproveSelected").addEventListener("click", () => approveSelectedNamelessResponses().catch((error) => showToast(error.message, true)));
-byId("namelessSelectFilesPage").addEventListener("click", () => { namelessPageFiles.forEach((key) => { if (namelessFileSelection.size < 250) namelessFileSelection.add(key); }); updateNamelessFileSelection(); });
+byId("namelessIncludeSelected").addEventListener("click", () => includeSelectedNamelessResponses().catch((error) => showToast(error.message, true)));
+byId("namelessSelectFilesPage").addEventListener("click", () => { namelessPageFiles.forEach((key) => namelessFileSelection.add(key)); updateNamelessFileSelection(); });
+byId("namelessSelectFilesAll").addEventListener("click", () => selectAllFilteredNamelessAudioFiles().catch((error) => showToast(error.message, true)));
 byId("namelessClearFiles").addEventListener("click", () => { namelessFileSelection.clear(); updateNamelessFileSelection(); });
 byId("namelessDeleteSelected").addEventListener("click", () => deleteNamelessFiles([...namelessFileSelection]).catch((error) => showToast(error.message, true)));
 window.addEventListener("localechange", updateNamelessFileSelection);
@@ -1502,7 +1665,7 @@ byId("namelessList").addEventListener("submit", async (event) => {
   } catch (error) { showToast(error.message, true); }
 });
 
-["namelessSearch", "namelessSpeaker", "namelessDialogue"].forEach((id) => {
+["namelessSearch", "namelessSpeaker", "namelessDialogue", "namelessStructure", "namelessAssignment"].forEach((id) => {
   byId(id).addEventListener("change", () => { namelessOffset = 0; refreshNameless().catch((error) => showToast(error.message, true)); });
 });
 document.querySelectorAll("[data-nameless-status]").forEach((button) => button.addEventListener("click", () => {
@@ -1511,12 +1674,18 @@ document.querySelectorAll("[data-nameless-status]").forEach((button) => button.a
   refreshNameless().catch((error) => showToast(error.message, true));
 }));
 byId("namelessReset").addEventListener("click", () => {
-  byId("namelessSearch").value = ""; byId("namelessSpeaker").value = ""; byId("namelessStatus").value = "all";
+  byId("namelessSearch").value = ""; byId("namelessSpeaker").value = ""; byId("namelessStatus").value = "all"; byId("namelessStructure").value = "all"; byId("namelessAssignment").value = "all";
   byId("namelessDialogue").value = "";
   namelessOffset = 0; refreshNameless().catch((error) => showToast(error.message, true));
 });
-byId("namelessPrev").addEventListener("click", () => { namelessOffset = Math.max(0, namelessOffset - 50); refreshNameless().catch((error) => showToast(error.message, true)); });
-byId("namelessNext").addEventListener("click", () => { namelessOffset += 50; refreshNameless().catch((error) => showToast(error.message, true)); });
+byId("namelessPrev").addEventListener("click", () => { namelessOffset = Math.max(0, namelessOffset - NAMELESS_PAGE_SIZE); refreshNameless().catch((error) => showToast(error.message, true)); });
+byId("namelessNext").addEventListener("click", () => { namelessOffset = Math.min((namelessPageCount - 1) * NAMELESS_PAGE_SIZE, namelessOffset + NAMELESS_PAGE_SIZE); refreshNameless().catch((error) => showToast(error.message, true)); });
+bindPageJump("namelessPageInput", "namelessPageGo", () => namelessPageCount, () => Math.floor(namelessOffset / NAMELESS_PAGE_SIZE) + 1, (page) => {
+  const nextOffset = (page - 1) * NAMELESS_PAGE_SIZE;
+  if (nextOffset === namelessOffset) return;
+  namelessOffset = nextOffset;
+  refreshNameless().catch((error) => showToast(error.message, true));
+});
 byId("namelessExportEngine").addEventListener("change", () => { byId("namelessExport").href = "/api/nameless/export?audio_source=" + encodeURIComponent(byId("namelessExportEngine").value); });
 byId("namelessList").addEventListener("play", (event) => {
   if (!(event.target instanceof HTMLAudioElement)) return;
@@ -1607,7 +1776,10 @@ function renderPackageModelVersions(models) {
   select.value = [...select.options].some((option) => option.value === previous) ? previous : "active";
   byId("packageModelCounts").innerHTML = Object.values(models).map((model) =>
     '<div class="mod-model-count"><strong>' + escapeHtml(model.label) + '</strong><span>Wygenerowane: ' +
-    formatNumber(model.saved) + ' · zatwierdzone: ' + formatNumber(model.approved) + '</span></div>'
+    formatNumber(model.saved) + ' · zatwierdzone: ' + formatNumber(model.approved) + '</span>' +
+    (model.nameless_generated === undefined ? "" : '<span>' + localizedText("Odpowiedzi Bezimiennego") + ': ' +
+      localizedText("wygenerowane") + ' ' + formatNumber(model.nameless_generated) + ' · ' +
+      localizedText("zatwierdzone") + ' ' + formatNumber(model.nameless_approved || 0) + '</span>') + '</div>'
   ).join("");
 }
 
@@ -2365,13 +2537,22 @@ async function refreshW4a8ResourceSettings() {
   form.elements.namedItem("vram_cache_gb").value = String(settings.vram_cache_gb);
   form.elements.namedItem("ram_budget_gb").value = String(settings.ram_budget_gb);
   form.elements.namedItem("storage_mode").value = settings.storage_mode || "pinned_ram";
-  form.elements.namedItem("disk_cache_gb").value = String(settings.disk_cache_gb || 4);
+  form.elements.namedItem("disk_cache_gb").value = String(settings.disk_cache_gb ?? 16);
+  form.elements.namedItem("parallel_lines").value = String(settings.parallel_lines ?? 8);
   byId("w4a8DiskCacheField").hidden = settings.storage_mode !== "disk_cache";
+  syncW4a8ParallelLines();
 }
 
 byId("w4a8StorageMode").addEventListener("change", (event) => {
   byId("w4a8DiskCacheField").hidden = event.currentTarget.value !== "disk_cache";
+  syncW4a8ParallelLines();
 });
+
+function syncW4a8ParallelLines() {
+  const field = byId("w4a8ParallelLines");
+  if (byId("w4a8StorageMode").value !== "pinned_ram") field.value = "1";
+  field.disabled = byId("w4a8StorageMode").value !== "pinned_ram";
+}
 
 byId("w4a8ResourceForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2379,13 +2560,15 @@ byId("w4a8ResourceForm").addEventListener("submit", async (event) => {
   const button = form.querySelector("button[type='submit']");
   const settings = Object.fromEntries([...form.elements]
     .filter((field) => field.name)
-    .map((field) => [field.name, field.type === "number" ? Number(field.value) : field.value]));
+    .map((field) => [field.name, field.type === "number" || field.name === "parallel_lines"
+      ? Number(field.value) : field.value]));
   button.disabled = true;
   try {
     const saved = await api("/api/drama3/w4a8/resources", {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
     });
     if (saved.storage_mode === "disk_cache") showToast("Włączono odczyt ekspertów z dysku z limitem cache’u RAM " + saved.disk_cache_gb + " GB. Zmiana działa po ponownym wczytaniu W4A8.");
+    else if (saved.parallel_lines > 1) showToast("Zapisano dekodowanie " + saved.parallel_lines + " kwestii równolegle. Zmiana działa po ponownym wczytaniu W4A8.");
     else if (!saved.ram_budget_enforced) showToast("Zapisano tryb ekspertów i budżet. Limit RAM pozostaje celem, nie twardym ograniczeniem.");
     else showToast("Zapisano budżet zasobów W4A8.");
   } catch (error) { showToast(error.message, true); }
@@ -2936,16 +3119,17 @@ async function loadModelAudio(details) {
 
 async function refreshPackageReadiness(onProgress) {
   const source = byId("packageAudioSource").value;
-  const query = "?audio_source=" + encodeURIComponent(source);
+  const includeWeiduExe = byId("packageIncludeWeiduExe").checked;
+  const query = "?audio_source=" + encodeURIComponent(source) + "&include_weidu_exe=" + includeWeiduExe;
   const data = onProgress
     ? await apiWithProgressStream("/api/package/readiness/progress" + query, onProgress)
     : await api("/api/package/readiness" + query);
-  if (source !== byId("packageAudioSource").value) return;
+  if (source !== byId("packageAudioSource").value || includeWeiduExe !== byId("packageIncludeWeiduExe").checked) return;
   ui.packageReady = Boolean(data.ready);
   byId("protectedOriginals").textContent = formatNumber(data.protected_originals);
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
   byId("packageReadiness").textContent = data.ready
-    ? formatNumber(data.included) + " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded) + ". Można zbudować instalator."
+    ? formatNumber(data.included) + " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded) + ". " + (includeWeiduExe ? "Można zbudować instalator." : "Można zbudować paczkę bez EXE; README zawiera kroki instalacji.")
     : "Do paczki: " + formatNumber(data.included) + " · cisza: " + formatNumber(data.silent) + " · brak tekstu: " + formatNumber(data.missing_text) + " · brak audio: " + formatNumber(data.missing_audio) + " · wykluczone: " + formatNumber(data.excluded) + ". " + blockerText;
   if (source !== "active" && data.missing_audio_strrefs?.length) {
     byId("packageReadiness").textContent += " STRREF: " + data.missing_audio_strrefs.join(", ") + (data.missing_audio > 50 ? "…" : "");
@@ -2959,11 +3143,17 @@ function updatePackageReleaseControls(ready = ui.packageReady) {
   const version = byId("packageVersion").value.trim();
   const baseReleaseId = byId("packageBaseRelease").value;
   const needsBaseRelease = releaseType === "update";
+  const includeWeiduExe = byId("packageIncludeWeiduExe").checked;
   byId("packageBaseReleaseField").hidden = !needsBaseRelease;
-  byId("packageReleaseTypeHint").textContent = needsBaseRelease
-    ? "Aktualizacja jest pełnym, samodzielnym instalatorem. Możesz przejść bezpośrednio z wybranej wersji; wszystkie cztery komponenty i ich identyfikatory pozostają stałe."
-    : "Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech komponentów, dzięki czemu WeiDU może je aktualizować.";
-  byId("buildPackageButton").textContent = needsBaseRelease ? "Buduj pełną aktualizację" : "Buduj pełny instalator";
+  const scopeHint = needsBaseRelease
+    ? "Aktualizacja jest pełną, samodzielną paczką. Możesz przejść bezpośrednio z wybranej wersji; wszystkie cztery komponenty i ich identyfikatory pozostają stałe."
+    : "Pełne wydanie zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech komponentów, dzięki czemu WeiDU może je aktualizować.";
+  byId("packageReleaseTypeHint").textContent = scopeHint + (includeWeiduExe
+    ? " Do ZIP-a zostanie dołączony instalator EXE."
+    : " ZIP nie zawiera EXE; README opisze pobranie WeiDU i instalację.");
+  byId("buildPackageButton").textContent = !includeWeiduExe
+    ? (needsBaseRelease ? "Buduj aktualizację bez EXE" : "Buduj paczkę bez EXE")
+    : (needsBaseRelease ? "Buduj pełną aktualizację" : "Buduj pełny instalator");
   byId("buildPackageButton").disabled = !ready || Boolean(ui.packageJobId) || !/^\d+\.\d+\.\d+$/.test(version) || (needsBaseRelease && !baseReleaseId);
 }
 
@@ -3000,7 +3190,8 @@ function renderPackageReleaseHistory() {
     const downloadUrl = "/api/package/download/" + encodeURIComponent(release.archive || "");
     const updateButton = '<button type="button" class="button button-quiet" data-package-update-from="' + escapeHtml(release.id) + '">Utwórz aktualizację</button>';
     const openFolderButton = '<button type="button" class="button button-quiet" data-package-open-folder>' + escapeHtml(localizedText("Otwórz folder moda")) + '</button>';
-    return '<article class="mod-release-card"><div class="mod-release-card-heading"><div><span class="label">' + typeLabel + '</span><h4>v' + escapeHtml(release.version) + '</h4></div><span class="mod-release-size">' + formatAudioSize(release.bytes || 0) + '</span></div><div class="mod-release-metadata"><span>' + escapeHtml(date) + '</span><span>' + formatNumber(release.line_count || 0) + ' kwestii</span>' + (release.base_version ? '<span>Baza: v' + escapeHtml(release.base_version) + '</span>' : '') + '</div>' + (release.notes ? '<p>' + escapeHtml(release.notes) + '</p>' : '') + '<div class="mod-release-checksum">SHA-256 · ' + escapeHtml(String(release.sha256 || "").slice(0, 16)) + '…</div><div class="mod-release-actions"><a class="button button-quiet" href="' + downloadUrl + '">Pobierz ZIP</a>' + updateButton + openFolderButton + '</div></article>';
+    const installerLabel = release.include_weidu_exe === false ? "Paczka bez EXE" : "Z instalatorem EXE";
+    return '<article class="mod-release-card"><div class="mod-release-card-heading"><div><span class="label">' + typeLabel + ' · ' + installerLabel + '</span><h4>v' + escapeHtml(release.version) + '</h4></div><span class="mod-release-size">' + formatAudioSize(release.bytes || 0) + '</span></div><div class="mod-release-metadata"><span>' + escapeHtml(date) + '</span><span>' + formatNumber(release.line_count || 0) + ' kwestii</span>' + (release.base_version ? '<span>Baza: v' + escapeHtml(release.base_version) + '</span>' : '') + '</div>' + (release.notes ? '<p>' + escapeHtml(release.notes) + '</p>' : '') + '<div class="mod-release-checksum">SHA-256 · ' + escapeHtml(String(release.sha256 || "").slice(0, 16)) + '…</div><div class="mod-release-actions"><a class="button button-quiet" href="' + downloadUrl + '">Pobierz ZIP</a>' + updateButton + openFolderButton + '</div></article>';
   }).join("");
   byId("packageReleaseHistory").querySelectorAll("[data-package-open-folder]").forEach((button) => button.addEventListener("click", async () => {
     button.disabled = true;
@@ -3016,9 +3207,11 @@ function renderPackageReleaseHistory() {
     if (!release) return;
     byId("packageReleaseType").value = "update";
     byId("packageBaseRelease").value = releaseId;
+    byId("packageIncludeWeiduExe").checked = release.include_weidu_exe !== false;
     byId("packageVersion").value = nextPackageVersion(ui.packageReleases);
     byId("packageVersion").dataset.touched = "";
     updatePackageReleaseControls();
+    void refreshPackageReadiness().catch((error) => showToast(error.message, true));
     byId("packageVersion").focus();
   }));
   updatePackageReleaseControls();
@@ -3069,7 +3262,8 @@ function renderPackageBuildJobs() {
     const cancelButton = active
       ? `<button type="button" class="button button-quiet" data-package-cancel="${escapeHtml(job.id)}" ${job.state === "cancelling" || job.stage === "publishing" ? "disabled" : ""}>${escapeHtml(localizedText(job.stage === "publishing" ? "Publikowanie · nie można anulować" : "Anuluj kompilację"))}</button>`
       : `<button type="button" class="button button-danger" data-package-delete="${escapeHtml(job.id)}">${escapeHtml(localizedText("Usuń zadanie i pliki robocze"))}</button>`;
-    return `<article class="package-task-card" data-state="${escapeHtml(job.state)}"><div class="package-task-heading"><div><strong>v${escapeHtml(job.version || "—")}</strong><span>${escapeHtml(job.release_type === "update" ? localizedText("Aktualizacja") : localizedText("Pełne wydanie"))}</span></div><span class="package-task-state">${escapeHtml(localizedText(stateLabels[job.state] || job.state))}</span></div><div class="package-task-meta"><span>${escapeHtml(date)}</span><span>${escapeHtml(localizedText(stage))}</span><span>${formatNumber(job.completed || 0)} / ${formatNumber(job.total || 0)} ${escapeHtml(localizedText("kwestii"))}</span></div><div class="package-task-progress"><span style="width:${progress}%"></span></div>${detail}${log}<div class="package-task-actions">${cancelButton}</div></article>`;
+    const installerLabel = job.include_weidu_exe === false ? "Paczka bez EXE" : "Z instalatorem EXE";
+    return `<article class="package-task-card" data-state="${escapeHtml(job.state)}"><div class="package-task-heading"><div><strong>v${escapeHtml(job.version || "—")}</strong><span>${escapeHtml(job.release_type === "update" ? localizedText("Aktualizacja") : localizedText("Pełne wydanie"))} · ${escapeHtml(localizedText(installerLabel))}</span></div><span class="package-task-state">${escapeHtml(localizedText(stateLabels[job.state] || job.state))}</span></div><div class="package-task-meta"><span>${escapeHtml(date)}</span><span>${escapeHtml(localizedText(stage))}</span><span>${formatNumber(job.completed || 0)} / ${formatNumber(job.total || 0)} ${escapeHtml(localizedText("kwestii"))}</span></div><div class="package-task-progress"><span style="width:${progress}%"></span></div>${detail}${log}<div class="package-task-actions">${cancelButton}</div></article>`;
   }).join("");
   byId("packageBuildJobs").querySelectorAll("[data-package-cancel]").forEach((button) => button.addEventListener("click", () => cancelPackageBuild(button.dataset.packageCancel)));
   byId("packageBuildJobs").querySelectorAll("[data-package-delete]").forEach((button) => button.addEventListener("click", () => deletePackageBuild(button.dataset.packageDelete)));
@@ -6661,6 +6855,7 @@ async function buildPackage() {
       release_type: releaseType,
       audio_source: byId("packageAudioSource").value,
       nameless_preview: byId("packageNamelessPreview").checked,
+      include_weidu_exe: byId("packageIncludeWeiduExe").checked,
       base_release_id: releaseType === "update" ? byId("packageBaseRelease").value : null,
       notes: byId("packageReleaseNotes").value.trim(),
     };
@@ -7015,6 +7210,10 @@ byId("packageVersion").addEventListener("input", () => {
   updatePackageReleaseControls();
 });
 byId("packageReleaseType").addEventListener("change", updatePackageReleaseControls);
+byId("packageIncludeWeiduExe").addEventListener("change", () => {
+  updatePackageReleaseControls(false);
+  void refreshPackageReadiness().catch((error) => showToast(error.message, true));
+});
 byId("packageAudioSource").addEventListener("change", () => {
   ui.packageReady = false;
   updatePackageReleaseControls(false);

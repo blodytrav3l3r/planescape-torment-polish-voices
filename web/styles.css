@@ -425,9 +425,10 @@ select::-ms-expand{display:none}
 .nameless-voices, .nameless-export, .nameless-row { padding: 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); }
 .nameless-filters, .nameless-sample, .nameless-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .nameless-filter-panel, .nameless-bulk-panel { display: grid; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
-.nameless-filters { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(140px, .7fr) minmax(140px, .7fr) auto; align-items: end; }
+.nameless-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
 .nameless-status-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 .nameless-status-filters [aria-pressed="true"] { border-color: var(--gold); color: var(--gold); background: #28271d; }
+.nameless-audio-filter-hint { color: var(--muted); line-height: 1.5; }
 .nameless-bulk-panel { gap: 8px; }
 .nameless-bulk-panel .nameless-actions { padding: 4px 0; }
 .nameless-bulk-panel .nameless-actions + .nameless-actions { border-top: 1px solid var(--line); padding-top: 10px; }
@@ -435,7 +436,13 @@ select::-ms-expand{display:none}
 .nameless-filters label, .nameless-export label, .nameless-dialogue-filter, .nameless-direction label { display: grid; gap: 4px; color: var(--soft); }
 .nameless-direction { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 8px 0; }
 .nameless-direction label { min-width: min(100%, 140px); flex: 1; }
-.nameless-filters input, .nameless-dialogue-filter input, .nameless-direction input { min-height: 36px; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); }
+.nameless-filters input, .nameless-dialogue-filter input, .nameless-direction input, .nameless-voice-route input { min-height: 36px; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); }
+.nameless-filters select, .nameless-voice-route select { width: 100%; min-width: 0; }
+.nameless-voice-route { display: grid; grid-template-columns: minmax(200px, 320px) minmax(0, 1fr); align-items: end; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.nameless-voice-route label { display: grid; gap: 4px; color: var(--soft); }
+.nameless-voice-route small { grid-column: 1 / -1; color: var(--muted); line-height: 1.4; }
+.nameless-narrator-route { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.nameless-list[aria-busy="true"] { opacity: .58; }
 .nameless-list, #namelessSamples { display: grid; gap: 8px; }
 .nameless-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .nameless-row-head, .nameless-version { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -463,12 +470,16 @@ select::-ms-expand{display:none}
 .nameless-row pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); color: var(--soft); }
 .nameless-row p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .nameless-row small { color: var(--soft); }
+.nameless-attribution { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.nameless-attribution label { display: flex; align-items: center; gap: 8px; color: var(--text); }
+.nameless-attribution small { padding-left: 22px; line-height: 1.45; }
 .nameless-sample audio, .nameless-actions audio { max-width: 100%; }
 @media (max-width: 760px) {
   .nameless-view { padding: 12px; }
   .nameless-row { grid-template-columns: minmax(0, 1fr); }
   .nameless-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .nameless-filters > :last-child { grid-column: 1 / -1; }
+  .nameless-voice-route { grid-template-columns: minmax(0, 1fr); }
   .nameless-status-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .nameless-status-filters .toolbar-group-label { grid-column: 1 / -1; }
   .nameless-status-filters .button { min-width: 0; }

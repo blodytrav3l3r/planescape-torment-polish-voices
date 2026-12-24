@@ -1079,6 +1079,21 @@ def test_game_audio_conversion_matches_source_mod_format(tmp_path):
     assert (info.format, info.subtype, info.samplerate, info.channels) == ("OGG", "VORBIS", 22050, 1)
 
 
+def test_game_audio_conversion_writes_long_ogg_audio_in_chunks(tmp_path):
+    import numpy
+    import soundfile
+
+    source = tmp_path / "long-generated.wav"
+    destination = tmp_path / "long-resource.WAV"
+    soundfile.write(source, numpy.zeros(22050 * 25, dtype=numpy.float32), 22050, format="WAV")
+
+    server.convert_game_audio(source, destination)
+
+    info = soundfile.info(destination)
+    assert (info.format, info.samplerate, info.channels) == ("OGG", 22050, 1)
+    assert info.duration == pytest.approx(25, abs=0.1)
+
+
 def test_game_audio_conversion_copies_ogg_already_in_package_format(tmp_path):
     import numpy
     import soundfile

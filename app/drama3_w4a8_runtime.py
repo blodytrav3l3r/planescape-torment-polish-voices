@@ -30,7 +30,8 @@ W4A8_MODEL_SIZE = 24_603_575_736
 W4A8_CODEC_SIZE = 1_565_647_484
 REFERENCE_AUDIO_MAX_BYTES = 128 * 1024**2
 W4A8_ENGINE_ID = "drama3-w4a8"
-W4A8_RESOURCE_DEFAULTS = {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram", "disk_cache_gb": 4}
+W4A8_RESOURCE_DEFAULTS = {"vram_cache_gb": 18, "ram_budget_gb": 35, "storage_mode": "pinned_ram", "disk_cache_gb": 16,
+                          "parallel_lines": 8}
 # A single ComfyUI prompt keeps the shared W4A8 expert bank, codec, and voice
 # references alive across four independent Generate nodes. STRREF audio stays separate.
 MAX_PROMPT_LINES = 4
@@ -46,12 +47,19 @@ def normalize_w4a8_resource_settings(values: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Nieznane ustawienie zasobów W4A8.")
     settings = {**W4A8_RESOURCE_DEFAULTS, **values}
     storage_mode = "pageable_ram" if settings["storage_mode"] == "disk_mmap" else settings["storage_mode"]
+    if "parallel_lines" not in values and storage_mode != "pinned_ram":
+        settings["parallel_lines"] = 1
     if not isinstance(storage_mode, str) or storage_mode not in {"pinned_ram", "pageable_ram", "disk_cache"}:
         raise ValueError("storage_mode musi mieć wartość pinned_ram, pageable_ram albo disk_cache.")
     for key, low, high in (("vram_cache_gb", 0, 18), ("ram_budget_gb", 16, 128), ("disk_cache_gb", 1, 16)):
         value = settings[key]
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise ValueError(f"{key} musi być liczbą całkowitą z zakresu {low}–{high} GB.")
+    parallel_lines = settings["parallel_lines"]
+    if isinstance(parallel_lines, bool) or not isinstance(parallel_lines, int) or parallel_lines not in {1, 2, 4, 8}:
+        raise ValueError("parallel_lines musi mieć wartość 1, 2, 4 albo 8.")
+    if parallel_lines > 1 and storage_mode != "pinned_ram":
+        raise ValueError("Równoległe dekodowanie wymaga przypiętych ekspertów w RAM.")
     return {**settings, "storage_mode": storage_mode}
 
 
@@ -599,7 +607,7 @@ class Drama3W4A8Adapter:
         if self._process is not None and self._process.poll() is None and self._base_url:
             self._cancel_idle_unload_locked()
             return
-        if self.resource_settings["storage_mode"] == "disk_cache":
+        if self.resource_settings["storage_mode"] == "disk_cache" or self.resource_settings["parallel_lines"] > 1:
             install_w4a8_disk_patch(self.root)
         status = inspect_w4a8(self.root, progress=progress)
         if not status["files_ready"]:
@@ -668,7 +676,8 @@ class Drama3W4A8Adapter:
         while pending:
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("Generowanie Drama 3 W4A8 anulowano.")
-            batch_limit = 1 if serial_fallback else MAX_PROMPT_LINES
+            configured_width = self.resource_settings["parallel_lines"]
+            batch_limit = 1 if serial_fallback else max(MAX_PROMPT_LINES, configured_width)
             indexed_batch = pending[:batch_limit]
             pending = pending[batch_limit:]
             batch = [request for _, request in indexed_batch]
@@ -772,6 +781,9 @@ class Drama3W4A8Adapter:
         next_node = 10
         save_nodes: dict[str, str] = {}
         output_prefixes: dict[str, str] = {}
+        parallel_width = self.resource_settings["parallel_lines"]
+        if parallel_width > 1 and len(requests) > 1 and self._can_parallelize_requests(requests):
+            return self._build_parallel_prompt(requests, prompt, voice_cache, next_node)
         for request in requests:
             line_id = str(request["line_id"])
             segments = request["segments"]
@@ -815,6 +827,77 @@ class Drama3W4A8Adapter:
             prompt[save_id] = {"class_type": "SaveAudio", "inputs": {
                 "audio": [decode_id, 0],
                 "filename_prefix": output_prefix,
+            }}
+            save_nodes[line_id] = save_id
+            output_prefixes[line_id] = output_prefix
+        return prompt, save_nodes, output_prefixes
+
+    @staticmethod
+    def _can_parallelize_requests(requests: list[dict[str, Any]]) -> bool:
+        if len(requests) > 8:
+            return False
+        for request in requests:
+            segments = request.get("segments", [])
+            if len(segments) != 1:
+                return False
+            segment_text = str(segments[0].get("text", ""))
+            text = f"<|speaker:0|> {segment_text}"
+            if "\n" in segment_text or "<|speaker:" in segment_text or len(text.encode("utf-8")) > 300:
+                return False
+        return True
+
+    def _build_parallel_prompt(self, requests: list[dict[str, Any]], prompt: dict[str, Any],
+                               voice_cache: dict[str, str], next_node: int
+                               ) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
+        width = self.resource_settings["parallel_lines"]
+        speed_id = str(next_node)
+        generate_id = str(next_node + 1)
+        split_id = str(next_node + 2)
+        next_node += 3
+        prompt[speed_id] = {"class_type": "Drama3SpeedOptions", "inputs": {
+            "model": ["1", 0], "lines_at_once": width, "repeatable_takes": False,
+        }}
+        generation_inputs: dict[str, Any] = {
+            "model": [speed_id, 0],
+            "text": "\n".join(f"<|speaker:{index}|> {request['segments'][0]['text']}"
+                              for index, request in enumerate(requests)),
+            "seed": int(requests[0].get("seed", 0)), "temperature": float(requests[0].get("temperature", 1.0)),
+            "top_p": float(requests[0].get("top_p", 0.9)), "top_k": 0, "max_frames": 0,
+            "split_long_text": True, "speakers": "one take per line", "voice_guidance": 0.0,
+        }
+        for index, request in enumerate(requests):
+            segment = request["segments"][0]
+            key = self._voice_key(segment)
+            voice_node = voice_cache.get(key)
+            if voice_node is None:
+                load_id, encode_id = str(next_node), str(next_node + 1)
+                next_node += 2
+                audio_name = self._copy_reference(segment["reference_audio"])
+                prompt[load_id] = {"class_type": "Drama3LoadReferenceAudio", "inputs": {
+                    "audio": audio_name, "trim": False, "length": "20 s",
+                }}
+                prompt[encode_id] = {"class_type": "Drama3EncodeVoice", "inputs": {
+                    "codec": ["2", 0], "audio": [load_id, 0], "transcript": segment["reference_text"],
+                }}
+                voice_node = encode_id
+                voice_cache[key] = voice_node
+            generation_inputs[f"voices.voice{index}"] = [voice_node, 0]
+        prompt[generate_id] = {"class_type": "Drama3Generate", "inputs": generation_inputs}
+        prompt[split_id] = {"class_type": "Drama3SelectTakeGroup", "inputs": {
+            "codes": [generate_id, 0], "group_sizes": json.dumps([1] * len(requests)),
+        }}
+        save_nodes: dict[str, str] = {}
+        output_prefixes: dict[str, str] = {}
+        for index, request in enumerate(requests):
+            line_id = str(request["line_id"])
+            decode_id, save_id = str(next_node), str(next_node + 1)
+            next_node += 2
+            output_prefix = f"planescape_w4a8/{uuid.uuid4().hex}_{hashlib.sha256(line_id.encode('utf-8')).hexdigest()[:16]}"
+            prompt[decode_id] = {"class_type": "Drama3Decode", "inputs": {
+                "codec": ["2", 0], "codes": [split_id, index], "shorten_long_pauses": True,
+            }}
+            prompt[save_id] = {"class_type": "SaveAudio", "inputs": {
+                "audio": [decode_id, 0], "filename_prefix": output_prefix,
             }}
             save_nodes[line_id] = save_id
             output_prefixes[line_id] = output_prefix

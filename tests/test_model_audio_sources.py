@@ -251,6 +251,30 @@ def test_model_audio_catalog_scans_model_audio_in_batches(monkeypatch, tmp_path)
     assert audio_file_probes == []
 
 
+def test_model_audio_versions_include_nameless_generated_and_approved_counts(monkeypatch, tmp_path):
+    engine = "drama3-w4a8"
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "MODEL_AUDIO_CATALOG_CACHE", None)
+    monkeypatch.setattr(server, "scan_model_audio_catalog", lambda: {
+        engine: {"label": "Drama 3 · W4A8 · PyTorch", "saved": 12, "approved": 9, "versions": []},
+    })
+    monkeypatch.setattr(server, "STATE", {
+        **server.state_snapshot(),
+        "nameless_responses": {
+            "1": [{"engine": engine, "approved": True}],
+            "2": [{"engine": engine, "approved": False}],
+            "3": [{"engine": "voxcpm2", "approved": True}],
+        },
+    })
+
+    response = TestClient(server.app, base_url="http://127.0.0.1:8765").get("/api/audio/model-versions")
+
+    assert response.status_code == 200
+    model = response.json()["models"][engine]
+    assert model["nameless_generated"] == 2
+    assert model["nameless_approved"] == 1
+
+
 def test_model_audio_catalog_logs_unreadable_directories(monkeypatch, tmp_path, caplog):
     audio_root = tmp_path / "audio"
     unreadable_directory = audio_root / "_models" / "voxcpm2" / "companions" / "dakkon"

@@ -399,6 +399,8 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "voice_quality_version": int,
         "audio_output_profile": dict,
         "w4a8_resource_settings": dict,
+        "nameless_response_overrides": dict,
+        "nameless_voice_assignments": dict,
     }
     if any(key in state and not isinstance(state[key], expected_type) for key, expected_type in expected_types.items()):
         return False
@@ -440,6 +442,11 @@ def valid_persisted_state_shape(state: Any) -> bool:
         ):
             return False
     if not all(isinstance(key, str) and isinstance(value, str) for key, value in state.get("polish_text_overrides", {}).items()):
+        return False
+    if not all(str(key).isdigit() and isinstance(value, bool) for key, value in state.get("nameless_response_overrides", {}).items()):
+        return False
+    if not all(str(key).isdigit() and isinstance(value, str)
+               for key, value in state.get("nameless_voice_assignments", {}).items()):
         return False
     if not all(
         isinstance(filename, str)
@@ -545,6 +552,18 @@ except (OSError, ValueError, struct.error) as error:
     ORIGINAL_SOUNDS = {}
 LINES = MANIFEST["lines"]
 LINE_BY_ID = {line["id"]: line for line in LINES}
+NAMELESS_DIALOGUE_RESOURCE_SPEAKERS: dict[str, set[str]] = {}
+NAMELESS_DIALOGUE_RESOURCE_SPEAKER_IDS: dict[str, set[str]] = {}
+for _manifest_line in LINES:
+    _manifest_speaker = str(_manifest_line.get("speaker_name") or "").strip()
+    _manifest_speaker_id = str(_manifest_line.get("speaker_id") or "").strip()
+    for _dialogue_resource in _manifest_line.get("game_dialog_resources", []):
+        if _manifest_speaker and isinstance(_dialogue_resource, str):
+            NAMELESS_DIALOGUE_RESOURCE_SPEAKERS.setdefault(_dialogue_resource.upper(), set()).add(_manifest_speaker)
+            if _manifest_speaker_id:
+                NAMELESS_DIALOGUE_RESOURCE_SPEAKER_IDS.setdefault(_dialogue_resource.upper(), set()).add(_manifest_speaker_id)
+NAMELESS_CATALOG_CACHE_LOCK = threading.Lock()
+NAMELESS_CATALOG_CACHE: tuple[dict[int, dict], dict[int, dict]] | None = None
 CHARACTER_BY_ID = {character["speaker_id"]: character for character in MANIFEST["characters"]}
 LINES_BY_CHARACTER: dict[str, list[dict[str, Any]]] = {}
 LINES_BY_GROUP: dict[str, list[dict[str, Any]]] = {}
@@ -693,7 +712,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE, "w4a8_resource_settings": normalize_w4a8_resource_settings({})}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "nameless_response_overrides": {}, "nameless_voice_assignments": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE, "w4a8_resource_settings": normalize_w4a8_resource_settings({})}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -714,6 +733,8 @@ def read_state() -> dict[str, Any]:
         "drama3_reference_gender": state.get("drama3_reference_gender", {}),
         "nameless_responses": state.get("nameless_responses", {}),
         "nameless_directions": state.get("nameless_directions", {}),
+        "nameless_response_overrides": state.get("nameless_response_overrides", {}),
+        "nameless_voice_assignments": state.get("nameless_voice_assignments", {}),
         "voice_samples": state.get("voice_samples", {}),
         "local_voice_names": state.get("local_voice_names", {}),
         "acting_directions": state.get("acting_directions", {}),
@@ -1827,14 +1848,41 @@ def model_audio_catalog() -> dict[str, Any]:
     global MODEL_AUDIO_CATALOG_CACHE
     root_key = str(GENERATED_DIR.resolve())
     with PROJECT_AUDIO_STATUS_LOCK:
-        if MODEL_AUDIO_CATALOG_CACHE and MODEL_AUDIO_CATALOG_CACHE[0] == root_key:
-            return copy.deepcopy(MODEL_AUDIO_CATALOG_CACHE[1])
+        cached_models = (
+            copy.deepcopy(MODEL_AUDIO_CATALOG_CACHE[1])
+            if MODEL_AUDIO_CATALOG_CACHE and MODEL_AUDIO_CATALOG_CACHE[0] == root_key
+            else None
+        )
         revision = MODEL_AUDIO_CATALOG_REVISION
+    if cached_models is not None:
+        return add_nameless_model_counts(cached_models, state_snapshot())
     models = scan_model_audio_catalog()
     with PROJECT_AUDIO_STATUS_LOCK:
         if revision == MODEL_AUDIO_CATALOG_REVISION:
             MODEL_AUDIO_CATALOG_CACHE = (root_key, models)
-    return copy.deepcopy(models)
+    return add_nameless_model_counts(copy.deepcopy(models), state_snapshot())
+
+
+def add_nameless_model_counts(models: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    nameless_counts = {
+        engine: {"generated": 0, "approved": 0}
+        for engine in models
+    }
+    for versions in state.get("nameless_responses", {}).values():
+        if not isinstance(versions, list):
+            continue
+        for engine, counts in nameless_counts.items():
+            matching = [version for version in versions if isinstance(version, dict) and version.get("engine") == engine]
+            counts["generated"] += bool(matching)
+            counts["approved"] += any(version.get("approved") is True for version in matching)
+    return {
+        engine: {
+            **model,
+            "nameless_generated": nameless_counts[engine]["generated"],
+            "nameless_approved": nameless_counts[engine]["approved"],
+        }
+        for engine, model in models.items()
+    }
 
 
 def model_audio_directory_entries(
@@ -3594,6 +3642,8 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
     package_audio_source(payload.get("audio_source", "active"))
     if not isinstance(payload.get("nameless_preview", False), bool):
         raise HTTPException(400, "Opcja głośniczka musi być wartością logiczną.")
+    if not isinstance(payload.get("include_weidu_exe", True), bool):
+        raise HTTPException(400, "Opcja dołączania instalatora WeiDU musi być wartością logiczną.")
     version = payload.get("version", "0.1.0")
     notes = payload.get("notes", "")
     release_type = payload.get("release_type", "full")
@@ -3621,7 +3671,10 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail="Wydanie bazowe ma nieprawidłowy numer wersji.")
         if tuple(map(int, version.split("."))) <= tuple(map(int, base_version.split("."))):
             raise HTTPException(status_code=400, detail="Wersja aktualizacji musi być wyższa od wersji bazowej.")
-    return {"version": version, "notes": notes.strip(), "release_type": release_type, "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None, "audio_source": package_audio_source(payload.get("audio_source", "active")), "nameless_preview": payload.get("nameless_preview", False)}
+    include_weidu_exe = payload.get("include_weidu_exe", True)
+    if include_weidu_exe and not WEIDU_EXE.is_file():
+        raise HTTPException(status_code=409, detail="Nie znaleziono lokalnego WeiDU w .tools/weidu-v250. Pobierz WeiDU albo wybierz paczkę bez EXE.")
+    return {"version": version, "notes": notes.strip(), "release_type": release_type, "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None, "audio_source": package_audio_source(payload.get("audio_source", "active")), "nameless_preview": payload.get("nameless_preview", False), "include_weidu_exe": include_weidu_exe}
 
 
 def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list[dict[str, Any]], state: dict[str, Any], job_id: str | None = None) -> dict[str, Any]:
@@ -3842,6 +3895,7 @@ def start_package_worker(job_id: str) -> None:
 def package_readiness(
     state: dict[str, Any] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
+    include_weidu_exe: bool = True,
 ) -> dict[str, Any]:
     state = state if state is not None else state_snapshot()
     rows = canonical_package_lines()
@@ -3903,29 +3957,45 @@ def package_readiness(
         blockers.append({"code": "resref_collision", "count": colliding_resrefs, "message": "Skrócenie długich nazw ResRef powoduje kolizję nazw zasobów."})
     if unsupported_resrefs:
         blockers.append({"code": "unsupported_resref", "count": len(unsupported_resrefs), "message": "Długie źródłowe ResRefy nie mają zatwierdzonego mapowania do ośmiu znaków."})
-    if not WEIDU_EXE.is_file():
+    if include_weidu_exe and not WEIDU_EXE.is_file():
         blockers.append({"code": "missing_weidu", "count": 1, "message": "Nie znaleziono lokalnego WeiDU w .tools/weidu-v250."})
     protected_originals = sum(line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])} for line in rows)
     return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "missing_audio_strrefs": [line["strref"] for line in missing_audio[:50]], "ready": not blockers, "blockers": blockers}
 
 
-def write_package_scaffold(work_dir: Path, version: str = "0.1") -> tuple[Path, Path, Path, list[str]]:
+def write_package_scaffold(work_dir: Path, version: str = "0.1", include_weidu_exe: bool = True) -> tuple[Path, Path, Path, list[str]]:
     root = work_dir / "PST_PL_Voices"
     audio_root = root / "audio"
     tra_root = root / "tra" / "pl_PL"
     tra_root.mkdir(parents=True)
-    (work_dir / "README.txt").write_text(
-        "Polski dubbing do Planescape: Torment: Enhanced Edition\n\n"
-        "Zgłoś błąd audio: https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml\n\n"
-        "Wybierz rodzaj problemu i krótko opisz, co słychać. STRREF i wersje gry/moda są opcjonalne; zrzut nie jest potrzebny.\n"
-        "Do wysłania zgłoszenia wymagane jest konto GitHub. Nie dołączaj plików gry ani oryginalnych nagrań.\n\n"
-        "Polish dubbing for Planescape: Torment: Enhanced Edition\n\n"
-        "Report an audio issue: https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml\n\n"
-        "Choose an issue type and briefly describe what you hear. STRREF and game/mod versions are optional; no screenshot is needed.\n"
-        "A GitHub account is required to submit. Do not attach game files or original recordings.\n",
-        encoding="utf-8-sig",
-    )
-    (work_dir / "setup-PST_PL_Voices.exe").write_bytes(WEIDU_EXE.read_bytes())
+    readme = ["Polski dubbing do Planescape: Torment: Enhanced Edition", ""]
+    if not include_weidu_exe:
+        readme.extend([
+            "INSTALACJA BEZ DOŁĄCZONEGO INSTALATORA EXE",
+            "1. Rozpakuj zawartość ZIP do głównego katalogu Planescape: Torment: Enhanced Edition.",
+            "2. Pobierz oficjalne WeiDU dla Windows ze strony https://weidu.org/ (sekcja latest WeiDU); kod źródłowy: https://github.com/WeiDUorg/weidu.",
+            "3. Skopiuj weidu.exe obok setup-PST_PL_Voices.tp2 i zmień nazwę na setup-PST_PL_Voices.exe.",
+            "4. Uruchom setup-PST_PL_Voices.exe i wybierz język oraz komponenty. Uruchom go ponownie, aby zmienić lub odinstalować komponenty.",
+            "",
+            "INSTALLATION WITHOUT THE BUNDLED EXE",
+            "1. Extract the ZIP contents into the main Planescape: Torment: Enhanced Edition folder.",
+            "2. Download the official Windows WeiDU from https://weidu.org/ (latest WeiDU section); source code: https://github.com/WeiDUorg/weidu.",
+            "3. Copy weidu.exe beside setup-PST_PL_Voices.tp2 and rename it to setup-PST_PL_Voices.exe.",
+            "4. Run setup-PST_PL_Voices.exe and choose the language and components. Run it again to change or uninstall components.",
+            "",
+        ])
+    readme.extend([
+        "Zgłoś błąd audio: https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml",
+        "STRREF i wersje gry/moda są opcjonalne; zrzut nie jest potrzebny. Do zgłoszenia potrzebne jest konto GitHub.",
+        "Nie dołączaj plików gry ani oryginalnych nagrań.",
+        "",
+        "Report an audio issue: https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml",
+        "STRREF and game/mod versions are optional; no screenshot is needed. A GitHub account is required.",
+        "Do not attach game files or original recordings.",
+    ])
+    (work_dir / "README.txt").write_text("\n".join(readme) + "\n", encoding="utf-8-sig")
+    if include_weidu_exe:
+        (work_dir / "setup-PST_PL_Voices.exe").write_bytes(WEIDU_EXE.read_bytes())
     (tra_root / "setup.tra").write_text("@1 = ~Towarzysze~\n@2 = ~Ważni NPC~\n@3 = ~NPC poboczni~\n@4 = ~NPC pomniejsi~\n", encoding="utf-8")
     tp2 = ["BACKUP ~PST_PL_Voices/backup~", "AUTHOR ~Polski dubbing fanowski~", f"VERSION ~v{version}~", "LANGUAGE ~Polski~ ~pl_PL~ ~PST_PL_Voices/tra/pl_PL/setup.tra~", ""]
     return audio_root, tra_root, work_dir, tp2
@@ -3988,7 +4058,13 @@ def convert_game_audio(source: Path, destination: Path) -> None:
     mono = audio.mean(axis=1) if audio.shape[1] > 1 else audio[:, 0]
     divisor = math.gcd(sample_rate, 22050)
     converted = resample_poly(mono, 22050 // divisor, sample_rate // divisor) if sample_rate != 22050 else mono
-    soundfile.write(destination, numpy.clip(converted, -1.0, 1.0), 22050, format="OGG", subtype="VORBIS")
+    with soundfile.SoundFile(
+        destination, mode="w", samplerate=22050, channels=1, format="OGG", subtype="VORBIS",
+    ) as output:
+        chunk_frames = 65536
+        for start in range(0, len(converted), chunk_frames):
+            chunk = numpy.clip(converted[start:start + chunk_frames], -1.0, 1.0)
+            output.write(chunk)
 
 
 def write_silent_game_audio(destination: Path) -> None:
@@ -3997,8 +4073,8 @@ def write_silent_game_audio(destination: Path) -> None:
     sf.write(destination, numpy.zeros(2205, dtype=numpy.float32), 22050, format="OGG", subtype="VORBIS")
 
 
-def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1") -> None:
-    roots = write_package_scaffold(work_dir, version)
+def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1", include_weidu_exe: bool = True) -> None:
+    roots = write_package_scaffold(work_dir, version, include_weidu_exe)
     for group_id, component in (("companions", 1), ("key_npcs", 2), ("side_npcs", 3), ("minor_npcs", 4)):
         write_package_component(group_id, component, rows, state, roots, job_id)
     _, _, _, tp2 = roots
@@ -4234,17 +4310,18 @@ def build_package_archive(job_id: str) -> None:
             state = {**state_snapshot(), "package_audio_source": package_audio_source(job.get("audio_source", "active"))}
             state["package_nameless_preview"] = bool(job.get("nameless_preview", False))
             rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
-            readiness = package_readiness(state)
+            readiness = package_readiness(state, include_weidu_exe=bool(job.get("include_weidu_exe", True)))
             if not readiness["ready"]:
                 raise RuntimeError("Paczka nie jest gotowa: " + "; ".join(blocker["message"] for blocker in readiness["blockers"]))
             audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)], state)
             record_package_job_event(job_id, f"Dane gotowe: {len(rows)} kwestii, {len(audio_snapshot)} plików audio do sprawdzenia.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
             release = {key: job[key] for key in ("version", "release_type", "base_release_id", "base_version", "notes")}
+            release["include_weidu_exe"] = bool(job.get("include_weidu_exe", True))
             release["nameless_preview"] = state["package_nameless_preview"]
             release["audio_source"] = state["package_audio_source"]
             record_package_job_event(job_id, "Przygotowuję pliki instalatora WeiDU.", stage="building", current={}, completed=0)
-            write_package_sources(work_dir, rows, state, job_id, release["version"])
+            write_package_sources(work_dir, rows, state, job_id, release["version"], release["include_weidu_exe"])
             if not package_text_state_matches(state) or not package_audio_snapshot_matches([line for line in rows if not is_silent_strref(line, state)], audio_snapshot, state):
                 raise RuntimeError("Teksty, wykluczenia lub pliki audio zmieniły się podczas kompilacji. Uruchom ją ponownie.")
             check_package_build_cancelled(job_id)
@@ -5379,15 +5456,19 @@ def report() -> dict[str, Any]:
 
 
 @app.get("/api/package/readiness")
-def get_package_readiness(audio_source: str = "active") -> dict[str, Any]:
-    return package_readiness({**state_snapshot(), "package_audio_source": package_audio_source(audio_source)})
+def get_package_readiness(audio_source: str = "active", include_weidu_exe: bool = True) -> dict[str, Any]:
+    return package_readiness({**state_snapshot(), "package_audio_source": package_audio_source(audio_source)}, include_weidu_exe=include_weidu_exe)
 
 
 @app.get("/api/package/readiness/progress")
-async def package_readiness_with_progress(request: Request) -> StreamingResponse:
+async def package_readiness_with_progress(request: Request, include_weidu_exe: bool = True) -> StreamingResponse:
     return _stream_progress_response(
         request,
-        lambda progress: package_readiness({**state_snapshot(), "package_audio_source": package_audio_source(request.query_params.get("audio_source", "active"))}, progress_callback=progress),
+            lambda progress: package_readiness(
+                {**state_snapshot(), "package_audio_source": package_audio_source(request.query_params.get("audio_source", "active"))},
+                progress_callback=progress,
+                include_weidu_exe=include_weidu_exe,
+            ),
         "startup-package-readiness",
     )
 
@@ -8187,10 +8268,225 @@ def voice_profile_view(speaker_id: str, include_audio_counts: bool = False) -> d
 
 
 def nameless_rows() -> dict[int, dict]:
+    global NAMELESS_CATALOG_CACHE
     try:
-        return player_responses.catalog_for_root(GAME_ROOT_AT_START)
+        catalog = player_responses.catalog_for_root(GAME_ROOT_AT_START)
+        with NAMELESS_CATALOG_CACHE_LOCK:
+            if NAMELESS_CATALOG_CACHE and NAMELESS_CATALOG_CACHE[0] is catalog:
+                return NAMELESS_CATALOG_CACHE[1]
+        mapped = {}
+        for ref, row in catalog.items():
+            contexts = []
+            all_speakers = set()
+            all_speaker_ids = set()
+            for context in row.get("contexts", []):
+                dialogue_id = str(context.get("dialogue") or "").upper()
+                mapped_speakers = sorted(NAMELESS_DIALOGUE_RESOURCE_SPEAKERS.get(dialogue_id, set())
+                                         | NAMELESS_DIALOGUE_RESOURCE_SPEAKERS.get("D" + dialogue_id, set()))
+                mapped_speaker_ids = sorted(NAMELESS_DIALOGUE_RESOURCE_SPEAKER_IDS.get(dialogue_id, set())
+                                            | NAMELESS_DIALOGUE_RESOURCE_SPEAKER_IDS.get("D" + dialogue_id, set()))
+                all_speakers.update(mapped_speakers)
+                all_speaker_ids.update(mapped_speaker_ids)
+                contexts.append({**context, "mapped_speakers": mapped_speakers, "mapped_speaker_ids": mapped_speaker_ids})
+            mapped[ref] = {**row, "contexts": contexts, "dialogue_context_speakers": sorted(all_speakers),
+                           "dialogue_context_speaker_ids": sorted(all_speaker_ids)}
+        with NAMELESS_CATALOG_CACHE_LOCK:
+            NAMELESS_CATALOG_CACHE = (catalog, mapped)
+        return mapped
     except (OSError, ValueError, struct.error) as error:
         raise HTTPException(503, "Nie można odczytać katalogu odpowiedzi gry.") from error
+
+
+def nameless_response_is_eligible(row: dict, state: dict) -> bool:
+    if row.get("has_tokens"):
+        return False
+    if not (row.get("shared_with_npc") or row.get("uncertain_context")):
+        return True
+    ref = str(row.get("strref", ""))
+    return state.get("nameless_response_overrides", {}).get(ref) is True
+
+
+def nameless_text_structure(row: dict) -> str:
+    segments = line_voice_segments({"speaker_id": NAMELESS_PROFILE_ID}, str(row.get("polish", "")))
+    roles = {segment["role"] for segment in segments}
+    if roles == {"narrator", "character"}:
+        return "mixed"
+    return "quoted" if "character" in roles else "narration"
+
+
+def nameless_voice_options(row: dict) -> list[dict[str, str]]:
+    structure = nameless_text_structure(row)
+    speaker_ids = {speaker_id for context in row.get("contexts", [])
+                   for speaker_id in context.get("mapped_speaker_ids", []) if speaker_id in CHARACTER_BY_ID}
+    if structure == "narration":
+        speaker_ids = {NARRATOR_PROFILE_ID}
+    else:
+        speaker_ids.discard(NARRATOR_PROFILE_ID)
+        speaker_ids.add(NAMELESS_PROFILE_ID)
+    options = [{"id": speaker_id, "label": (
+        "Narrator" if speaker_id == NARRATOR_PROFILE_ID else
+        "Bezimienny" if speaker_id == NAMELESS_PROFILE_ID else
+        CHARACTER_BY_ID[speaker_id]["speaker_name"]
+    )} for speaker_id in speaker_ids]
+    return sorted(options, key=lambda option: (option["id"] not in {NARRATOR_PROFILE_ID, NAMELESS_PROFILE_ID}, option["label"].casefold()))
+
+
+def nameless_voice_speaker(row: dict, state: dict) -> str:
+    assigned = nameless_explicit_voice_assignment(row, state)
+    if nameless_voice_is_allowed(row, assigned):
+        return assigned
+    return NARRATOR_PROFILE_ID if nameless_text_structure(row) == "narration" else NAMELESS_PROFILE_ID
+
+
+def nameless_explicit_voice_assignment(row: dict, state: dict) -> str:
+    assigned = state.get("nameless_voice_assignments", {}).get(str(row["strref"]))
+    return assigned if nameless_voice_is_allowed(row, assigned) else "auto"
+
+
+def nameless_voice_is_allowed(row: dict, speaker_id: str | None) -> bool:
+    structure = nameless_text_structure(row)
+    if structure == "narration":
+        return speaker_id == NARRATOR_PROFILE_ID
+    if speaker_id == NARRATOR_PROFILE_ID:
+        return False
+    return speaker_id == NAMELESS_PROFILE_ID or speaker_id in CHARACTER_BY_ID
+
+
+def nameless_synthesis_segments(row: dict, state: dict) -> list[dict[str, Any]]:
+    speaker_id = nameless_voice_speaker(row, state)
+    synthetic_line = {
+        "id": f"nameless-{row['strref']}", "speaker_id": speaker_id,
+        "canonical_speaker_id": speaker_id,
+        "speaker_name": "Narrator" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(speaker_id, {}).get("speaker_name", "Bezimienny"),
+        "english_text": row.get("english", ""),
+    }
+    segments = line_synthesis_segments(synthetic_line, row["polish"], state.get("tts_engine", "voxcpm2"))
+    direction = nameless_direction(state, row["strref"])
+    return [{**segment, "source_acting_cue": direction} for segment in segments]
+
+
+def nameless_routed_segments(row: dict, state: dict) -> list[dict[str, Any]]:
+    speaker_id = nameless_voice_speaker(row, state)
+    return line_voice_segments({"speaker_id": speaker_id}, row["polish"])
+
+
+def nameless_speech_plan_signature(
+    row: dict, state: dict, profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+) -> str:
+    segments = nameless_routed_segments(row, state)
+    speaker_ids = sorted({segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments})
+    payload = {
+        "text": row["polish"], "segments": segments,
+        "profiles": {
+            speaker_id: profile_signatures[speaker_id]
+            if profile_signatures is not None and speaker_id in profile_signatures
+            else voice_profile_signature(speaker_id, state)
+            for speaker_id in speaker_ids
+        },
+        "engine": state.get("tts_engine", "voxcpm2"),
+        "direction": nameless_direction(state, row["strref"]),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def nameless_version_is_current(
+    row: dict, version: dict, state: dict,
+    profile_signatures: dict[str, dict[str, Any] | None] | None = None,
+) -> bool:
+    engine = version.get("engine", state.get("tts_engine", "voxcpm2"))
+    current_state = state if engine == state.get("tts_engine", "voxcpm2") else {**state, "tts_engine": engine}
+    signature_cache = profile_signatures if current_state is state else None
+    return (
+        version.get("text") == row.get("polish")
+        and version.get("speech_plan_signature") == nameless_speech_plan_signature(row, current_state, signature_cache)
+    )
+
+
+def nameless_profile_signatures(rows: dict[int, dict], state: dict, refs: Collection[int]) -> dict[str, dict[str, Any] | None]:
+    speaker_ids = {
+        segment.get("speaker_id", NARRATOR_PROFILE_ID)
+        for ref in refs if ref in rows
+        for segment in nameless_routed_segments(rows[ref], state)
+    }
+    return {speaker_id: voice_profile_signature(speaker_id, state) for speaker_id in speaker_ids}
+
+
+@app.put("/api/nameless/voice/{strref}")
+def set_nameless_response_voice(strref: int, payload: dict = Body(...)) -> dict:
+    row = nameless_rows().get(strref)
+    speaker_id = payload.get("speaker_id")
+    if not row:
+        raise HTTPException(404, "Nie znaleziono odpowiedzi.")
+    if not isinstance(speaker_id, str):
+        raise HTTPException(400, "Wybierz głos narratora, Bezimiennego albo postaci dialogu.")
+    if speaker_id != "auto" and not nameless_voice_is_allowed(row, speaker_id):
+        raise HTTPException(400, "Wybrany głos nie pasuje do dostępnych postaci tej odpowiedzi.")
+    def update(current):
+        assignments = dict(current.get("nameless_voice_assignments", {}))
+        if speaker_id == "auto":
+            assignments.pop(str(strref), None)
+        else:
+            assignments[str(strref)] = speaker_id
+        return {**current, "nameless_voice_assignments": assignments}
+    update_state(update)
+    state = state_snapshot()
+    return {"strref": strref, "speaker_id": nameless_voice_speaker(row, state), "automatic": speaker_id == "auto"}
+
+
+@app.put("/api/nameless/attribution/{strref}")
+def set_nameless_response_attribution(strref: int, payload: dict = Body(...)) -> dict:
+    include = payload.get("include")
+    if not isinstance(include, bool):
+        raise HTTPException(400, "Wybierz, czy uwzględnić tę kwestię jako odpowiedź Bezimiennego.")
+    row = nameless_rows().get(strref)
+    if not row:
+        raise HTTPException(404, "Nie znaleziono odpowiedzi.")
+    if row.get("has_tokens") or not (row.get("shared_with_npc") or row.get("uncertain_context")):
+        raise HTTPException(409, "Ta kwestia nie kwalifikuje się do ręcznego przypisania.")
+    def update(current):
+        overrides = dict(current.get("nameless_response_overrides", {}))
+        if include:
+            overrides[str(strref)] = True
+        else:
+            overrides.pop(str(strref), None)
+        return {**current, "nameless_response_overrides": overrides}
+    update_state(update)
+    return {"strref": strref, "included": include, "context_speakers": row["dialogue_context_speakers"]}
+
+
+@app.get("/api/nameless/reviewable-refs")
+def list_reviewable_nameless_refs(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all") -> dict:
+    if status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"}:
+        raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
+    snapshot = state_snapshot()
+    rows = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
+    refs = [row["strref"] for row in rows
+            if (row.get("uncertain_context") or row.get("shared_with_npc")) and not row.get("has_tokens")
+            and snapshot.get("nameless_response_overrides", {}).get(str(row["strref"])) is not True]
+    return {"total": len(refs), "refs": refs}
+
+
+@app.put("/api/nameless/attribution")
+def set_nameless_response_attribution_bulk(payload: dict = Body(...)) -> dict:
+    refs, include = payload.get("strrefs"), payload.get("include")
+    if not isinstance(refs, list) or not 1 <= len(refs) <= 50000 or not isinstance(include, bool):
+        raise HTTPException(400, "Podaj od 1 do 50 000 kwestii oraz decyzję uwzględnienia.")
+    if any(type(ref) is not int or ref < 0 for ref in refs):
+        raise HTTPException(400, "Lista zawiera nieprawidłowe StrRefy.")
+    rows = nameless_rows()
+    eligible = [ref for ref in dict.fromkeys(refs)
+                if ref in rows and (rows[ref].get("uncertain_context") or rows[ref].get("shared_with_npc"))
+                and not rows[ref].get("has_tokens")]
+    def update(current):
+        overrides = dict(current.get("nameless_response_overrides", {}))
+        for ref in eligible:
+            if include:
+                overrides[str(ref)] = True
+            else:
+                overrides.pop(str(ref), None)
+        return {**current, "nameless_response_overrides": overrides}
+    update_state(update)
+    return {"updated": len(eligible), "skipped": len(set(refs) - set(eligible)), "included": include}
 
 
 def nameless_record_path(strref: int, version: str) -> Path:
@@ -8222,48 +8518,102 @@ def nameless_direction(state: dict, strref: int) -> dict:
 
 
 @app.get("/api/nameless/responses")
-def list_nameless_responses(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", offset: int = 0, limit: int = 50) -> dict:
-    if offset < 0 or not 1 <= limit <= 100 or status not in {"all", "missing", "has_audio", "review", "approved", "uncertain"}:
+def list_nameless_responses(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all", offset: int = 0, limit: int = 50) -> dict:
+    if offset < 0 or not 1 <= limit <= 100 or status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"}:
         raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
-    filtered = filtered_nameless_responses(query, speaker, dialogue, status)
+    filtered = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
     return {"total": len(filtered), "items": filtered[offset:offset + limit]}
 
 
-def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status: str) -> list[dict]:
+def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status: str, structure: str = "all", assignment: str = "all") -> list[dict]:
     rows = nameless_rows()
     snapshot = state_snapshot()
     records = snapshot.get("nameless_responses", {})
     engine = snapshot.get("tts_engine", "voxcpm2")
-    filtered = []
+    query_folded, speaker_folded, dialogue_folded = query.casefold(), speaker.casefold(), dialogue.casefold()
+    candidates = []
     for ref, row in rows.items():
-        versions = records.get(str(ref), [])
-        matching = [v for v in versions if v.get("engine") == engine]
-        current = next((v for v in reversed(matching) if v.get("approved")), None)
-        state = "approved" if current else "review" if matching else "missing"
+        text_structure = nameless_text_structure(row)
+        if structure != "all" and text_structure != structure:
+            continue
         if status == "uncertain" and not (row["shared_with_npc"] or row.get("uncertain_context")):
             continue
-        if status == "has_audio" and not matching:
+        voice_assignment = nameless_explicit_voice_assignment({**row, "strref": ref}, snapshot)
+        if assignment == "unassigned" and voice_assignment != "auto":
             continue
-        if status in {"missing", "review", "approved"} and state != status:
+        if assignment == "assigned" and voice_assignment == "auto":
             continue
-        if speaker and not any(speaker.casefold() in name.casefold() for ctx in row["contexts"] for name in ctx["speakers"]):
+        if speaker_folded and not any(speaker_folded in name.casefold()
+                                      for ctx in row["contexts"] for name in [*ctx["speakers"], *ctx.get("mapped_speakers", [])]):
             continue
-        if dialogue and not any(dialogue.casefold() in ctx["dialogue"].casefold() for ctx in row["contexts"]):
+        if dialogue_folded and not any(dialogue_folded in ctx["dialogue"].casefold() for ctx in row["contexts"]):
             continue
-        if query and query.casefold() not in f"{ref} {row['polish']} {row['english']}".casefold():
+        if query_folded and query_folded not in f"{ref} {row['polish']} {row['english']}".casefold():
             continue
-        filtered.append({**row, "status": state, "direction": nameless_direction(snapshot, ref), "versions": [{**v, "audio_url": f"/api/nameless/audio/{ref}/{v['id']}"} for v in versions]})
+        candidates.append((ref, row, text_structure, voice_assignment))
+    candidate_refs = {ref for ref, _, _, _ in candidates}
+    refs_by_engine: dict[str, set[int]] = {}
+    for ref, versions in records.items():
+        if not str(ref).isdigit() or int(ref) not in candidate_refs:
+            continue
+        for version in versions:
+            version_engine = version.get("engine")
+            if version_engine in TTS_ENGINES:
+                refs_by_engine.setdefault(version_engine, set()).add(int(ref))
+    states_by_engine = {
+        version_engine: snapshot if version_engine == engine else {**snapshot, "tts_engine": version_engine}
+        for version_engine in refs_by_engine
+    }
+    signatures_by_engine = {
+        version_engine: nameless_profile_signatures(rows, states_by_engine[version_engine], refs)
+        for version_engine, refs in refs_by_engine.items()
+    }
+    filtered = []
+    for ref, row, text_structure, voice_assignment in candidates:
+        versions = records.get(str(ref), [])
+        active_engine_versions = [v for v in versions if v.get("engine") == engine]
+        matching = [v for v in active_engine_versions if nameless_version_is_current(row, v, snapshot, signatures_by_engine.get(engine))]
+        current = next((v for v in reversed(matching) if v.get("approved")), None)
+        state = "approved" if current else "review" if matching else "outdated" if active_engine_versions else "missing"
+        if status == "has_audio" and not active_engine_versions:
+            continue
+        if status in {"missing", "outdated", "review", "approved"} and state != status:
+            continue
+        filtered.append({**row, "status": state, "text_structure": text_structure,
+                         "voice_speaker_id": nameless_voice_speaker({**row, "strref": ref}, snapshot),
+                         "voice_assignment": voice_assignment,
+                         "voice_options": nameless_voice_options(row),
+                         "nameless_included": snapshot.get("nameless_response_overrides", {}).get(str(ref)) is True,
+                         "nameless_selectable": nameless_response_is_eligible({**row, "strref": ref}, snapshot),
+                         "direction": nameless_direction(snapshot, ref), "versions": [
+                             {**v, "current": nameless_version_is_current(
+                                  row, v, states_by_engine.get(v.get("engine"), snapshot), signatures_by_engine.get(v.get("engine"))),
+                              "audio_url": f"/api/nameless/audio/{ref}/{v['id']}"} for v in versions]})
     filtered.sort(key=lambda row: row["strref"])
     return filtered
 
 
 @app.get("/api/nameless/selectable-refs")
-def list_selectable_nameless_refs(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all") -> dict:
-    if status not in {"all", "missing", "has_audio", "review", "approved", "uncertain"}:
+def list_selectable_nameless_refs(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all") -> dict:
+    if status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"}:
         raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
-    rows = filtered_nameless_responses(query, speaker, dialogue, status)
-    refs = [row["strref"] for row in rows if not row["shared_with_npc"] and not row["has_tokens"] and not row.get("uncertain_context")]
+    rows = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
+    state = state_snapshot()
+    refs = [row["strref"] for row in rows if nameless_response_is_eligible(row, state)]
     return {"total": len(rows), "selectable_total": len(refs), "refs": refs}
+
+
+@app.get("/api/nameless/audio-files")
+def list_filtered_nameless_audio_files(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all") -> dict:
+    if status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"}:
+        raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
+    rows = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
+    items = [
+        {"strref": row["strref"], "version": version["id"]}
+        for row in rows
+        for version in row.get("versions", [])
+    ]
+    return {"total": len(items), "items": items}
 
 
 @app.get("/api/nameless/samples")
@@ -8378,12 +8728,22 @@ def review_nameless_audio(strref: int, version: str, payload: dict = Body(...)) 
     approved = payload.get("approved")
     if not isinstance(approved, bool) or not nameless_record_path(strref, version).is_file():
         raise HTTPException(400, "Sprawdź wersję i status zatwierdzenia.")
+    state = state_snapshot()
+    row = nameless_rows().get(strref)
+    record = next((item for item in state.get("nameless_responses", {}).get(str(strref), []) if item.get("id") == version), None)
+    if approved and (not row or not record or not nameless_response_is_eligible({**row, "strref": strref}, state)
+                     or not nameless_version_is_current(row, record, state)):
+        raise HTTPException(409, "Ta wersja używa wcześniejszego podziału tekstu lub głosu. Wygeneruj ją ponownie przed zatwierdzeniem.")
     def update(current):
         records = current.get("nameless_responses", {})
         versions = records.get(str(strref), [])
-        if not any(v["id"] == version for v in versions):
+        candidate = next((item for item in versions if item.get("id") == version), None)
+        if not candidate:
             raise HTTPException(404, "Nie znaleziono wersji.")
-        engine = next(v["engine"] for v in versions if v["id"] == version)
+        if approved and (not row or not nameless_response_is_eligible({**row, "strref": strref}, current)
+                         or not nameless_version_is_current(row, candidate, current)):
+            raise HTTPException(409, "Głos lub podział odpowiedzi zmienił się. Wygeneruj ją ponownie przed zatwierdzeniem.")
+        engine = candidate["engine"]
         return {**current, "nameless_responses": {**records, str(strref): [
             {**v, "approved": approved} if v["id"] == version else {**v, "approved": False} if approved and v["engine"] == engine else v for v in versions]}}
     update_state(update)
@@ -8404,15 +8764,19 @@ def review_nameless_audio_bulk(payload: dict = Body(...)) -> dict:
     engine = current.get("tts_engine", "voxcpm2")
     rows = nameless_rows()
     records = current.get("nameless_responses", {})
+    refs_with_current_engine_audio = {ref for ref in refs if ref in rows
+                                      and any(version.get("engine") == engine for version in records.get(str(ref), []))}
+    profile_signatures = nameless_profile_signatures(rows, current, refs_with_current_engine_audio)
     targets = []
     for ref in refs:
         row = rows.get(ref)
-        if not row or row.get("shared_with_npc") or row.get("has_tokens") or row.get("uncertain_context"):
+        if not row or not nameless_response_is_eligible({**row, "strref": ref}, current):
             continue
         versions = [version for version in records.get(str(ref), []) if version.get("engine") == engine]
         target = next((version for version in reversed(versions)
                        if isinstance(version.get("id"), str)
                        and re.fullmatch(r"[a-f0-9]{32}", version["id"])
+                       and nameless_version_is_current(row, version, current, profile_signatures)
                        and nameless_record_path(ref, version["id"]).is_file()), None)
         if target:
             targets.append((ref, target["id"]))
@@ -8422,10 +8786,16 @@ def review_nameless_audio_bulk(payload: dict = Body(...)) -> dict:
         def update(current_state):
             response_records = current_state.get("nameless_responses", {})
             updated_records = dict(response_records)
+            if current_state.get("tts_engine", "voxcpm2") != engine:
+                return current_state
+            signature_cache = nameless_profile_signatures(rows, current_state, {ref for ref, _ in targets})
             for ref, target_id in targets:
                 key = str(ref)
                 versions = response_records.get(key, [])
-                if not any(version.get("id") == target_id for version in versions):
+                row = rows.get(ref)
+                target = next((version for version in versions if version.get("id") == target_id), None)
+                if (not target or not row or not nameless_response_is_eligible({**row, "strref": ref}, current_state)
+                        or not nameless_version_is_current(row, target, current_state, signature_cache)):
                     continue
                 updated_records[key] = [
                     {**version, "approved": version.get("id") == target_id}
@@ -8451,42 +8821,72 @@ def generate_nameless_audio(strref: int, payload: dict = Body(default={})) -> di
 
 def generate_nameless_version(strref: int, cancel_event: threading.Event | None = None, run_id: str | None = None) -> dict:
     row = nameless_rows().get(strref)
-    if not row or row["shared_with_npc"] or row["has_tokens"] or row.get("uncertain_context"):
+    state = state_snapshot()
+    if not row or not nameless_response_is_eligible({**row, "strref": strref}, state):
         raise HTTPException(409, "Odpowiedź wymaga ręcznego rozstrzygnięcia kontekstu lub zmiennych.")
     try:
-        if cancel_event and cancel_event.is_set():
+        cancel_event = cancel_event or threading.Event()
+        if cancel_event.is_set():
             raise GenerationCancelled()
-        state = ensure_voice_transcript(NAMELESS_PROFILE_ID, state_snapshot())
-        profile, reference, _ = profile_reference(NAMELESS_PROFILE_ID, state)
-        if not profile or not reference:
-            raise RuntimeError("Najpierw wybierz głos Bezimiennego.")
+        segments = nameless_synthesis_segments(row, state)
+        speaker_ids = sorted({segment.get("speaker_id", NARRATOR_PROFILE_ID) for segment in segments})
+        if not speaker_ids:
+            raise RuntimeError("Tekst odpowiedzi nie zawiera fragmentu do wygenerowania.")
+        for speaker_id in speaker_ids:
+            if cancel_event.is_set():
+                raise GenerationCancelled()
+            state = ensure_voice_transcript(speaker_id, state)
         engine = state.get("tts_engine", "voxcpm2")
         if not GENERATION_LOCK.acquire(blocking=False):
             raise HTTPException(409, "Silnik audio jest zajęty.")
         try:
             model = load_selected_engine()
-            with synthesis_reference(profile, reference) as wav_path:
-                prompt, transcript = (drama3_reference(NAMELESS_PROFILE_ID, profile, state) if engine in DRAMA3_ENGINE_IDS
-                                      else hifi_prompt_reference(NAMELESS_PROFILE_ID, profile, state))
-                text = speech_text_for_speaker(row["polish"], NAMELESS_PROFILE_ID, state)
-                direction = nameless_direction(state, strref)
-                options = engine_generation_options(engine, model, text, profile, wav_path, performance_instruction=acting_instruction(direction), prompt_path=prompt, prompt_transcript=transcript)
-                audio = finish_generated_audio(tracked_generate(model, "dialogue", options, cancel_event=cancel_event), model.sample_rate)
+            with ExitStack() as references:
+                @lru_cache(maxsize=None)
+                def game_reference(key: str, archive: Path) -> Path:
+                    return references.enter_context(synthesis_reference({"kind": "game_pl", "game_resref": key}, archive))
+
+                def raise_if_cancelled() -> None:
+                    if cancel_event.is_set():
+                        raise GenerationCancelled()
+
+                dependencies = DialogueSynthesisDependencies(
+                    profile_reference=profile_reference,
+                    game_reference=game_reference,
+                    applicable_acting_direction=applicable_acting_direction,
+                    normalized_voice_controls=normalized_voice_controls,
+                    acting_instruction=acting_instruction,
+                    drama3_reference=drama3_reference,
+                    hifi_prompt_reference=hifi_prompt_reference,
+                    speech_text_for_speaker=speech_text_for_speaker,
+                    engine_generation_options=engine_generation_options,
+                    tracked_generate=tracked_generate,
+                    finish_generated_audio=finish_generated_audio,
+                    raise_if_cancelled=raise_if_cancelled,
+                    drama3_engines=DRAMA3_ENGINE_IDS,
+                    narrator_profile_id=NARRATOR_PROFILE_ID,
+                )
+                rendered = render_dialogue_line(
+                    {"id": f"nameless-{strref}", "strref": strref}, segments, model, engine,
+                    state, run_id or f"nameless-{strref}", cancel_event, dependencies,
+                )
         finally:
             GENERATION_LOCK.release()
-        if cancel_event and cancel_event.is_set():
+        if cancel_event.is_set():
             raise GenerationCancelled()
         version = uuid.uuid4().hex
         path = nameless_record_path(strref, version)
         path.parent.mkdir(parents=True, exist_ok=True)
-        sf.write(path, audio, model.sample_rate, subtype="PCM_16")
+        sf.write(path, rendered.audio, rendered.sample_rate, subtype="PCM_16")
         record = {"id": version, "run_id": run_id, "engine": engine, "approved": False, "text": row["polish"],
-                  "reference_signature": nameless_voice_signature(state), "direction": nameless_direction(state, strref)}
+                  "reference_signature": nameless_voice_signature(state),
+                  "speech_plan_signature": nameless_speech_plan_signature(row, state),
+                  "direction": nameless_direction(state, strref)}
         def append(current):
             records = current.get("nameless_responses", {})
             return {**current, "nameless_responses": {**records, str(strref): [*records.get(str(strref), []), record]}}
         update_state(append)
-        record_runtime_stats("dialogue", {"files": 1}, engine)
+        record_runtime_stats("dialogue", {"files": 1, "audio_seconds": len(rendered.audio) / rendered.sample_rate}, engine)
         return {**record, "audio_url": f"/api/nameless/audio/{strref}/{version}"}
     except (RuntimeError, ValueError, OSError) as error:
         raise HTTPException(409, str(error)) from error
@@ -8499,7 +8899,8 @@ def start_nameless_generation(payload: dict = Body(...)) -> dict:
         raise HTTPException(400, "Wybierz od 1 do 50 000 odpowiedzi.")
     refs = list(dict.fromkeys(refs))
     rows = nameless_rows()
-    if any(ref not in rows or rows[ref]["shared_with_npc"] or rows[ref]["has_tokens"] or rows[ref].get("uncertain_context") for ref in refs):
+    snapshot = state_snapshot()
+    if any(ref not in rows or not nameless_response_is_eligible({**rows[ref], "strref": ref}, snapshot) for ref in refs):
         raise HTTPException(409, "Lista zawiera odpowiedzi wymagające kontroli.")
     with JOB_LOCK:
         if project_jobs_active():
@@ -8570,15 +8971,21 @@ def export_nameless(audio_source: str = "voxcpm2"):
 
 def selected_nameless_audio(rows: dict, state: dict, audio_source: str, version_id: str | None = None) -> list:
     selected = []
-    signature = nameless_voice_signature(state) if state.get("nameless_responses") else None
+    signature_state = state if audio_source == state.get("tts_engine", "voxcpm2") else {**state, "tts_engine": audio_source}
+    references = [int(ref) for ref, versions in state.get("nameless_responses", {}).items()
+                  if str(ref).isdigit() and int(ref) in rows and any(v.get("approved") and v.get("engine") == audio_source for v in versions)]
+    profile_signatures = nameless_profile_signatures(rows, signature_state, references)
     for ref, versions in state.get("nameless_responses", {}).items():
-        row = rows.get(int(ref))
-        version = next((v for v in reversed(versions) if v.get("approved") and v.get("engine") == audio_source and (not version_id or v.get("run_id") == version_id)), None)
-        if not version or not row or row["shared_with_npc"] or row["has_tokens"] or row.get("uncertain_context") or version.get("text") != row["polish"] or version.get("reference_signature") != signature or version.get("direction", {}) != nameless_direction(state, int(ref)):
+        if not str(ref).isdigit():
             continue
-        path = nameless_record_path(int(ref), version["id"])
+        numeric_ref = int(ref)
+        row = rows.get(numeric_ref)
+        version = next((v for v in reversed(versions) if v.get("approved") and v.get("engine") == audio_source and (not version_id or v.get("run_id") == version_id)), None)
+        if not version or not row or not nameless_response_is_eligible({**row, "strref": numeric_ref}, state) or not nameless_version_is_current(row, version, signature_state, profile_signatures):
+            continue
+        path = nameless_record_path(numeric_ref, version["id"])
         if path.is_file():
-            selected.append((int(ref), path))
+            selected.append((numeric_ref, path))
     return selected
 
 
@@ -10782,11 +11189,11 @@ def update_w4a8_resource_settings(payload: dict[str, Any] = Body(...)) -> dict[s
                 set_model_status("unloading", engine_id=W4A8_ENGINE_ID)
                 release_tts_model()
                 set_model_status("unloaded", engine_id=W4A8_ENGINE_ID, loaded_at=None, device=None, last_error=None)
-            if settings["storage_mode"] == "disk_cache":
+            if settings["storage_mode"] == "disk_cache" or settings["parallel_lines"] > 1:
                 try:
                     install_w4a8_disk_patch(ROOT)
                 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
-                    raise HTTPException(status_code=409, detail=f"Nie można włączyć trybu dyskowego W4A8: {error}") from error
+                    raise HTTPException(status_code=409, detail=f"Nie można przygotować rozszerzeń W4A8: {error}") from error
             update_state(lambda current: {**current, "w4a8_resource_settings": settings})
         finally:
             GENERATION_LOCK.release()

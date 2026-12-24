@@ -41,7 +41,7 @@ def test_w4a8_resource_budget_loads_saves_and_explains_enforcement(width):
               saved.push(JSON.parse(options.body));
               return {...saved[0], ram_budget_enforced:false};
             }
-            return {vram_cache_gb:18, ram_budget_gb:32, storage_mode:'pageable_ram', disk_cache_gb:4, ram_budget_enforced:false};
+            return {vram_cache_gb:18, ram_budget_gb:35, storage_mode:'pinned_ram', disk_cache_gb:16, parallel_lines:8, ram_budget_enforced:false};
           };
           await refreshW4a8ResourceSettings();
           const initial = {
@@ -49,23 +49,33 @@ def test_w4a8_resource_budget_loads_saves_and_explains_enforcement(width):
             ram: form.elements.namedItem('ram_budget_gb').value,
             mode: form.elements.namedItem('storage_mode').value,
             diskCache: form.elements.namedItem('disk_cache_gb').value,
+            parallelLines: form.elements.namedItem('parallel_lines').value,
           };
+          const parallel = form.elements.namedItem('parallel_lines');
+          form.elements.namedItem('storage_mode').value = 'pageable_ram';
+          form.elements.namedItem('storage_mode').dispatchEvent(new Event('change', {bubbles:true}));
+          const disabledForPageableRam = parallel.disabled && parallel.value === '1';
+          form.elements.namedItem('storage_mode').value = 'pinned_ram';
+          form.elements.namedItem('storage_mode').dispatchEvent(new Event('change', {bubbles:true}));
           form.elements.namedItem('vram_cache_gb').value = '18';
           form.elements.namedItem('ram_budget_gb').value = '34';
-          form.elements.namedItem('storage_mode').value = 'pageable_ram';
+          form.elements.namedItem('storage_mode').value = 'pinned_ram';
           form.elements.namedItem('disk_cache_gb').value = '3';
+          form.elements.namedItem('parallel_lines').value = '4';
           form.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true}));
           await new Promise(resolve => setTimeout(resolve, 0));
           return {
-            initial, saved:saved[0], text:panel.innerText,
+            initial, saved:saved[0], disabledForPageableRam, text:panel.innerText,
             formWidth:form.clientWidth, formScrollWidth:form.scrollWidth,
             panelWidth:panel.clientWidth, panelScrollWidth:panel.scrollWidth,
           };
         }""")
 
-        assert result["initial"] == {"vram": "18", "ram": "32", "mode": "pageable_ram", "diskCache": "4"}
-        assert result["saved"] == {"vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram", "disk_cache_gb": 3}
+        assert result["initial"] == {"vram": "18", "ram": "35", "mode": "pinned_ram", "diskCache": "16", "parallelLines": "8"}
+        assert result["saved"] == {"vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pinned_ram", "disk_cache_gb": 3, "parallel_lines": 4}
+        assert result["disabledForPageableRam"] is True
         assert "stronic" in result["text"].lower()
+        assert "wspólnego seeda bazowego" in result["text"].lower()
         assert result["formScrollWidth"] <= result["formWidth"]
         assert result["panelScrollWidth"] <= result["panelWidth"]
         browser.close()

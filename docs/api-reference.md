@@ -72,20 +72,25 @@ Katalog lokalny obejmuje także warianty Drama 3. Wybór silnika przyjmuje ident
 
 ## Odpowiedzi Bezimiennego
 
-Widok korzysta z osobnego katalogu wyborów gracza z DLG gry. Pozycje o niepewnym rozmówcy, współdzielone z tekstem NPC albo zawierające zmienne nie są kwalifikowane do generowania i eksportu. Profil głosu i transkrypcje próbki korzystają też z ogólnych tras `/api/voices/nameless/...` opisanych niżej.
+Widok korzysta z osobnego katalogu wyborów gracza z DLG gry. Kody dialogów są łączone z zasobami DLG manifestu głosów, by pokazać rozmówcę jako kontekst. To powiązanie nie dowodzi, kto wypowiada opcję. Niepewne pozycje są domyślnie wyłączone; można je ręcznie uwzględnić po sprawdzeniu, także gdy rozmówca DLG nie został ustalony. Teksty współdzielone z NPC albo zawierające zmienne pozostają zablokowane. Profil głosu i transkrypcje próbki korzystają też z ogólnych tras `/api/voices/nameless/...` opisanych niżej.
 
 | Metoda i ścieżka | Parametry / treść | Zastosowanie |
 | --- | --- | --- |
-| `GET /api/nameless/responses` | `query`, `speaker`, `dialogue`, `status`, `offset`, `limit` | Stronicowany katalog; status to `all`, `missing`, `has_audio`, `review`, `approved` albo `uncertain`, limit 1–100 (domyślnie 50). Statusy audio odnoszą się do aktywnego silnika TTS. |
-| `GET /api/nameless/selectable-refs` | Te same filtry, bez paginacji | Zwraca kwalifikujące się StrRefy w bieżącym zakresie filtrów; `has_audio` wybiera odpowiedzi z audio aktywnego silnika. |
+| `GET /api/nameless/responses` | `query`, `speaker`, `dialogue`, `status`, `structure`, `assignment`, `offset`, `limit` | Stronicowany katalog; `structure` to `all`, `mixed`, `narration` albo `quoted`; `assignment` to `all`, `unassigned` albo `assigned` i opisuje ręczny wybór mówcy. Status to `all`, `missing`, `has_audio`, `outdated`, `review`, `approved` albo `uncertain`, limit 1–100 (domyślnie 50). `missing` nie ma zapisanej wersji aktywnego silnika, `outdated` ma zapisaną wersję z nieaktualnym tekstem/głosem/podziałem, a `has_audio` obejmuje oba stany z zapisaną wersją aktywnego silnika. `review` i `approved` dotyczą aktualnego planu głosów. |
+| `GET /api/nameless/selectable-refs` | Te same filtry, bez paginacji | Zwraca kwalifikujące się StrRefy w bieżącym zakresie filtrów; `has_audio` obejmuje także zapisane nieaktualne wersje aktywnego silnika, a `outdated` wybiera tylko nieaktualne wersje. |
+| `GET /api/nameless/audio-files` | Te same filtry, bez paginacji | Zwraca wszystkie zapisane wersje audio dla kwestii pasujących do filtrów, niezależnie od aktualnej strony. |
+| `GET /api/nameless/reviewable-refs` | Te same filtry, bez paginacji | Zwraca kwestie o niepewnym autorze lub współdzielone z NPC, które nie zawierają zmiennych; służy do grupowego ręcznego przypisania. |
+| `PUT /api/nameless/attribution` | `{"strrefs":[706,...],"include":true}`; maks. 50 000 | Grupowo uwzględnia wybrane kwestie o niepewnym autorze lub współdzielone z NPC; zmienne gry pozostają zablokowane. Zwraca liczbę zmienionych i pominiętych pozycji. |
+| `PUT /api/nameless/attribution/{strref}` | `{"include":true}` albo `false` | Ręcznie uwzględnia lub wyłącza pozycję niepewną albo współdzieloną z NPC. Teksty ze zmiennymi pozostają zablokowane. |
+| `PUT /api/nameless/voice/{strref}` | `{"speaker_id":"auto"}` albo ID głosu | Ustawia głos cytowanej wypowiedzi. Narrator zawsze czyta tekst poza cudzysłowem; cytat domyślnie czyta Bezimienny. Zmiana planu unieważnia zatwierdzenie starszej wersji. |
 | `GET /api/nameless/samples` | — | Lista próbek głosu z zasobów gry dla profilu Bezimiennego. |
 | `GET /api/nameless/summary` | — | Liczba odpowiedzi i zapisanych/zatwierdzonych odpowiedzi według każdego silnika. |
 | `PUT /api/nameless/direction/{strref}` | `intent`, `delivery`, opcjonalnie `custom_instruction` | Zapisuje emocję i sposób wykonania dla odpowiedzi. |
 | `POST /api/nameless/generate/{strref}` | — | Rozpoczyna generowanie pojedynczej odpowiedzi. |
 | `POST /api/nameless/generate` | `{"strrefs":[706, ...]}` | Rozpoczyna sekwencyjne generowanie listy odpowiedzi. Zwraca `job_id`; status i anulowanie obsługują wspólne trasy `/api/generation/{job_id}` i `/cancel`. |
 | `GET /api/nameless/audio/{strref}/{version}` | Opcjonalny nagłówek `Range` | Odtwarza konkretną zapisaną wersję audio. |
-| `PUT /api/nameless/review/{strref}/{version}` | `{"approved":true}` albo `false` | Zatwierdza lub cofa zatwierdzenie wersji. Zatwierdzenie zastępuje wcześniejszą zatwierdzoną wersję tego samego silnika dla tej odpowiedzi. |
-| `PUT /api/nameless/review` | `{"strrefs":[706,...],"approved":true}`; maks. 50 000 | Grupowo zatwierdza najnowszą istniejącą wersję audio aktywnego silnika dla zaznaczonych odpowiedzi. Zwraca liczbę zatwierdzonych i pominiętych pozycji; pomija brak audio oraz odpowiedzi wymagające kontroli. |
+| `PUT /api/nameless/review/{strref}/{version}` | `{"approved":true}` albo `false` | Zatwierdza lub cofa zatwierdzenie wersji. Nie można zatwierdzić wersji wygenerowanej według wcześniejszego podziału lub przypisania głosów. |
+| `PUT /api/nameless/review` | `{"strrefs":[706,...],"approved":true}`; maks. 50 000 | Grupowo zatwierdza najnowszą istniejącą, aktualną wersję audio aktywnego silnika dla zaznaczonych odpowiedzi. Zwraca liczbę zatwierdzonych i pominiętych pozycji. |
 | `DELETE /api/nameless/audio` | `{"items":[{"strref":706,"version":"<32 znaki hex>"}]}`; 1–250 pozycji | Usuwa wskazane wygenerowane wersje; nie usuwa źródłowych nagrań z gry. Blokowane podczas aktywnych zadań projektu. |
 | `GET /api/nameless/export` | `audio_source` — identyfikator silnika | Pobiera osobny ZIP WeiDU z aktualnymi, zatwierdzonymi wersjami wybranego silnika. |
 
@@ -195,14 +200,14 @@ Dozwolone stany zadania obejmują `queued`, `running`, `cancelling` oraz stany k
 
 | Metoda i ścieżka | Zastosowanie |
 | --- | --- |
-| `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. Parametr `audio_source` wybiera źródło audio. |
-| `GET /api/package/readiness/progress` | Strumieniowo zwraca postęp sprawdzania gotowości dla wybranego źródła audio. |
+| `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. `audio_source` wybiera źródło audio, a `include_weidu_exe` określa, czy wymagany jest lokalny instalator. |
+| `GET /api/package/readiness/progress` | Strumieniowo zwraca postęp sprawdzania gotowości dla wybranego źródła audio i ustawienia instalatora. |
 | `GET /api/package/releases` | Zwraca lokalną historię pełnych wydań i aktualizacji. |
 | `POST /api/package/build` | Rozpoczyna budowanie wersjonowanego wydania, jeżeli `ready=true`; zwraca `job_id` i `total`. |
 | `GET /api/package/build/{job_id}` | Zwraca etap, licznik, bieżący STRREF i ostatnie do 80 zdarzeń kompilacji; po ukończeniu także adres pobrania i SHA-256. |
 | `GET /api/package/download/{filename}` | Pobiera ukończony ZIP z katalogu paczek. Nazwa musi pasować do wzorca generowanego przez aplikację. |
 
-`POST /api/package/build` przyjmuje JSON `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Opis zmian","audio_source":"active","nameless_preview":false}`. Źródło może być `active`, identyfikatorem silnika albo `silnik:identyfikator_wersji` z katalogu wersji. `nameless_preview:true` dodaje eksperymentalny patch głośniczków UI gry i wymaga aktualnych zatwierdzonych odpowiedzi Bezimiennego dla tego źródła. Gotowość jest sprawdzana dla wybranego źródła. `version` musi być semver `X.Y.Z`; dla `release_type="update"` wymagane jest istniejące `base_release_id`, a numer nowej wersji musi być wyższy od bazowego. Aktualizacja jest pełnym, samodzielnym instalatorem, nie deltą. Historia i archiwa pozostają lokalnie w `generated/packages/`; każdy ZIP zawiera `PST_PL_Voices/release-manifest.json` z metadanymi i sumami SHA-256. Kompilacja nigdy nie instaluje plików do katalogu gry.
+`POST /api/package/build` przyjmuje JSON `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Opis zmian","audio_source":"active","nameless_preview":false,"include_weidu_exe":false}`. Źródło może być `active`, identyfikatorem silnika albo `silnik:identyfikator_wersji` z katalogu wersji. `nameless_preview:true` dodaje eksperymentalny patch głośniczków UI gry i wymaga aktualnych zatwierdzonych odpowiedzi Bezimiennego dla tego źródła. `include_weidu_exe` domyślnie wynosi `true`; wartość `false` pomija instalator EXE i tworzy README z krokami instalacji oraz oficjalnym linkiem do WeiDU. Gotowość jest sprawdzana dla wybranego źródła i wariantu instalatora. `version` musi być semver `X.Y.Z`; dla `release_type="update"` wymagane jest istniejące `base_release_id`, a numer nowej wersji musi być wyższy od bazowego. Aktualizacja jest pełną paczką, nie deltą. Historia i archiwa pozostają lokalnie w `generated/packages/`; każdy ZIP zawiera `PST_PL_Voices/release-manifest.json` z metadanymi i sumami SHA-256. Kompilacja nigdy nie instaluje plików do katalogu gry.
 
 ## Przykłady PowerShell
 

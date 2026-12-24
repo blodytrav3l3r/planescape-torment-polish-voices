@@ -71,19 +71,25 @@ The API serves the local interface and development tools. Examples assume the se
 
 ## Nameless One responses
 
-This view uses a separate catalog of player choices parsed from game DLG files. Responses with uncertain speaker context, text shared with an NPC, or variables are excluded from synthesis and export until resolved. The voice profile and reference transcripts also use the general `/api/voices/nameless/...` routes documented below.
+This view uses a separate catalog of player choices parsed from game DLG files. Dialogue codes are linked to DLG resources from the voice manifest to show the conversation partner as context, not as proof of who speaks the selected option. Uncertain replies remain excluded by default; a user can explicitly include one after review when a context match exists. Text shared with an NPC or containing variables remains blocked. The voice profile and reference transcripts also use the general `/api/voices/nameless/...` routes documented below.
 
 | Method and path | Parameters / body | Purpose |
 | --- | --- | --- |
-| `GET /api/nameless/responses` | `query`, `speaker`, `dialogue`, `status`, `offset`, `limit` | Paginated catalog; status is `all`, `missing`, `review`, `approved` or `uncertain`, limit 1–100 (default 50). Audio status refers to the active TTS engine. |
-| `GET /api/nameless/selectable-refs` | Same filters, without pagination | Returns StrRefs eligible for generation under the current filters. |
+| `GET /api/nameless/responses` | `query`, `speaker`, `dialogue`, `status`, `structure`, `assignment`, `offset`, `limit` | Paginated catalog; `structure` is `all`, `mixed`, `narration` or `quoted`; `assignment` is `all`, `unassigned` or `assigned` for manual speaker choices. Status is `all`, `missing`, `has_audio`, `outdated`, `review`, `approved` or `uncertain`, limit 1–100 (default 50). `missing` has no saved version for the active engine; `outdated` has a saved version with stale text/voice/routing; `has_audio` includes both states when an active-engine version is saved. `review` and `approved` refer to the current voice plan. |
+| `GET /api/nameless/selectable-refs` | Same filters, without pagination | Returns eligible StrRefs under the current filters; `has_audio` also includes saved outdated versions from the active engine, while `outdated` selects only stale versions. |
+| `GET /api/nameless/audio-files` | Same filters, without pagination | Returns every saved audio version for responses matching the filters, regardless of the current page. |
+| `GET /api/nameless/reviewable-refs` | Same filters, without pagination | Returns uncertain replies or replies shared with an NPC that contain no variables, for bulk manual attribution. |
+| `PUT /api/nameless/attribution` | `{"strrefs":[706,...],"include":true}`; max. 50,000 | Bulk includes selected uncertain or NPC-shared replies; game variables remain blocked. Returns updated/skipped counts. |
+| `PUT /api/nameless/attribution/{strref}` | `{"include":true}` or `false` | Manually includes or excludes an uncertain or NPC-shared reply. Game variables remain blocked. |
+| `PUT /api/nameless/voice/{strref}` | `{"speaker_id":"auto"}` or a voice ID | Sets the voice for quoted speech. The Narrator always reads text outside quotation marks; quoted speech defaults to the Nameless One. Changing the plan invalidates approval of older audio. |
 | `GET /api/nameless/samples` | — | Game voice samples available for the Nameless One profile. |
 | `GET /api/nameless/summary` | — | Response totals and generated/approved counts by engine. |
 | `PUT /api/nameless/direction/{strref}` | `intent`, `delivery`, optional `custom_instruction` | Saves per-response emotion and delivery direction. |
 | `POST /api/nameless/generate/{strref}` | — | Starts generation for one response. |
 | `POST /api/nameless/generate` | `{"strrefs":[706, ...]}` | Starts sequential generation for a list. Returns `job_id`; common `/api/generation/{job_id}` and `/cancel` routes provide progress and cancellation. |
 | `GET /api/nameless/audio/{strref}/{version}` | Optional `Range` header | Plays one saved audio version. |
-| `PUT /api/nameless/review/{strref}/{version}` | `{"approved":true}` or `false` | Approves or revokes a version. Approval replaces the previously approved version for that response and engine. |
+| `PUT /api/nameless/review/{strref}/{version}` | `{"approved":true}` or `false` | Approves or revokes a version. A version from an older voice routing plan cannot be approved. |
+| `PUT /api/nameless/review` | `{"strrefs":[706,...],"approved":true}`; max. 50,000 | Bulk approves the newest current version for the active engine for selected responses and returns updated/skipped counts. |
 | `DELETE /api/nameless/audio` | `{"items":[{"strref":706,"version":"<32 hex chars>"}]}`; 1–250 items | Removes selected generated versions; game source recordings remain untouched. Blocked while project jobs are active. |
 | `GET /api/nameless/export` | `audio_source` engine ID | Downloads a standalone WeiDU ZIP with current approved versions for the selected engine. |
 
@@ -183,9 +189,8 @@ States include queued, running, cancelling, completed, completed_with_errors, fa
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/package/readiness` | Returns readiness, included/excluded counts and blocker codes. `audio_source` selects the audio source. |
-| `GET /api/package/readiness/progress` | Streams readiness progress for the selected audio source. |
-| `GET /api/package/readiness/progress` | Streams readiness progress for the selected audio source. |
+| `GET /api/package/readiness` | Returns readiness, included/excluded counts and blocker codes. `audio_source` selects audio; `include_weidu_exe` controls whether local WeiDU is required. |
+| `GET /api/package/readiness/progress` | Streams readiness progress for the selected audio source and installer option. |
 | `GET /api/package/releases` | Local full-release and update history. |
 | `GET /api/package/jobs` | Lists package jobs. |
 | `POST /api/package/build` | Starts a versioned build when ready. Returns job ID and total. |
@@ -194,7 +199,7 @@ States include queued, running, cancelling, completed, completed_with_errors, fa
 | `DELETE /api/package/build/{job_id}` | Removes an eligible terminal job. |
 | `GET /api/package/download/{filename}` | Downloads a completed ZIP using an application-generated filename. |
 
-Build JSON example: `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Changes","audio_source":"active","nameless_preview":false}`. The source can be active, an engine ID, or `engine:version_id` from the model catalog. `nameless_preview:true` includes the experimental in-game speaker-preview patch and requires eligible, approved Nameless One audio for the selected source. Readiness is evaluated for that source. Approved model audio must match the current text. Versions use X.Y.Z. Updates require an existing base_release_id and a higher version. An update is a complete standalone installer. Archives and history remain in `generated/packages/`. Each ZIP contains `PST_PL_Voices/release-manifest.json` with metadata and SHA-256 checksums. Building never installs files into the game.
+Build JSON example: `{"version":"1.2.3","release_type":"full","base_release_id":null,"notes":"Changes","audio_source":"active","nameless_preview":false,"include_weidu_exe":false}`. The source can be active, an engine ID, or `engine:version_id` from the model catalog. `nameless_preview:true` includes the experimental in-game speaker-preview patch and requires eligible, approved Nameless One audio for the selected source. `include_weidu_exe` defaults to `true`; set it to `false` to omit the executable and include WeiDU installation instructions and the official download link in README. Readiness is evaluated for the selected source and installer option. Approved model audio must match the current text. Versions use X.Y.Z. Updates require an existing base_release_id and a higher version. An update is a complete package, not a delta. Archives and history remain in `generated/packages/`. Each ZIP contains `PST_PL_Voices/release-manifest.json` with metadata and SHA-256 checksums. Building never installs files into the game.
 
 ## PowerShell examples
 

@@ -77,25 +77,59 @@ def test_nameless_review_and_export_only_approved_selected_engine(monkeypatch, t
 
 
 def test_nameless_has_audio_filter_includes_review_and_approved(monkeypatch):
-    monkeypatch.setattr(server, "STATE", {"tts_engine": "voxcpm2", "nameless_responses": {
+    state = {"tts_engine": "voxcpm2", "voice_profiles": {}, "nameless_responses": {
         "1": [{"id": "a" * 32, "engine": "voxcpm2", "approved": False}],
         "2": [{"id": "b" * 32, "engine": "voxcpm2", "approved": True}],
         "3": [{"id": "c" * 32, "engine": "drama3-q4", "approved": True}],
-    }})
-    monkeypatch.setattr(server, "nameless_rows", lambda: {
+        "4": [{"id": "d" * 32, "engine": "voxcpm2", "approved": True, "text": "older text"}],
+    }}
+    rows = {
         ref: {"strref": ref, "polish": "PL", "english": "EN", "contexts": [],
               "shared_with_npc": False, "has_tokens": False}
-        for ref in (1, 2, 3, 4)
-    })
+        for ref in (1, 2, 3, 4, 5)
+    }
+    for ref, versions in ((1, state["nameless_responses"]["1"]), (2, state["nameless_responses"]["2"])):
+        for version in versions:
+            version["text"] = rows[ref]["polish"]
+            version["speech_plan_signature"] = server.nameless_speech_plan_signature(rows[ref], state)
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "nameless_rows", lambda: rows)
     client = TestClient(server.app, base_url="http://127.0.0.1:8765")
 
     response = client.get("/api/nameless/responses?status=has_audio")
 
     assert response.status_code == 200
-    assert [row["strref"] for row in response.json()["items"]] == [1, 2]
+    assert [row["strref"] for row in response.json()["items"]] == [1, 2, 4]
+    assert [row["strref"] for row in client.get("/api/nameless/responses?status=missing").json()["items"]] == [3, 5]
+    assert [row["strref"] for row in client.get("/api/nameless/responses?status=outdated").json()["items"]] == [4]
+    assert [row["strref"] for row in client.get("/api/nameless/responses?status=has_audio").json()["items"]] == [1, 2, 4]
     selectable = client.get("/api/nameless/selectable-refs?status=has_audio")
     assert selectable.status_code == 200
-    assert selectable.json()["refs"] == [1, 2]
+    assert selectable.json()["refs"] == [1, 2, 4]
+    outdated_selectable = client.get("/api/nameless/selectable-refs?status=outdated")
+    assert outdated_selectable.json()["refs"] == [4]
+
+
+def test_nameless_audio_file_selection_returns_every_version_for_filtered_responses(monkeypatch):
+    versions = [{"id": "a" * 32}, {"id": "b" * 32}]
+    rows = [
+        {"strref": 42, "versions": versions},
+        {"strref": 43, "versions": [{"id": "c" * 32}]},
+    ]
+    monkeypatch.setattr(server, "filtered_nameless_responses", lambda query, speaker, dialogue, status, structure, assignment: rows if structure == "quoted" and status == "has_audio" else [])
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/nameless/audio-files?status=has_audio&structure=quoted")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "total": 3,
+        "items": [
+            {"strref": 42, "version": "a" * 32},
+            {"strref": 42, "version": "b" * 32},
+            {"strref": 43, "version": "c" * 32},
+        ],
+    }
 
 
 def test_nameless_bulk_review_approves_latest_active_engine_audio(monkeypatch, tmp_path):
@@ -134,6 +168,72 @@ def test_nameless_shared_or_variable_text_cannot_generate(monkeypatch):
     assert client.post("/api/nameless/generate/42", headers={"Origin": "http://127.0.0.1:8765"}).status_code == 409
 
 
+def test_reviewable_response_requires_explicit_attribution_before_selection(monkeypatch, tmp_path):
+    state = {"voice_profiles": {}, "nameless_response_overrides": {}}
+    rows = {
+        42: {"strref": 42, "shared_with_npc": False, "has_tokens": False, "uncertain_context": True,
+             "dialogue_context_speakers": ["Athug"]},
+        43: {"strref": 43, "shared_with_npc": True, "has_tokens": False, "uncertain_context": False,
+             "dialogue_context_speakers": ["Athug"]},
+        44: {"strref": 44, "shared_with_npc": False, "has_tokens": True, "uncertain_context": True,
+             "dialogue_context_speakers": ["Athug"]},
+    }
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(server, "nameless_rows", lambda: rows)
+    monkeypatch.setattr(server, "update_state", lambda fn: state.update(fn(state)) or state)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    assert client.get("/api/nameless/selectable-refs").json()["refs"] == []
+    response = client.put("/api/nameless/attribution/42", json={"include": True}, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"strref": 42, "included": True, "context_speakers": ["Athug"]}
+    assert client.get("/api/nameless/selectable-refs").json()["refs"] == [42]
+    shared = client.put("/api/nameless/attribution/43", json={"include": True}, headers=headers)
+    assert shared.status_code == 200
+    assert client.get("/api/nameless/selectable-refs").json()["refs"] == [42, 43]
+    assert client.put("/api/nameless/attribution/44", json={"include": True}, headers=headers).status_code == 409
+
+
+def test_nameless_reviewable_refs_and_bulk_attribution_respect_current_filters(monkeypatch):
+    refs = [
+        {"strref": 42, "uncertain_context": True, "shared_with_npc": False, "has_tokens": False},
+        {"strref": 43, "uncertain_context": False, "shared_with_npc": True, "has_tokens": False},
+        {"strref": 44, "uncertain_context": True, "shared_with_npc": False, "has_tokens": True},
+    ]
+    state = {"nameless_response_overrides": {}}
+    monkeypatch.setattr(server, "filtered_nameless_responses", lambda query, speaker, dialogue, status, structure, assignment: refs if status == "uncertain" else [])
+    monkeypatch.setattr(server, "nameless_rows", lambda: {row["strref"]: row for row in refs})
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "update_state", lambda fn: state.update(fn(state)) or state)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    selected = client.get("/api/nameless/reviewable-refs?status=uncertain")
+    updated = client.put("/api/nameless/attribution", json={"strrefs": [42, 43, 44], "include": True},
+                         headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert selected.status_code == 200
+    assert selected.json() == {"total": 2, "refs": [42, 43]}
+    assert updated.status_code == 200
+    assert updated.json() == {"updated": 2, "skipped": 1, "included": True}
+    assert state["nameless_response_overrides"] == {"42": True, "43": True}
+
+
+def test_nameless_dialogue_context_mapping_uses_voice_manifest_resources(monkeypatch):
+    catalog = {42: {"strref": 42, "contexts": [{"dialogue": "ATHUG", "speakers": []}],
+                    "shared_with_npc": False, "has_tokens": False, "uncertain_context": True}}
+    monkeypatch.setattr(server.player_responses, "catalog_for_root", lambda _: catalog)
+    monkeypatch.setattr(server, "NAMELESS_DIALOGUE_RESOURCE_SPEAKERS", {"DATHUG": {"Athug"}})
+
+    row = server.nameless_rows()[42]
+
+    assert row["dialogue_context_speakers"] == ["Athug"]
+    assert row["contexts"][0]["mapped_speakers"] == ["Athug"]
+    assert row["uncertain_context"] is True
+
+
 def test_dialogue_choices_preserve_condition_and_target():
     condition = b'Global("x","GLOBAL",1)'
     data = bytearray(56 + 16 + 32 + 8 + len(condition))
@@ -168,9 +268,10 @@ def test_nameless_export_omits_changed_voice_and_text(monkeypatch, tmp_path):
 
 
 def test_nameless_generation_saves_separate_unapproved_version(monkeypatch, tmp_path):
-    row = {"strref": 42, "polish": "Witaj.", "shared_with_npc": False, "has_tokens": False}
+    row = {"strref": 42, "polish": "Witaj.", "shared_with_npc": False, "has_tokens": False,
+           "uncertain_context": True, "dialogue_context_speakers": ["Athug"]}
     profile = {"kind": "upload", "transcript": "Próbka.", "reference_language": "pl"}
-    state = {"voice_profiles": {"nameless": profile}, "tts_engine": "voxcpm2"}
+    state = {"voice_profiles": {"nameless": profile}, "tts_engine": "voxcpm2", "nameless_response_overrides": {"42": True}}
     reference = tmp_path / "reference.wav"
     reference.write_bytes(b"reference")
     monkeypatch.setattr(server, "STATE", state)
@@ -203,8 +304,9 @@ def test_nameless_direction_is_validated_and_persisted(monkeypatch, tmp_path):
 
 def test_nameless_export_respects_selected_run(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
-    row = {"polish": "Witaj.", "shared_with_npc": False, "has_tokens": False}
-    state = {"voice_profiles": {}}
+    row = {"polish": "Witaj.", "shared_with_npc": False, "has_tokens": False,
+           "uncertain_context": True, "dialogue_context_speakers": ["Athug"]}
+    state = {"voice_profiles": {}, "nameless_response_overrides": {"42": True}}
     signature = server.nameless_voice_signature(state)
     state["nameless_responses"] = {"42": [{"id": "a" * 32, "run_id": "b" * 32, "engine": "voxcpm2",
                                            "approved": True, "text": "Witaj.", "reference_signature": signature}]}

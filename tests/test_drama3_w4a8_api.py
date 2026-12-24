@@ -109,13 +109,56 @@ def test_w4a8_resource_budget_settings_are_persisted_and_explain_ram_limit(monke
     assert initial.json()["vram_cache_gb"] == 18
     assert initial.json()["ram_budget_gb"] == 32
     assert initial.json()["storage_mode"] == "pageable_ram"
+    assert initial.json()["parallel_lines"] == 1
     assert initial.json()["ram_budget_enforced"] is False
     assert updated.status_code == 200
     assert updated.json()["ram_budget_gb"] == 34
+    assert updated.json()["parallel_lines"] == 1
     assert server.state_snapshot()["w4a8_resource_settings"] == {
-        "vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram", "disk_cache_gb": 4,
+        "vram_cache_gb": 18, "ram_budget_gb": 34, "storage_mode": "pageable_ram", "disk_cache_gb": 16,
+        "parallel_lines": 1,
     }
     assert '"ram_budget_gb": 34' in (tmp_path / "state.json").read_text(encoding="utf-8")
+
+
+def test_w4a8_parallel_line_setting_is_saved_by_resource_api(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "install_w4a8_disk_patch", lambda _root: None)
+    monkeypatch.setattr(server, "STATE", {**server.state_snapshot(), "w4a8_resource_settings": {
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram", "disk_cache_gb": 4,
+    }})
+    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.put("/api/drama3/w4a8/resources", json={
+        "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pinned_ram", "disk_cache_gb": 4,
+        "parallel_lines": 4,
+    })
+
+    assert response.status_code == 200
+    assert response.json()["parallel_lines"] == 4
+    assert server.state_snapshot()["w4a8_resource_settings"]["parallel_lines"] == 4
+
+
+def test_w4a8_resource_api_uses_benchmarked_defaults_when_no_settings_are_saved(monkeypatch):
+    state = {key: value for key, value in server.state_snapshot().items() if key != "w4a8_resource_settings"}
+    monkeypatch.setattr(server, "STATE", state)
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    response = client.get("/api/drama3/w4a8/resources")
+
+    assert response.status_code == 200
+    settings = response.json()
+    assert {key: settings[key] for key in (
+        "vram_cache_gb", "ram_budget_gb", "storage_mode", "disk_cache_gb", "parallel_lines",
+    )} == {
+        "vram_cache_gb": 18,
+        "ram_budget_gb": 35,
+        "storage_mode": "pinned_ram",
+        "disk_cache_gb": 16,
+        "parallel_lines": 8,
+    }
+    assert settings["ram_budget_enforced"] is False
+    assert settings["disk_cache_enforced"] is False
 
 
 def test_w4a8_disk_cache_mode_persists_bounded_ram_cache_budget(monkeypatch, tmp_path):
@@ -189,7 +232,26 @@ def test_w4a8_resource_settings_migrate_legacy_disk_mmap_state():
         "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "disk_mmap",
     })
 
-    assert settings == {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pageable_ram", "disk_cache_gb": 4}
+    assert settings == {"vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "pageable_ram", "disk_cache_gb": 16,
+                        "parallel_lines": 1}
+
+
+@pytest.mark.parametrize("parallel_lines", [1, 2, 4, 8])
+def test_w4a8_parallel_line_setting_accepts_supported_widths(parallel_lines):
+    settings = w4a8_runtime.normalize_w4a8_resource_settings({"parallel_lines": parallel_lines})
+
+    assert settings["parallel_lines"] == parallel_lines
+
+
+@pytest.mark.parametrize("parallel_lines", [0, 3, 9, True, "4"])
+def test_w4a8_parallel_line_setting_rejects_unsupported_widths(parallel_lines):
+    with pytest.raises(ValueError):
+        w4a8_runtime.normalize_w4a8_resource_settings({"parallel_lines": parallel_lines})
+
+
+def test_w4a8_parallel_decoding_requires_pinned_ram():
+    with pytest.raises(ValueError, match="przypiętych ekspertów"):
+        w4a8_runtime.normalize_w4a8_resource_settings({"storage_mode": "pageable_ram", "parallel_lines": 2})
 
 
 def test_w4a8_resource_settings_are_passed_to_runtime_loader(monkeypatch):
@@ -356,6 +418,56 @@ def test_w4a8_prompt_shares_loader_codec_and_reference_between_lines(tmp_path, m
     assert set(output_prefixes) == {"line-1", "line-2"}
 
 
+def test_w4a8_parallel_prompt_decodes_lines_together_and_saves_separate_outputs(tmp_path, monkeypatch):
+    comfy = tmp_path / "ComfyUI"
+    (comfy / "input").mkdir(parents=True)
+    reference = tmp_path / "voice.wav"
+    reference.write_bytes(b"mock wav")
+    adapter = Drama3W4A8Adapter(tmp_path, resource_settings={"parallel_lines": 2})
+    monkeypatch.setattr(adapter, "paths", {"comfy": comfy})
+    requests = [
+        {"line_id": f"STRREF-{index}", "seed": index + 10, "segments": [{
+            "speaker_id": f"speaker-{index}", "text": f"Kwestia {index}.", "reference_audio": str(reference),
+            "reference_text": "Próbka testowa.",
+        }]} for index in range(2)
+    ]
+
+    prompt, save_nodes, output_prefixes = adapter._build_prompt(requests)
+
+    speed_id, speed = next((node_id, node) for node_id, node in prompt.items()
+                           if node["class_type"] == "Drama3SpeedOptions")
+    generate = next(node for node in prompt.values() if node["class_type"] == "Drama3Generate")
+    assert speed["inputs"]["lines_at_once"] == 2
+    assert generate["inputs"]["model"] == [speed_id, 0]
+    assert generate["inputs"]["seed"] == 10
+    assert sum(node["class_type"] == "Drama3Generate" for node in prompt.values()) == 1
+    assert sum(node["class_type"] == "Drama3SelectTakeGroup" for node in prompt.values()) == 1
+    assert sum(node["class_type"] == "SaveAudio" for node in prompt.values()) == 2
+    decode_outputs = {node["inputs"]["codes"][1] for node in prompt.values()
+                      if node["class_type"] == "Drama3Decode"}
+    assert decode_outputs == {0, 1}
+    assert set(save_nodes) == {"STRREF-0", "STRREF-1"}
+    assert set(output_prefixes) == {"STRREF-0", "STRREF-1"}
+
+
+def test_w4a8_parallel_prompt_falls_back_for_multispeaker_lines(tmp_path, monkeypatch):
+    comfy = tmp_path / "ComfyUI"
+    (comfy / "input").mkdir(parents=True)
+    reference = tmp_path / "voice.wav"
+    reference.write_bytes(b"mock wav")
+    adapter = Drama3W4A8Adapter(tmp_path, resource_settings={"parallel_lines": 2})
+    monkeypatch.setattr(adapter, "paths", {"comfy": comfy})
+    segment = {"speaker_id": "speaker", "text": "Tekst.", "reference_audio": str(reference),
+               "reference_text": "Próbka testowa."}
+    requests = [{"line_id": f"STRREF-{index}", "segments": [segment, {**segment, "speaker_id": "other"}]}
+                for index in range(2)]
+
+    prompt, _save_nodes, _output_prefixes = adapter._build_prompt(requests)
+
+    assert not any(node["class_type"] == "Drama3SpeedOptions" for node in prompt.values())
+    assert sum(node["class_type"] == "Drama3Generate" for node in prompt.values()) == 2
+
+
 def test_w4a8_disk_mode_passes_disk_cache_settings_to_loader(tmp_path):
     adapter = Drama3W4A8Adapter(tmp_path, resource_settings={
         "vram_cache_gb": 18, "ram_budget_gb": 32, "storage_mode": "disk_cache", "disk_cache_gb": 3,
@@ -371,7 +483,7 @@ def test_w4a8_disk_mode_passes_disk_cache_settings_to_loader(tmp_path):
 
 def test_w4a8_batches_four_real_lines_in_one_workflow_and_maps_each_output(monkeypatch, tmp_path):
     assert w4a8_runtime.MAX_PROMPT_LINES == 4
-    adapter = Drama3W4A8Adapter(tmp_path)
+    adapter = Drama3W4A8Adapter(tmp_path, resource_settings={"parallel_lines": 1})
     requests = [{"line_id": f"STRREF-{index}", "segments": []} for index in range(4)]
     submitted = []
     started = []
@@ -646,7 +758,7 @@ def test_w4a8_inspection_reports_incremental_loading_stages(tmp_path):
 
 
 def test_w4a8_startup_emits_heartbeat_while_process_waits_for_api(tmp_path, monkeypatch):
-    adapter = Drama3W4A8Adapter(tmp_path)
+    adapter = Drama3W4A8Adapter(tmp_path, resource_settings={"parallel_lines": 1})
     events = []
 
     class Process:

@@ -154,7 +154,7 @@ index e2efce9..808211d 100644
              self.sync_free = False
              self.cpu_experts = False
 diff --git a/nodes.py b/nodes.py
-index 22f85ad..2e2c4d6 100644
+index 22f85ad..1f7a70c 100644
 --- a/nodes.py
 +++ b/nodes.py
 @@ -98,19 +98,24 @@ class Drama3Loader(io.ComfyNode):
@@ -184,3 +184,55 @@ index 22f85ad..2e2c4d6 100644
  
  
  class Drama3CodecLoader(io.ComfyNode):
+@@ -499,6 +504,42 @@ class Drama3SpeedOptions(io.ComfyNode):
+         return io.NodeOutput(model)
+ 
+ 
++class Drama3SelectTakeGroup(io.ComfyNode):
++    @classmethod
++    def define_schema(cls):
++        return io.Schema(
++            node_id="Drama3SelectTakeGroup",
++            display_name="Drama 3 Select Take Group",
++            category="audio/drama3",
++            inputs=[Drama3Codes.Input("codes"), io.String.Input("group_sizes")],
++            outputs=[Drama3Codes.Output(id=f"group{index}") for index in range(8)],
++        )
++
++    @classmethod
++    def execute(cls, codes, group_sizes):
++        try:
++            sizes = json.loads(group_sizes)
++        except (TypeError, json.JSONDecodeError) as error:
++            raise ValueError("Invalid Drama 3 take group sizes") from error
++        takes = codes.get("takes")
++        if (not isinstance(sizes, list) or not sizes or len(sizes) > 8
++                or any(isinstance(size, bool) or not isinstance(size, int) or size < 1 for size in sizes)
++                or not isinstance(takes, list) or sum(sizes) != len(takes)):
++            raise ValueError("Drama 3 take groups do not match generated takes")
++        groups, take_start, frame_start = [], 0, 0
++        for size in sizes:
++            frame_end = frame_start + sum(takes[take_start:take_start + size])
++            lines = [{**line, "chunk": line["chunk"] - take_start,
++                      "start": line["start"] - frame_start, "end": line["end"] - frame_start}
++                     for line in codes.get("lines", []) if take_start <= line.get("chunk", -1) < take_start + size]
++            groups.append({"codes": codes["codes"][..., frame_start:frame_end].contiguous(),
++                           "lines": lines, "takes": takes[take_start:take_start + size]})
++            take_start += size
++            frame_start = frame_end
++        empty = {"codes": codes["codes"][..., :0].contiguous(), "lines": [], "takes": []}
++        return io.NodeOutput(*(groups + [empty.copy() for _ in range(8 - len(groups))]))
++
++
+ class Drama3SaveCodes(io.ComfyNode):
+     @classmethod
+     def define_schema(cls):
+@@ -702,7 +743,7 @@ class Qwen3ASRTranscribe(io.ComfyNode):
+ 
+ class Drama3Extension(ComfyExtension):
+     async def get_node_list(self) -> list[type[io.ComfyNode]]:
+-        return [Drama3Loader, Drama3CodecLoader, Drama3LoadReferenceAudio, Drama3EncodeVoice, Drama3SaveVoice, Drama3LoadVoice, Drama3Generate, Drama3SpeedOptions, Drama3SaveCodes,
++        return [Drama3Loader, Drama3CodecLoader, Drama3LoadReferenceAudio, Drama3EncodeVoice, Drama3SaveVoice, Drama3LoadVoice, Drama3Generate, Drama3SpeedOptions, Drama3SelectTakeGroup, Drama3SaveCodes,
+                 Drama3LoadCodes, Drama3Decode, Drama3Editor,
+                 Qwen3ASRLoader, Qwen3ASRTranscribe]
+ 
