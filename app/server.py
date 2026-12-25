@@ -177,6 +177,8 @@ ACTING_DELIVERY_INSTRUCTIONS = {
 PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
 NAMELESS_PROFILE_ID = "nameless"
+# This shared STRREF belongs to the NPC line (HB2894V), not a player response.
+NPC_OWNED_NAMELESS_STRREFS = frozenset({2894})
 VOICE_PIPELINE_VERSION = "quoted-roles-clean-text-v3-chunked"
 LOGGER = logging.getLogger(__name__)
 LOGGER.setLevel(logging.INFO)
@@ -8309,12 +8311,23 @@ def nameless_rows() -> dict[int, dict]:
 
 
 def nameless_response_is_eligible(row: dict, state: dict) -> bool:
+    if is_npc_owned_nameless_strref(row.get("strref")):
+        return False
     if row.get("has_tokens"):
         return False
     if not (row.get("shared_with_npc") or row.get("uncertain_context")):
         return True
     ref = str(row.get("strref", ""))
     return state.get("nameless_response_overrides", {}).get(ref) is True
+
+
+def is_npc_owned_nameless_strref(strref: Any) -> bool:
+    if strref is None:
+        return False
+    try:
+        return int(strref) in NPC_OWNED_NAMELESS_STRREFS
+    except (TypeError, ValueError):
+        return False
 
 
 def nameless_text_structure(row: dict) -> str:
@@ -8452,6 +8465,8 @@ def set_nameless_response_attribution(strref: int, payload: dict = Body(...)) ->
     row = nameless_rows().get(strref)
     if not row:
         raise HTTPException(404, "Nie znaleziono odpowiedzi.")
+    if is_npc_owned_nameless_strref(strref):
+        raise HTTPException(409, "Ta kwestia należy do postaci NPC i nie może być przypisana Bezimiennemu.")
     if row.get("has_tokens") or not (row.get("shared_with_npc") or row.get("uncertain_context")):
         raise HTTPException(409, "Ta kwestia nie kwalifikuje się do ręcznego przypisania.")
     def update(current):
@@ -8473,6 +8488,7 @@ def list_reviewable_nameless_refs(query: str = "", speaker: str = "", dialogue: 
     rows = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
     refs = [row["strref"] for row in rows
             if (row.get("uncertain_context") or row.get("shared_with_npc")) and not row.get("has_tokens")
+            and not is_npc_owned_nameless_strref(row.get("strref"))
             and snapshot.get("nameless_response_overrides", {}).get(str(row["strref"])) is not True]
     return {"total": len(refs), "refs": refs}
 
@@ -8487,7 +8503,7 @@ def set_nameless_response_attribution_bulk(payload: dict = Body(...)) -> dict:
     rows = nameless_rows()
     eligible = [ref for ref in dict.fromkeys(refs)
                 if ref in rows and (rows[ref].get("uncertain_context") or rows[ref].get("shared_with_npc"))
-                and not rows[ref].get("has_tokens")]
+                and not rows[ref].get("has_tokens") and not is_npc_owned_nameless_strref(ref)]
     def update(current):
         overrides = dict(current.get("nameless_response_overrides", {}))
         for ref in eligible:

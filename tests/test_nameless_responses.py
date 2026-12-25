@@ -315,3 +315,33 @@ def test_nameless_export_respects_selected_run(monkeypatch, tmp_path):
     path.write_bytes(b"audio")
     assert server.selected_nameless_audio({42: row}, state, "voxcpm2", "b" * 32) == [(42, path)]
     assert server.selected_nameless_audio({42: row}, state, "voxcpm2", "c" * 32) == []
+
+
+def test_nameless_export_leaves_npc_owned_strref_2894_to_npc_component(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
+    row = {"strref": 2894, "polish": "Grzmiący głos odbija się echem.",
+           "shared_with_npc": True, "has_tokens": False, "uncertain_context": False}
+    state = {"voice_profiles": {}, "nameless_response_overrides": {"2894": True}}
+    signature = server.nameless_voice_signature(state)
+    state["nameless_responses"] = {"2894": [{"id": "a" * 32, "engine": "voxcpm2", "approved": True,
+                                              "text": row["polish"], "reference_signature": signature}]}
+    path = server.nameless_record_path(2894, "a" * 32)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"audio")
+    assert server.selected_nameless_audio({2894: row}, state, "voxcpm2") == []
+
+
+def test_npc_owned_strref_2894_cannot_be_attributed_to_nameless(monkeypatch, tmp_path):
+    state = {"nameless_response_overrides": {}}
+    row = {"strref": 2894, "shared_with_npc": True, "has_tokens": False,
+           "uncertain_context": False, "dialogue_context_speakers": ["Hbdygrd"]}
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(server, "nameless_rows", lambda: {2894: row})
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+    headers = {"Origin": "http://127.0.0.1:8765"}
+
+    response = client.put("/api/nameless/attribution/2894", json={"include": True}, headers=headers)
+
+    assert response.status_code == 409
+    assert state["nameless_response_overrides"] == {}
