@@ -3239,6 +3239,7 @@ async function refreshPackageReleasesData() {
 function renderPackageBuildJobs() {
   const jobs = ui.packageBuildJobs;
   byId("packageBuildJobCount").textContent = formatNumber(jobs.length) + " " + localizedText("nieukończonych zadań");
+  const openLogJobs = new Set(Array.from(byId("packageBuildJobs").querySelectorAll("details[data-package-task-log][open]"), (details) => details.dataset.packageTaskLog));
   if (!jobs.length) {
     byId("packageBuildJobs").innerHTML = '<div class="audio-library-empty">' + escapeHtml(localizedText("Brak aktywnych lub przerwanych kompilacji.")) + "</div>";
     return;
@@ -3257,7 +3258,7 @@ function renderPackageBuildJobs() {
         : "";
     const events = Array.isArray(job.events) ? job.events.slice(-12) : [];
     const log = events.length
-      ? `<details class="package-task-log"><summary>${escapeHtml(localizedText("Logi kompilacji"))} · ${formatNumber(job.event_count || events.length)}</summary><ol>${events.map((event) => `<li class="${event.level === "error" ? "is-error" : ""}"><time>${escapeHtml(event.time || "")}</time><span>${escapeHtml(localizedText(String(event.message || "")))}</span></li>`).join("")}</ol></details>`
+      ? `<details class="package-task-log" data-package-task-log="${escapeHtml(job.id)}" ${openLogJobs.has(job.id) ? "open" : ""}><summary>${escapeHtml(localizedText("Logi kompilacji"))} · ${formatNumber(job.event_count || events.length)}</summary><ol>${events.map((event) => `<li class="${event.level === "error" ? "is-error" : ""}"><time>${escapeHtml(event.time || "")}</time><span>${escapeHtml(localizedText(String(event.message || "")))}</span></li>`).join("")}</ol></details>`
       : "";
     const cancelButton = active
       ? `<button type="button" class="button button-quiet" data-package-cancel="${escapeHtml(job.id)}" ${job.state === "cancelling" || job.stage === "publishing" ? "disabled" : ""}>${escapeHtml(localizedText(job.stage === "publishing" ? "Publikowanie · nie można anulować" : "Anuluj kompilację"))}</button>`

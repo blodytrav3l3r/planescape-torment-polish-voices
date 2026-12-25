@@ -810,6 +810,36 @@ def test_open_package_folder_rejects_a_directory_outside_the_project(monkeypatch
     assert opened == []
 
 
+def test_game_audio_conversion_reads_large_sources_in_bounded_chunks(monkeypatch, tmp_path):
+    import numpy as np
+    import soundfile
+    from scipy.signal import resample_poly
+
+    source = tmp_path / "source.wav"
+    destination = tmp_path / "converted.wav"
+    source_rate = 44100
+    source_audio = np.linspace(-0.5, 0.5, 100000, dtype=np.float32)
+    soundfile.write(source, source_audio, source_rate, subtype="PCM_16")
+    observed_read_sizes = []
+    original_read = soundfile.SoundFile.read
+
+    def tracked_read(handle, frames=-1, *args, **kwargs):
+        observed_read_sizes.append(frames)
+        return original_read(handle, frames, *args, **kwargs)
+
+    monkeypatch.setattr(soundfile.SoundFile, "read", tracked_read)
+
+    server.convert_game_audio(source, destination)
+
+    monkeypatch.setattr(soundfile.SoundFile, "read", original_read)
+    converted, sample_rate = soundfile.read(destination, dtype="float32")
+    expected = resample_poly(source_audio, 1, 2)
+    assert sample_rate == 22050
+    assert len(converted) == len(expected)
+    assert max(observed_read_sizes) < len(source_audio)
+    # OGG Vorbis is lossy; allow codec error while catching chunk-boundary/phase errors.
+    assert np.allclose(converted, expected, atol=2e-2)
+
 def test_package_build_starts_without_running_full_readiness_scan_in_request(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     package_root = tmp_path / "packages"

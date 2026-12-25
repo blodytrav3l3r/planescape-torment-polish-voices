@@ -4051,20 +4051,31 @@ def convert_game_audio(source: Path, destination: Path) -> None:
         shutil.copyfile(source, destination)
         return
 
-    import numpy
     from scipy.signal import resample_poly
 
-    audio, sample_rate = soundfile.read(source, dtype="float32", always_2d=True)
-    mono = audio.mean(axis=1) if audio.shape[1] > 1 else audio[:, 0]
-    divisor = math.gcd(sample_rate, 22050)
-    converted = resample_poly(mono, 22050 // divisor, sample_rate // divisor) if sample_rate != 22050 else mono
-    with soundfile.SoundFile(
+    divisor = math.gcd(source_info.samplerate, 22050)
+    up = 22050 // divisor
+    down = source_info.samplerate // divisor
+    chunk_frames = max(down, (8192 // down) * down)
+    overlap_frames = 12 * down if up != down else 0
+    with soundfile.SoundFile(source) as input_audio, soundfile.SoundFile(
         destination, mode="w", samplerate=22050, channels=1, format="OGG", subtype="VORBIS",
-    ) as output:
-        chunk_frames = 65536
-        for start in range(0, len(converted), chunk_frames):
-            chunk = numpy.clip(converted[start:start + chunk_frames], -1.0, 1.0)
-            output.write(chunk)
+    ) as output_audio:
+        core_start = 0
+        while core_start < source_info.frames:
+            core_end = min(source_info.frames, core_start + chunk_frames)
+            extended_start = max(0, core_start - overlap_frames)
+            extended_end = min(source_info.frames, core_end + overlap_frames)
+            if extended_end < source_info.frames:
+                extended_end += (down - extended_end % down) % down
+            input_audio.seek(extended_start)
+            audio = input_audio.read(extended_end - extended_start, dtype="float32", always_2d=True)
+            mono = audio.mean(axis=1) if audio.shape[1] > 1 else audio[:, 0]
+            converted = resample_poly(mono, up, down) if up != down else mono
+            output_start = (core_start * up + down - 1) // down - (extended_start * up // down)
+            output_end = (core_end * up + down - 1) // down - (extended_start * up // down)
+            output_audio.write(converted[output_start:output_end])
+            core_start = core_end
 
 
 def write_silent_game_audio(destination: Path) -> None:
