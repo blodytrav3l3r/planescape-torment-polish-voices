@@ -515,6 +515,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
             and ("filename" not in sample or isinstance(sample["filename"], str))
             and ("created_at" not in sample or isinstance(sample["created_at"], str))
             and ("preview" not in sample or isinstance(sample["preview"], bool))
+            and ("approved" not in sample or isinstance(sample["approved"], bool))
             and ("controls" not in sample or valid_voice_controls_shape(sample["controls"]))
             and all(isinstance(sample.get(key), str) for key in ("description", "spoken_text", "transcript") if key in sample)
             and ("transcript_verified" not in sample or isinstance(sample["transcript_verified"], bool))
@@ -3707,7 +3708,7 @@ def package_component_keys(release: dict[str, Any], nameless_refs: list[int] | N
     scope = release.get("package_scope")
     has_nameless_component = scope == "nameless" or bool(nameless_refs)
     core = ["nameless"] if scope == "nameless" else ["companions", "key_npcs", "side_npcs", "minor_npcs"] + (["nameless"] if nameless_refs else [])
-    return core + (["nameless_preview"] if release.get("nameless_preview") and has_nameless_component else []) + (["game_strref_toggle"] if release.get("game_strref_toggle", True) else [])
+    return core + (["nameless_preview"] if release.get("nameless_preview") and has_nameless_component else []) + (["game_strref_toggle"] if release.get("game_strref_toggle", True) else []) + (["revoiced_dialogue"] if release.get("revoiced_dialogue_count", 0) else [])
 
 
 def package_installer_blockers(include_weidu_exe: bool) -> list[dict[str, Any]]:
@@ -3741,7 +3742,7 @@ def launcher_manifest_payload(release: dict[str, Any], components: list[str], li
     }
 
 
-def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list[dict[str, Any]], state: dict[str, Any], job_id: str | None = None, nameless_refs: list[int] | None = None) -> dict[str, Any]:
+def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list[dict[str, Any]], state: dict[str, Any], job_id: str | None = None, nameless_refs: list[int] | None = None, revoiced_selected: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     files = []
     for path in sorted(work_dir.rglob("*")):
         if job_id is not None:
@@ -3775,6 +3776,12 @@ def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list
             "group_id": "nameless",
             "text_sha256": hashlib.sha256(str(nameless[ref]["polish"]).encode("utf-8")).hexdigest(),
         } for ref in sorted(nameless_refs))
+    lines.extend({
+        "strref": int(item["strref"]),
+        "resref": str(item["resref"]),
+        "group_id": "revoiced_dialogue",
+        "text_sha256": hashlib.sha256(str(item["text"]).encode("utf-8")).hexdigest(),
+    } for item in revoiced_selected or [])
     return {
         "schema_version": 1,
         "mod_id": "PST_Nameless" if release.get("package_scope") == "nameless" else ("PST_PL_Characters" if release.get("package_scope") == "characters" else "PST_PL_Voices"),
@@ -3991,6 +3998,7 @@ def package_readiness(
     state: dict[str, Any] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
     include_weidu_exe: bool = True,
+    include_revoiced: bool = False,
 ) -> dict[str, Any]:
     state = state if state is not None else state_snapshot()
     rows = canonical_package_lines()
@@ -4054,7 +4062,10 @@ def package_readiness(
         blockers.append({"code": "unsupported_resref", "count": len(unsupported_resrefs), "message": "Długie źródłowe ResRefy nie mają zatwierdzonego mapowania do ośmiu znaków."})
     blockers.extend(package_installer_blockers(include_weidu_exe))
     protected_originals = sum(line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])} for line in rows)
-    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "missing_audio_strrefs": [line["strref"] for line in missing_audio[:50]], "ready": not blockers, "blockers": blockers}
+    revoiced_selected, revoiced_missing_audio = revoiced_package_audio_selection(state, included) if include_revoiced else ([], 0)
+    if revoiced_missing_audio:
+        blockers.append({"code": "revoiced_missing_audio", "count": revoiced_missing_audio, "message": "Jedna lub więcej zatwierdzonych próbek EN2 zniknęła z dysku; odśwież próbki przed budową."})
+    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "missing_audio_strrefs": [line["strref"] for line in missing_audio[:50]], "revoiced_included": len(revoiced_selected), "ready": not blockers, "blockers": blockers}
 
 
 def write_package_scaffold(work_dir: Path, version: str = "0.1", include_weidu_exe: bool = True, mod_root: str = "PST_PL_Voices") -> tuple[Path, Path, Path, list[str]]:
@@ -4193,7 +4204,7 @@ def write_silent_game_audio(destination: Path) -> None:
     sf.write(destination, numpy.zeros(2205, dtype=numpy.float32), 22050, format="OGG", subtype="VORBIS")
 
 
-def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1", include_weidu_exe: bool = True, package_scope: str = "full") -> None:
+def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1", include_weidu_exe: bool = True, package_scope: str = "full", revoiced_selected: list[dict[str, Any]] | None = None) -> None:
     mod_root = "PST_PL_Characters" if package_scope == "characters" else "PST_PL_Voices"
     roots = write_package_scaffold(work_dir, version, include_weidu_exe, mod_root)
     for group_id, component in (("companions", 1), ("key_npcs", 2), ("side_npcs", 3), ("minor_npcs", 4)):
@@ -4203,7 +4214,38 @@ def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dic
         write_nameless_component(roots, state)
     if state.get("package_game_strref_toggle", True):
         tp2.extend(nameless_preview.strref_toggle_component_lines())
+    if package_scope == "full" and revoiced_selected:
+        write_revoiced_package_component(roots, revoiced_selected, job_id)
     (work_dir / f"setup-{mod_root}.tp2").write_text("\n".join(tp2), encoding="utf-8")
+
+
+def write_revoiced_package_component(roots: tuple, selected: list[dict[str, Any]], job_id: str) -> None:
+    audio_root, tra_root, _, tp2 = roots
+    component_audio = audio_root / "revoiced-dialogue"
+    component_audio.mkdir(parents=True, exist_ok=True)
+    tra_lines = []
+    record_package_job_event(
+        job_id, f"Dodatkowe dialogi EN2: dodaję {len(selected)} zatwierdzonych nagrań.",
+        stage="revoiced_dialogue", current={"group": "Dodatkowe dialogi EN2"},
+    )
+    tp2.extend(["BEGIN ~Dodatkowe dialogi EN2~", "COPY ~PST_PL_Voices/audio/revoiced-dialogue~ ~override~", "LOAD_TRA ~PST_PL_Voices/tra/pl_PL/revoiced-dialogue.tra~"])
+    for index, item in enumerate(selected, start=1):
+        check_package_build_cancelled(job_id)
+        strref = int(item["strref"])
+        resref = str(item["resref"])
+        text = str(item["text"]).replace("~", "~~")
+        current = {"group": "Dodatkowe dialogi EN2", "speaker": item["speaker_id"], "strref": strref, "resref": resref}
+        update_package_job_current(job_id, current)
+        tra_lines.append(f"@{strref} = ~{text}~ [{resref}]")
+        tp2.append(f"STRING_SET {strref} @{strref}")
+        convert_game_audio(Path(item["source"]), component_audio / f"{resref}.WAV")
+        with JOB_LOCK:
+            job = PACKAGE_JOBS[job_id]
+            PACKAGE_JOBS[job_id] = {**job, "completed": job["completed"] + 1}
+        if index % 25 == 0 or index == len(selected):
+            record_package_job_event(job_id, f"Dodatkowe dialogi EN2: przetworzono {index} / {len(selected)}; STRREF {strref}.")
+    (tra_root / "revoiced-dialogue.tra").write_text("\n".join(tra_lines) + "\n", encoding="utf-8")
+    tp2.append("")
 
 
 def archive_package(work_dir: Path, job_id: str | None = None, package_scope: str = "full") -> Path:
@@ -4514,18 +4556,20 @@ def build_package_archive(job_id: str) -> None:
             rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
             package_scope = job.get("package_scope", "full")
             nameless_data = package_nameless_selection(state) if package_scope == "nameless" else None
+            revoiced_selected, revoiced_missing_audio = revoiced_package_audio_selection(state, rows) if package_scope == "full" else ([], 0)
             if package_scope == "nameless":
                 nameless_rows_data, nameless_selected = nameless_data
                 readiness = nameless_package_readiness(state, nameless_selected, bool(job.get("include_weidu_exe", True)))
             else:
                 nameless_rows_data, nameless_selected = package_nameless_selection(state) if package_scope == "full" else ({}, [])
-                readiness = package_readiness(state, include_weidu_exe=bool(job.get("include_weidu_exe", True)))
+                readiness = package_readiness(state, include_weidu_exe=bool(job.get("include_weidu_exe", True)), include_revoiced=package_scope == "full")
             if not readiness["ready"]:
                 raise RuntimeError("Paczka nie jest gotowa: " + "; ".join(blocker["message"] for blocker in readiness["blockers"]))
             audio_snapshot = nameless_audio_snapshot(nameless_selected) if package_scope in {"full", "nameless"} else []
             npc_audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)], state) if package_scope != "nameless" else []
-            line_count = len(nameless_selected) if package_scope == "nameless" else len(rows)
-            record_package_job_event(job_id, f"Dane gotowe: {line_count} kwestii, {len(audio_snapshot)} plików audio do sprawdzenia.", current={})
+            revoiced_snapshot = revoiced_audio_snapshot(revoiced_selected)
+            line_count = len(nameless_selected) if package_scope == "nameless" else len(rows) + (len(nameless_selected) if package_scope == "full" else 0) + len(revoiced_selected)
+            record_package_job_event(job_id, f"Dane gotowe: {line_count} kwestii; dodatkowe dialogi EN2: {len(revoiced_selected)}; nagrania Bezimiennego do sprawdzenia: {len(audio_snapshot)}.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
             release = {key: job[key] for key in ("version", "release_type", "package_scope", "base_release_id", "base_version", "notes") if key in job}
             release["include_weidu_exe"] = bool(job.get("include_weidu_exe", True))
@@ -4533,16 +4577,19 @@ def build_package_archive(job_id: str) -> None:
             release["nameless_preview"] = state["package_nameless_preview"]
             release["game_strref_toggle"] = state["package_game_strref_toggle"]
             release["audio_source"] = state["package_audio_source"]
+            release["revoiced_dialogue_count"] = len(revoiced_selected)
             record_package_job_event(job_id, "Przygotowuję pliki instalatora WeiDU.", stage="building", current={}, completed=0)
             if package_scope == "nameless":
                 write_nameless_package(work_dir, release, nameless_rows_data, nameless_selected, job_id)
             else:
-                write_package_sources(work_dir, rows, state, job_id, release["version"], release["include_weidu_exe"], package_scope=package_scope)
+                write_package_sources(work_dir, rows, state, job_id, release["version"], release["include_weidu_exe"], package_scope=package_scope, revoiced_selected=revoiced_selected)
             current_state = state_snapshot()
             current_nameless_selected = package_nameless_selection({**current_state, "package_audio_source": state["package_audio_source"]})[1] if package_scope in {"full", "nameless"} else []
+            current_revoiced_selected = revoiced_package_audio_selection(current_state, rows)[0] if package_scope == "full" else []
             audio_matches = (
                 (package_scope == "nameless" or package_audio_snapshot_matches([line for line in rows if not is_silent_strref(line, state)], npc_audio_snapshot, state))
                 and (package_scope == "characters" or nameless_audio_snapshot(current_nameless_selected) == audio_snapshot)
+                and (package_scope != "full" or revoiced_audio_snapshot(current_revoiced_selected) == revoiced_snapshot)
             )
             if (package_scope == "full" and not package_text_state_matches(state)) or not audio_matches:
                 raise RuntimeError("Teksty, wykluczenia lub pliki audio zmieniły się podczas kompilacji. Uruchom ją ponownie.")
@@ -4550,10 +4597,10 @@ def build_package_archive(job_id: str) -> None:
             record_package_job_event(job_id, "Tworzę manifest wydania i weryfikuję sumy plików.", stage="manifest", current={})
             nameless_refs = [ref for ref, _ in nameless_selected] if package_scope in {"full", "nameless"} else None
             if release["include_weidu_exe"]:
-                manifest_line_count = len(nameless_selected) if package_scope == "nameless" else len(rows) + (len(nameless_selected) if package_scope == "full" else 0)
+                manifest_line_count = line_count
                 launcher_manifest = launcher_manifest_payload(release, package_component_keys(release, nameless_refs), manifest_line_count)
                 (work_dir / "launcher-manifest.json").write_text(json.dumps(launcher_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            manifest = package_release_manifest(work_dir, release, rows, state, job_id, nameless_refs)
+            manifest = package_release_manifest(work_dir, release, rows, state, job_id, nameless_refs, revoiced_selected)
             manifest_root = "PST_Nameless" if package_scope == "nameless" else ("PST_PL_Characters" if package_scope == "characters" else "PST_PL_Voices")
             manifest_path = work_dir / manifest_root / "release-manifest.json"
             manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -4588,7 +4635,7 @@ def build_package_archive(job_id: str) -> None:
                     **PACKAGE_JOBS[job_id],
                     "state": "completed",
                     "stage": "verified",
-                    "completed": len(nameless_selected) if package_scope == "nameless" else len(rows),
+                    "completed": line_count,
                     "archive": archive.name,
                     "download_url": download_url,
                     "sha256": digest.hexdigest(),
@@ -5318,10 +5365,37 @@ def converted_variant_filename(line: dict[str, Any], audio_format: str) -> str:
     return f"{line['id']}.variant-{uuid.uuid4().hex[:12]}.{audio_format}"
 
 
-def run_audio_conversion(job_id: str, lines: list[dict[str, Any]], profile: dict[str, str], mode: str, skipped: int, cancel_event: threading.Event) -> None:
+def nameless_audio_missing_ogg() -> tuple[list[dict[str, Any]], int]:
+    items = []
+    skipped = 0
+    records_by_ref = state_snapshot().get("nameless_responses", {})
+    if not isinstance(records_by_ref, dict):
+        return items, skipped
+    for raw_ref, records in records_by_ref.items():
+        if not str(raw_ref).isdigit() or not isinstance(records, list):
+            continue
+        for version in records:
+            version_id = version.get("id") if isinstance(version, dict) else None
+            if not isinstance(version_id, str) or not re.fullmatch(r"[a-f0-9]{32}", version_id):
+                continue
+            strref = int(raw_ref)
+            source = nameless_record_path(strref, version_id)
+            if not source.is_file() or source.with_suffix(".ogg").is_file():
+                skipped += 1
+                continue
+            items.append({"strref": strref, "version": version_id, "source": source})
+    return items, skipped
+
+
+def run_audio_conversion(
+    job_id: str, lines: list[dict[str, Any]], profile: dict[str, str], mode: str,
+    skipped: int, cancel_event: threading.Event, nameless_items: list[dict[str, Any]] | None = None,
+) -> None:
+    nameless_items = nameless_items or []
+    total = len(lines) + len(nameless_items)
     with AUDIO_CONVERSION_LOCK:
         AUDIO_CONVERSION_JOBS[job_id] = {**AUDIO_CONVERSION_JOBS[job_id], "state": "running"}
-    LOGGER.info("Konwersja audio %s: rozpoczęto, plików %s, tryb %s.", job_id, len(lines), mode)
+    LOGGER.info("Konwersja audio %s: rozpoczęto, plików %s (dialogi %s, Bezimienny %s), tryb %s.", job_id, total, len(lines), len(nameless_items), mode)
     try:
         with GENERATION_LOCK:
             for index, line in enumerate(lines, start=1):
@@ -5402,12 +5476,61 @@ def run_audio_conversion(job_id: str, lines: list[dict[str, Any]], profile: dict
                         AUDIO_CONVERSION_JOBS[job_id] = {**current, "completed": current["completed"] + 1, "failed": current["failed"] + 1, "errors": [*current["errors"], {"line_id": line["id"], "message": str(error)}][-50:], "current_line_id": None}
                     LOGGER.exception("Konwersja audio %s: błąd dla STRREF %s.", job_id, line["strref"])
                 else:
-                    LOGGER.info("Konwersja audio %s: [%s/%s] STRREF %s gotowe.", job_id, index, len(lines), line["strref"])
+                    LOGGER.info("Konwersja audio %s: [%s/%s] STRREF %s gotowe.", job_id, index, total, line["strref"])
+            for index, item in enumerate(nameless_items, start=len(lines) + 1):
+                if cancel_event.is_set():
+                    break
+                source = item["source"]
+                destination = source.with_suffix(".ogg")
+                with AUDIO_CONVERSION_LOCK:
+                    AUDIO_CONVERSION_JOBS[job_id] = {
+                        **AUDIO_CONVERSION_JOBS[job_id],
+                        "current_line_id": f"nameless:{item['strref']}", "stage": "converting",
+                    }
+                temporary = destination.with_name(destination.stem + ".tmp-" + uuid.uuid4().hex[:8] + ".ogg")
+                try:
+                    if destination.exists():
+                        with AUDIO_CONVERSION_LOCK:
+                            current = AUDIO_CONVERSION_JOBS[job_id]
+                            AUDIO_CONVERSION_JOBS[job_id] = {
+                                **current, "completed": current["completed"] + 1,
+                                "skipped": current["skipped"] + 1, "current_line_id": None,
+                            }
+                        continue
+                    conversion = convert_audio_file(source, temporary, profile)
+                    if cancel_event.is_set():
+                        temporary.unlink(missing_ok=True)
+                        break
+                    temporary.replace(destination)
+                    with AUDIO_CONVERSION_LOCK:
+                        current = AUDIO_CONVERSION_JOBS[job_id]
+                        AUDIO_CONVERSION_JOBS[job_id] = {
+                            **current, "completed": current["completed"] + 1,
+                            "bytes_before": current["bytes_before"] + conversion["source_bytes"],
+                            "bytes_after": current["bytes_after"] + conversion["output_bytes"],
+                            "current_line_id": None,
+                        }
+                    LOGGER.info(
+                        "Konwersja audio %s: [%s/%s] odpowiedź Bezimiennego STRREF %s gotowa.",
+                        job_id, index, total, item["strref"],
+                    )
+                except Exception as error:
+                    temporary.unlink(missing_ok=True)
+                    with AUDIO_CONVERSION_LOCK:
+                        current = AUDIO_CONVERSION_JOBS[job_id]
+                        AUDIO_CONVERSION_JOBS[job_id] = {
+                            **current, "completed": current["completed"] + 1,
+                            "failed": current["failed"] + 1,
+                            "errors": [*current["errors"], {
+                                "line_id": f"nameless:{item['strref']}", "message": str(error),
+                            }][-50:], "current_line_id": None,
+                        }
+                    LOGGER.exception("Konwersja audio %s: błąd odpowiedzi Bezimiennego STRREF %s.", job_id, item["strref"])
             with AUDIO_CONVERSION_LOCK:
                 current = AUDIO_CONVERSION_JOBS[job_id]
                 state = "cancelled" if cancel_event.is_set() else "completed_with_errors" if current["failed"] else "completed"
                 AUDIO_CONVERSION_JOBS[job_id] = {**current, "state": state, "stage": "finished", "current_line_id": None, "finished_at": time()}
-            LOGGER.info("Konwersja audio %s: %s, zakończono %s/%s plików.", job_id, state, AUDIO_CONVERSION_JOBS[job_id]["completed"], len(lines))
+            LOGGER.info("Konwersja audio %s: %s, zakończono %s/%s plików.", job_id, state, AUDIO_CONVERSION_JOBS[job_id]["completed"], total)
     except Exception as error:
         with AUDIO_CONVERSION_LOCK:
             AUDIO_CONVERSION_JOBS[job_id] = {**AUDIO_CONVERSION_JOBS[job_id], "state": "failed", "stage": "finished", "errors": [{"message": str(error)}], "finished_at": time()}
@@ -5430,7 +5553,10 @@ def start_audio_conversion(payload: dict[str, Any] = Body(...)) -> dict[str, Any
         profile = {**profile, "format": "ogg"}
         mode = "variant"
     lines, skipped = resolve_audio_conversion_lines(payload)
-    if not lines:
+    nameless_items, nameless_skipped = nameless_audio_missing_ogg() if payload.get("scope") == "missing_ogg" else ([], 0)
+    skipped += nameless_skipped
+    total = len(lines) + len(nameless_items)
+    if not total:
         detail = (
             "Wszystkie wygenerowane pliki mają już odpowiednik OGG."
             if payload.get("scope") == "missing_ogg"
@@ -5443,10 +5569,10 @@ def start_audio_conversion(payload: dict[str, Any] = Body(...)) -> dict[str, Any
         with AUDIO_CONVERSION_LOCK:
             job_id = uuid.uuid4().hex
             cancel_event = threading.Event()
-            AUDIO_CONVERSION_JOBS[job_id] = {"id": job_id, "state": "queued", "stage": "queued", "total": len(lines), "completed": 0, "skipped": skipped, "failed": 0, "bytes_before": 0, "bytes_after": 0, "profile": profile, "mode": mode, "current_line_id": None, "errors": [], "started_at": time()}
+            AUDIO_CONVERSION_JOBS[job_id] = {"id": job_id, "state": "queued", "stage": "queued", "total": total, "completed": 0, "skipped": skipped, "failed": 0, "bytes_before": 0, "bytes_after": 0, "profile": profile, "mode": mode, "current_line_id": None, "errors": [], "started_at": time()}
             AUDIO_CONVERSION_CANCEL_EVENTS[job_id] = cancel_event
-        threading.Thread(target=run_audio_conversion, args=(job_id, lines, profile, mode, skipped, cancel_event), daemon=True).start()
-    return {"job_id": job_id, "total": len(lines), "skipped": skipped}
+        threading.Thread(target=run_audio_conversion, args=(job_id, lines, profile, mode, skipped, cancel_event, nameless_items), daemon=True).start()
+    return {"job_id": job_id, "total": total, "skipped": skipped}
 
 
 @app.get("/api/audio/conversions/{job_id}")
@@ -5732,6 +5858,10 @@ def _cached_revoiced_coverage(signature: tuple[tuple[str, int, int], ...]) -> di
         normalized_dialogue_index,
     )
     result["dialogue_index_complete"] = isinstance(dialogue_index, dict)
+    result["_source_strrefs"] = frozenset(
+        item["strref"] for item in result.get("items", [])
+        if item.get("source") == "revoiced" and isinstance(item.get("strref"), int)
+    )
     return result
 
 
@@ -5750,11 +5880,22 @@ def get_revoiced_coverage_report() -> dict[str, Any]:
     return _cached_revoiced_coverage(tuple(fingerprint))
 
 
+def revoiced_source_strrefs(report_data: dict[str, Any]) -> frozenset[int]:
+    indexed = report_data.get("_source_strrefs")
+    if isinstance(indexed, frozenset):
+        return indexed
+    return frozenset(
+        item["strref"] for item in report_data.get("items", [])
+        if item.get("source") == "revoiced" and isinstance(item.get("strref"), int)
+    )
+
+
 @app.get("/api/revoiced/coverage")
 def revoiced_coverage_report(
     scope: str = "all",
     compatibility: str = "all",
     group: str = "all",
+    audio_status: str = "all",
     q: str = "",
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
@@ -5766,23 +5907,32 @@ def revoiced_coverage_report(
     valid_groups = {"all", "dialogue", "restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
     if group not in valid_groups:
         raise HTTPException(status_code=400, detail="Nieprawidłowa grupa EN2.")
+    if audio_status not in {"all", "missing", "has_audio"}:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy filtr polskiego audio.")
     report_data = get_revoiced_coverage_report()
     if report_data.get("error"):
         return {**report_data, "items": [], "total": 0, "page": page, "pages": 1}
     query = q.strip().casefold()
-    categories = state_snapshot().get("revoiced_categories", {})
-    voice_samples = state_snapshot().get("voice_samples", {})
+    state = state_snapshot()
+    categories = state.get("revoiced_categories", {})
+    voice_samples = state.get("voice_samples", {})
+    audio_by_strref: dict[int, list[dict[str, Any]]] = {}
+    for speaker_id, samples in voice_samples.items():
+        for sample in samples:
+            strref = sample.get("revoiced_strref")
+            if sample.get("purpose") != "revoiced-polish" or not isinstance(strref, int):
+                continue
+            audio_by_strref.setdefault(strref, []).append({
+                **sample,
+                "speaker_id": speaker_id,
+                "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio",
+            })
     items = []
     for item in report_data.get("items", []):
         if item.get("source") == "revoiced":
             strref = str(item.get("strref"))
             item = {**item, "category": "dialogue" if item.get("dialog_resources") else categories.get(strref, item.get("category", "unclassified"))}
-            item["polish_audio"] = [
-                {**sample, "speaker_id": speaker_id, "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio"}
-                for speaker_id, samples in voice_samples.items()
-                for sample in samples
-                if sample.get("purpose") == "revoiced-polish" and sample.get("revoiced_strref") == item.get("strref")
-            ]
+            item["polish_audio"] = audio_by_strref.get(item.get("strref"), [])
         items.append(item)
     if scope != "all":
         items = [item for item in items if item.get("scope") == scope]
@@ -5790,6 +5940,12 @@ def revoiced_coverage_report(
         items = [item for item in items if item.get("category") == group]
     if compatibility != "all":
         items = [item for item in items if item.get("project_coverage") == compatibility]
+    if audio_status != "all":
+        items = [
+            item for item in items
+            if item.get("source") == "revoiced"
+            and bool(item.get("polish_audio")) == (audio_status == "has_audio")
+        ]
     if query:
         items = [
             item for item in items
@@ -5809,6 +5965,67 @@ def revoiced_coverage_report(
         "total": total,
         "page": page,
         "pages": pages,
+    }
+
+
+@app.get("/api/revoiced/coverage/selectable")
+def revoiced_coverage_selectable(
+    scope: str = "all",
+    compatibility: str = "all",
+    group: str = "all",
+    audio_status: str = "all",
+    q: str = "",
+) -> dict[str, Any]:
+    valid_scopes = {"all", "dialogue", "read_aloud_candidate", "unclassified"}
+    valid_compatibility = {"all", "matched", "mixed", "text_differs", "missing", "project_only"}
+    valid_groups = {"all", "dialogue", "restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
+    if scope not in valid_scopes or compatibility not in valid_compatibility or group not in valid_groups or audio_status not in {"all", "missing", "has_audio"}:
+        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry wyboru EN2.")
+    report_data = get_revoiced_coverage_report()
+    if report_data.get("error"):
+        return {"items": [], "total": 0, "skipped_missing_polish_text": 0, "skipped_unclassified": 0}
+    state = state_snapshot()
+    categories = state.get("revoiced_categories", {})
+    voice_samples = state.get("voice_samples", {})
+    audio_refs = {
+        sample.get("revoiced_strref")
+        for samples in voice_samples.values()
+        for sample in samples
+        if sample.get("purpose") == "revoiced-polish"
+    }
+    query = q.strip().casefold()
+    result = []
+    skipped_missing_polish_text = 0
+    skipped_unclassified = 0
+    for source_item in report_data.get("items", []):
+        if source_item.get("source") != "revoiced":
+            continue
+        strref = source_item.get("strref")
+        category = "dialogue" if source_item.get("dialog_resources") else categories.get(str(strref), source_item.get("category", "unclassified"))
+        item = {**source_item, "category": category}
+        if scope != "all" and item.get("scope") != scope:
+            continue
+        if group != "all" and category != group:
+            continue
+        if compatibility != "all" and item.get("project_coverage") != compatibility:
+            continue
+        if audio_status != "all" and (strref in audio_refs) != (audio_status == "has_audio"):
+            continue
+        if query and not any(query in str(item.get(key, "")).casefold() for key in ("strref", "source_english_text", "game_english_text", "polish_text")):
+            continue
+        if category == "unclassified" and item.get("scope") != "dialogue":
+            skipped_unclassified += 1
+            continue
+        text = str(item.get("polish_text") or "").strip()
+        if not text:
+            skipped_missing_polish_text += 1
+            continue
+        result.append({"strref": strref, "text": text})
+    return {
+        "items": result,
+        "total": len(result),
+        "skipped_missing_polish_text": skipped_missing_polish_text,
+        "skipped_unclassified": skipped_unclassified,
     }
 
 
@@ -5849,8 +6066,7 @@ def revoiced_english_audio(strref: int) -> Response:
 @app.post("/api/revoiced/{strref}/polish-audio")
 def generate_revoiced_polish_audio(strref: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     report_data = get_revoiced_coverage_report()
-    item = next((entry for entry in report_data.get("items", []) if entry.get("source") == "revoiced" and entry.get("strref") == strref), None)
-    if item is None:
+    if strref not in revoiced_source_strrefs(report_data):
         raise HTTPException(status_code=404, detail="Nie znaleziono wpisu PST Revoiced EE.")
     speaker_id = payload.get("speaker_id")
     text = str(payload.get("text", "")).strip()
@@ -5860,6 +6076,103 @@ def generate_revoiced_polish_audio(strref: int, payload: dict[str, Any] = Body(.
         raise HTTPException(status_code=400, detail="Wpisz polski tekst do wygenerowania.")
     result = generate_voice_sample(speaker_id, {"text": text, "revoiced_strref": strref})
     return {**result, "revoiced_strref": strref}
+
+
+@app.post("/api/revoiced/{strref}/polish-audio/{sample_id}/approval")
+def set_revoiced_polish_audio_approval(strref: int, sample_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    approved = payload.get("approved")
+    if not isinstance(approved, bool) or not re.fullmatch(r"[a-f0-9]{32}", sample_id):
+        raise HTTPException(status_code=400, detail="Nieprawidłowe zatwierdzenie próbki audio.")
+    state = state_snapshot()
+    sample_match = next((
+        (speaker_id, sample)
+        for speaker_id, samples in state.get("voice_samples", {}).items()
+        for sample in samples
+        if sample.get("id") == sample_id
+        and sample.get("purpose") == "revoiced-polish"
+        and sample.get("revoiced_strref") == strref
+    ), None)
+    if sample_match is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono próbki EN2 dla tego STRREF.")
+    speaker_id, sample = sample_match
+    updated_sample = {**sample, "approved": approved}
+    update_state(lambda current: {
+        **current,
+        "voice_samples": {
+            **current.get("voice_samples", {}),
+            speaker_id: [updated_sample if item.get("id") == sample_id else item for item in current.get("voice_samples", {}).get(speaker_id, [])],
+        },
+    })
+    return {"strref": strref, "sample_id": sample_id, "approved": approved}
+
+
+def revoiced_package_audio_selection(
+    state: dict[str, Any], rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    report_data = get_revoiced_coverage_report()
+    if report_data.get("error"):
+        return [], 0
+    occupied_refs = {int(line["strref"]) for line in rows}
+    occupied_refs.update(nameless_rows())
+    excluded = excluded_strrefs(state)
+    approved_by_ref: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+    for speaker_id, samples in state.get("voice_samples", {}).items():
+        for sample in samples:
+            strref = sample.get("revoiced_strref")
+            if sample.get("purpose") == "revoiced-polish" and sample.get("approved") is True and isinstance(strref, int):
+                approved_by_ref.setdefault(strref, []).append((speaker_id, sample))
+    selected = []
+    missing_audio = 0
+    root = VOICE_SAMPLE_DIR.resolve()
+    for item in report_data.get("items", []):
+        strref = item.get("strref")
+        if (item.get("source") != "revoiced" or item.get("scope") != "dialogue"
+                or item.get("matches_game_tlk") is not True or not isinstance(strref, int)
+                or strref < 0 or strref > 0xFFFFFF or strref in occupied_refs or strref in excluded):
+            continue
+        versions = approved_by_ref.get(strref, [])
+        if not versions:
+            continue
+        speaker_id, sample = max(versions, key=lambda pair: str(pair[1].get("created_at", "")))
+        if not valid_voice_profile_id(speaker_id):
+            missing_audio += 1
+            continue
+        sample_id = sample.get("id")
+        if not isinstance(sample_id, str) or not re.fullmatch(r"[a-f0-9]{32}", sample_id):
+            missing_audio += 1
+            continue
+        speaker_root = (VOICE_SAMPLE_DIR / speaker_id).resolve()
+        path = speaker_root / f"{sample_id}.wav"
+        try:
+            resolved_path = path.resolve(strict=True)
+        except OSError:
+            missing_audio += 1
+            continue
+        if path.is_symlink() or not speaker_root.is_relative_to(root) or resolved_path.parent != speaker_root or not resolved_path.is_file():
+            missing_audio += 1
+            continue
+        selected.append({
+            "strref": strref,
+            "resref": f"PN{strref:06X}",
+            "speaker_id": speaker_id,
+            "sample_id": sample_id,
+            "text": str(sample.get("text", "")).strip(),
+            "source": resolved_path,
+        })
+    return selected, missing_audio
+
+
+def revoiced_audio_snapshot(selected: list[dict[str, Any]]) -> list[tuple[int, str, int, int, int, str]]:
+    snapshot = []
+    for item in selected:
+        path = item["source"]
+        try:
+            stat = path.stat()
+        except OSError:
+            snapshot.append((item["strref"], str(path), -1, -1, -1, hashlib.sha256(str(item["text"]).encode("utf-8")).hexdigest()))
+            continue
+        snapshot.append((item["strref"], str(path), stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ino", 0), hashlib.sha256(str(item["text"]).encode("utf-8")).hexdigest()))
+    return snapshot
 
 
 def nameless_package_readiness(state: dict[str, Any], selected: list[tuple[int, Path]] | None = None, include_weidu_exe: bool = True) -> dict[str, Any]:
@@ -5875,7 +6188,7 @@ def package_scope_readiness(package_scope: str, audio_source: str, include_weidu
     state = {**state_snapshot(), "package_audio_source": package_audio_source(audio_source)}
     if package_scope == "nameless":
         return nameless_package_readiness(state, include_weidu_exe=include_weidu_exe)
-    return package_readiness(state, include_weidu_exe=include_weidu_exe)
+    return package_readiness(state, include_weidu_exe=include_weidu_exe, include_revoiced=package_scope == "full")
 
 
 @app.get("/api/package/readiness")
@@ -6061,6 +6374,12 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
     excluded = excluded_strrefs(startup_state)
     included_total = sum(line["strref"] not in excluded for line in package_lines)
     package_scope = release["package_scope"]
+    if package_scope == "full":
+        build_rows = [line for line in package_lines if line["strref"] not in excluded]
+        revoiced_selected, _ = revoiced_package_audio_selection(startup_state, build_rows)
+        scoped_state = {**startup_state, "package_audio_source": release["audio_source"]}
+        nameless_selected = package_nameless_selection(scoped_state)[1]
+        included_total += len(revoiced_selected) + len(nameless_selected)
     if package_scope == "nameless":
         protected_total = 0
         scoped_state = {**startup_state, "package_audio_source": release["audio_source"]}
@@ -9106,7 +9425,8 @@ def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status:
             continue
         if dialogue_folded and not any(dialogue_folded in ctx["dialogue"].casefold() for ctx in row["contexts"]):
             continue
-        if query_folded and query_folded not in f"{ref} {row['polish']} {row['english']}".casefold():
+        resref = f"PN{ref:06X}"
+        if query_folded and query_folded not in f"{ref} {resref} {row['polish']} {row['english']}".casefold():
             continue
         candidates.append((ref, row, text_structure, voice_assignment))
     candidate_refs = {ref for ref, _, _, _ in candidates}
@@ -9132,8 +9452,8 @@ def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status:
         active_engine_versions = [v for v in versions if v.get("engine") == engine]
         matching = [v for v in active_engine_versions if nameless_version_is_current(row, v, snapshot, signatures_by_engine.get(engine))]
         current = next((v for v in reversed(matching) if v.get("approved")), None)
-        state = "approved" if current else "review" if matching else "outdated" if active_engine_versions else "missing"
-        if status == "has_audio" and not active_engine_versions:
+        state = "approved" if current else "review" if matching else "outdated" if active_engine_versions else "other_engine" if versions else "missing"
+        if status == "has_audio" and not versions:
             continue
         if status in {"missing", "outdated", "review", "approved"} and state != status:
             continue
@@ -9202,7 +9522,10 @@ def play_nameless_audio(strref: int, version: str, request: Request):
     record = next((v for v in state_snapshot().get("nameless_responses", {}).get(str(strref), []) if v["id"] == version), None)
     if not record:
         raise HTTPException(404, "Nie znaleziono wersji odpowiedzi.")
-    return audio_response(nameless_record_path(strref, version), "audio/wav", request)
+    wav_path = nameless_record_path(strref, version)
+    ogg_path = wav_path.with_suffix(".ogg")
+    path = ogg_path if ogg_path.is_file() else wav_path
+    return audio_response(path, "audio/ogg" if path.suffix.lower() == ".ogg" else "audio/wav", request)
 
 
 @app.delete("/api/nameless/audio")
@@ -10082,7 +10405,7 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
     if revoiced_strref is not None:
         if isinstance(revoiced_strref, bool) or not isinstance(revoiced_strref, int):
             raise HTTPException(status_code=400, detail="Nieprawidłowy STRREF wpisu EN2.")
-        if not any(item.get("source") == "revoiced" and item.get("strref") == revoiced_strref for item in get_revoiced_coverage_report().get("items", [])):
+        if revoiced_strref not in revoiced_source_strrefs(get_revoiced_coverage_report()):
             raise HTTPException(status_code=404, detail="Nie znaleziono wpisu PST Revoiced EE.")
     if not text or len(text) > MAX_SAMPLE_TEXT:
         raise HTTPException(status_code=400, detail=f"Wpisz tekst próbki o długości do {MAX_SAMPLE_TEXT} znaków.")

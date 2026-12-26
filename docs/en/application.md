@@ -172,15 +172,17 @@ Back up configuration, generated data, voice references and source files private
 
 ## Using the interface
 
-1. **Dialogues** provides search, character and group filters, package selection, generation, playback, text editing and approval.
+1. **Dialogues** has an in-workspace switch between project dialogue and EN2 texts. Project dialogue uses the shared roster, filters, selection, generation, playback and approval flow. EN2 keeps grouped filters for dialogue, journal, quests, descriptions and other text, plus TLK compatibility checks and a generation queue backed by the shared voice profiles and sample library.
 2. **Voice settings** provides reference selection, pronunciation and style controls, sample generation and trimming.
 3. **Voice library** contains imported and generated samples assigned to characters. Preview and activate a sample.
-4. **Audio files** provides a paginated audio library and conversion tools.
+4. **Audio files** provides paginated libraries for generated NPC/Narrator lines and Nameless One responses, with filters and playback. Voice references and EN2 source audio stay in separate views, linked from this module.
 5. **Local models** provides installation, status, paths, validation, weight removal and adapter management.
 6. **Hybrid dubbing** provides a separate library of lines with Polish game dubbing, local recognition, status and character filters, readiness checks, a serial queue and manual review of original and AI segments.
 7. **Build mod** provides audio source or version selection, readiness, release metadata, local compilation and artifact history.
 
 The **Nameless One** player-response view opens from a button in **Dialogues**; it is not a top-level studio tab. It shows player choices from game DLG files, Polish and English text, speaker and dialogue context, voice samples, filters and counts for the active engine. Generate one reply or a selection, cancel a queue, play and approve a specific version, or remove generated files. Uncertain speaker attribution, strings shared with NPCs and text containing variables are blocked from synthesis and export until resolved. If the selected reference has no transcript, the app transcribes it with local Whisper and saves the result before synthesis begins; the transcript is also available for manual editing.
+
+The EN2 scope has its own list and profile selector, but uses the same voice profiles, active references and sample library as the rest of the studio. The selected profile is used for the EN2 queue; an individual EN2 recording can also become that profile's active reference. Only approved entries linked to a DLG, matching the game's English TLK and free of conflicts can be included in the mod. Journal, quest and description entries can be classified, processed and previewed, but remain samples until in-game playback is confirmed.
 
 In Hybrid dubbing, select lines, check the preflight report and monitor the queue. It handles up to 250 lines sequentially and saves state locally. After a server restart, the current line restarts from the beginning. Transcription and segmentation require manual confirmation. Listen to and explicitly activate the candidate, then approve it through normal audio review.
 
@@ -221,7 +223,7 @@ Clean dialogue, mixed and uncertain classifications are text and metadata heuris
 
 ### Audio conversion and file quality
 
-The Audio files view converts completed recordings without rerunning TTS. Filter by character, group, StrRef or text. Convert selected lines, a character, a group or the project. Missing and silent entries are skipped.
+The Audio files view converts completed recordings without rerunning TTS. The NPC/Narrator library filters by character, group, StrRef, text and format. A separate Nameless One list shows audio versions, ResRef, status and text; approval, voice assignment and deletion remain in the full response manager. Selected-line, character, group and whole-project conversions apply to NPC/Narrator dialogue. Missing OGG conversion also processes saved Nameless One versions. Voice samples, original game audio and EN2 source files use separate catalogs linked from this module.
 
 - WAV stores lossless PCM. FLAC is lossless and smaller. OGG Vorbis is lossy and can be substantially smaller.
 - OGG quality trades file size for fidelity. FLAC quality changes compression effort only. Preserve the source rate or choose 48, 32, 24 or 22.05 kHz.

@@ -18,6 +18,8 @@ const ui = {
   pronunciationRulesSpeakerId: "",
   pronunciationRulesRequestId: 0,
   activeTab: "dialogues",
+  namelessReturnTab: "dialogues",
+  dialogueSource: "dialogues",
   localModelId: "voxcpm2",
   localModels: [],
   localModelInstallJob: null,
@@ -49,6 +51,9 @@ const ui = {
   revoicedCoverageTotal: 0,
   revoicedCoverageRequestId: 0,
   revoicedCoverageSearchTimer: 0,
+  revoicedBatchSelection: new Map(),
+  revoicedBatchRunning: false,
+  revoicedBatchStopRequested: false,
   revoicedSelectedSpeakerId: "narrator",
   revoicedSelectedItem: null,
   profileSpeakerId: "narrator",
@@ -140,6 +145,14 @@ const ui = {
   audioLibraryRevision: 0,
   audioLibraryInitialLoadPromise: null,
   audioLibraryLoadError: null,
+  namelessAudioPage: 1,
+  namelessAudioPages: 1,
+  namelessAudioTotal: 0,
+  namelessAudioItems: [],
+  namelessAudioLoaded: false,
+  namelessAudioStale: true,
+  namelessAudioRequestId: 0,
+  namelessAudioTimer: 0,
   audioLibrarySelected: new Set(),
   audioVersionSelected: new Map(),
   audioActiveSwitching: new Set(),
@@ -321,6 +334,58 @@ function renderAudioLibraryRows(items) {
   }
   list.innerHTML = items.map(renderAudioLibraryRow).join("");
   updateAudioVersionSelectionControls();
+}
+
+function renderNamelessAudioRows(items) {
+  const list = byId("namelessAudioList");
+  if (!items.length) {
+    list.innerHTML = `<div class="audio-library-empty">${localizedText("Brak odpowiedzi pasujących do filtrów.")}</div>`;
+    return;
+  }
+  list.innerHTML = items.map((item) => {
+    const versions = Array.isArray(item.versions) ? item.versions : [];
+    const players = versions.length
+      ? versions.map((version, index) => `<div class="audio-nameless-version"><div><strong>${localizedText("Wersja")} ${index + 1} · ${escapeHtml(version.engine || localizedText("silnik nieznany"))}</strong><small>${localizedText(version.approved ? "Zatwierdzona" : "Do odsłuchu")}${version.current ? ` · ${localizedText("aktualna")}` : ` · ${localizedText("nieaktualna")}`}</small></div><audio controls preload="none" src="${escapeHtml(version.audio_url)}" aria-label="${localizedText("Odsłuch STRREF ")}${escapeHtml(item.strref)}, ${localizedText("Wersja").toLowerCase()} ${index + 1}"></audio></div>`).join("")
+      : `<small class="audio-nameless-no-audio">${localizedText("Brak wygenerowanego pliku audio.")}</small>`;
+    const status = { approved: "ZATWIERDZONE", review: "DO ODSŁUCHU", outdated: "NIEAKTUALNE", other_engine: "INNY MODEL", missing: "BEZ AUDIO" }[item.status] || "AUDIO";
+    return `<article class="audio-library-row audio-nameless-row"><div class="audio-library-row-main"><div class="audio-library-row-heading"><strong>${localizedText("Bezimienny")}</strong><span class="audio-file-tag">STRREF ${escapeHtml(item.strref)}</span><span class="audio-file-tag">${escapeHtml(item.resref || `PN${Number(item.strref).toString(16).toUpperCase().padStart(6, "0")}`)}</span><span class="audio-file-tag">${localizedText(status)}</span></div><p class="audio-nameless-text">${escapeHtml(item.polish || `(${localizedText("brak polskiego tekstu")})`)}</p><small>EN: ${escapeHtml(item.english || "—")} · ${versions.length}${localizedText(" wersji audio")}</small>${players}</div></article>`;
+  }).join("");
+}
+
+async function loadNamelessAudioLibrary() {
+  const requestId = ++ui.namelessAudioRequestId;
+  const params = new URLSearchParams({
+    query: byId("namelessAudioSearch").value,
+    status: byId("namelessAudioStatus").value,
+    offset: String((ui.namelessAudioPage - 1) * 50),
+    limit: "50",
+  });
+  const list = byId("namelessAudioList");
+  list.setAttribute("aria-busy", "true");
+  try {
+    const result = await api(`/api/nameless/responses?${params}`);
+    if (requestId !== ui.namelessAudioRequestId) return;
+    ui.namelessAudioItems = Array.isArray(result.items) ? result.items : [];
+    ui.namelessAudioTotal = result.total || 0;
+    ui.namelessAudioPages = Math.max(1, Math.ceil(ui.namelessAudioTotal / 50));
+    ui.namelessAudioPage = Math.min(ui.namelessAudioPage, ui.namelessAudioPages);
+    ui.namelessAudioLoaded = true;
+    ui.namelessAudioStale = false;
+    byId("namelessAudioCount").textContent = `${formatNumber(ui.namelessAudioTotal)} kwestii`;
+    byId("namelessAudioPage").textContent = `Strona ${formatNumber(ui.namelessAudioPage)} z ${formatNumber(ui.namelessAudioPages)}`;
+    byId("namelessAudioPageInput").value = String(ui.namelessAudioPage);
+    byId("namelessAudioPageInput").max = String(ui.namelessAudioPages);
+    byId("namelessAudioPrevious").disabled = ui.namelessAudioPage <= 1;
+    byId("namelessAudioNext").disabled = ui.namelessAudioPage >= ui.namelessAudioPages;
+    renderNamelessAudioRows(ui.namelessAudioItems);
+  } catch (error) {
+    if (requestId === ui.namelessAudioRequestId) {
+      byId("namelessAudioCount").textContent = localizedText("Błąd wczytywania");
+      list.innerHTML = `<div class="audio-library-empty">${escapeHtml(error.message)}<br><button type="button" class="button button-quiet" id="retryNamelessAudioLibrary">${localizedText("Spróbuj ponownie")}</button></div>`;
+    }
+  } finally {
+    if (requestId === ui.namelessAudioRequestId) list.removeAttribute("aria-busy");
+  }
 }
 
 function updateActiveAudioVariant(lineId, filename, result) {
@@ -788,6 +853,8 @@ async function loadAudioOutputSettings() {
 }
 
 async function initializeAudioTools(onProgress) {
+  ui.namelessAudioStale = true;
+  void loadNamelessAudioLibrary();
   if (!ui.audioSettingsLoaded) await loadAudioOutputSettings();
   const speaker = byId("audioLibrarySpeaker");
   if (speaker.options.length <= 1 && Array.isArray(ui.characters)) {
@@ -1637,7 +1704,11 @@ byId("namelessClearFiles").addEventListener("click", () => { namelessFileSelecti
 byId("namelessDeleteSelected").addEventListener("click", () => deleteNamelessFiles([...namelessFileSelection]).catch((error) => showToast(error.message, true)));
 window.addEventListener("localechange", updateNamelessFileSelection);
 byId("openNamelessSection").addEventListener("click", () => activateStudioView("nameless"));
-byId("namelessBackToDialogues").addEventListener("click", () => activateStudioView("dialogues"));
+byId("namelessBackToDialogues").addEventListener("click", () => {
+  const returnTab = ui.namelessReturnTab;
+  ui.namelessReturnTab = "dialogues";
+  activateStudioView(returnTab);
+});
 byId("namelessGenerateSelected").addEventListener("click", () => startNamelessGeneration([...namelessSelection]).catch((error) => showToast(error.message, true)));
 byId("namelessSaveTranscript").addEventListener("click", async () => {
   try {
@@ -3150,8 +3221,8 @@ async function refreshPackageReadiness(onProgress) {
   byId("protectedOriginals").textContent = formatNumber(data.protected_originals);
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
   byId("packageReadiness").textContent = data.ready
-    ? formatNumber(data.included) + (packageScope === "nameless" ? " zatwierdzonych odpowiedzi Bezimiennego gotowych" : " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded)) + ". " + (includeWeiduExe ? "Można zbudować paczkę z graficznym instalatorem." : "Można zbudować paczkę bez EXE; README zawiera kroki instalacji.")
-    : (packageScope === "nameless" ? "Odpowiedzi Bezimiennego gotowe: " : "Do paczki: ") + formatNumber(data.included) + " · brak audio: " + formatNumber(data.missing_audio) + ". " + blockerText;
+    ? formatNumber(data.included) + (packageScope === "nameless" ? " zatwierdzonych odpowiedzi Bezimiennego gotowych" : " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded)) + (packageScope === "full" ? " · dodatkowe dialogi EN2: " + formatNumber(data.revoiced_included || 0) : "") + ". " + (includeWeiduExe ? "Można zbudować paczkę z graficznym instalatorem." : "Można zbudować paczkę bez EXE; README zawiera kroki instalacji.")
+    : (packageScope === "nameless" ? "Odpowiedzi Bezimiennego gotowe: " : "Do paczki: ") + formatNumber(data.included) + (packageScope === "full" ? " · dodatkowe dialogi EN2: " + formatNumber(data.revoiced_included || 0) : "") + " · brak audio: " + formatNumber(data.missing_audio) + ". " + blockerText;
   if (source !== "active" && data.missing_audio_strrefs?.length) {
     byId("packageReadiness").textContent += " STRREF: " + data.missing_audio_strrefs.join(", ") + (data.missing_audio > 50 ? "…" : "");
   }
@@ -3176,7 +3247,7 @@ function updatePackageReleaseControls(ready = ui.packageReady) {
       ? "To osobny instalator zawierający wyłącznie kwestie postaci. Odpowiedzi Bezimiennego i ich głośniczki nie zostaną dołączone."
     : needsBaseRelease
     ? "Aktualizacja jest pełną, samodzielną paczką. Możesz przejść bezpośrednio z wybranej wersji; wszystkie cztery komponenty i ich identyfikatory pozostają stałe."
-    : "Pełne wydanie zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech głównych komponentów; narzędzia dialogu są dopisywane na końcu.";
+    : "Pełne wydanie zawiera wszystkie gotowe kwestie oraz zatwierdzone, zgodne dialogi EN2. Kolejne wydania zachowują nazwę TP2 i kolejność czterech głównych komponentów; dodatkowe komponenty są dopisywane na końcu.";
   byId("packageReleaseTypeHint").textContent = scopeHint + (includeWeiduExe
     ? " Do ZIP-a zostanie dołączony graficzny instalator (launcher) z silnikiem WeiDU."
     : " ZIP nie zawiera EXE; README opisze pobranie WeiDU i instalację.");
@@ -3514,7 +3585,10 @@ function bindCharacterMainButtons(root) {
     renderCharacters(); renderVoiceProfile(); renderVoiceLibrary();
     ensureVoiceProfile("narrator").catch((error) => showToast(error.message, true));
   }));
-  root.querySelectorAll("[data-open-nameless]").forEach((button) => button.addEventListener("click", () => activateStudioView("nameless")));
+  root.querySelectorAll("[data-open-nameless]").forEach((button) => button.addEventListener("click", () => {
+    ui.namelessReturnTab = ui.activeTab === "nameless" ? ui.namelessReturnTab : ui.activeTab;
+    activateStudioView("nameless");
+  }));
 }
 
 function bindCharacterSelectionButtons(root) {
@@ -5466,13 +5540,18 @@ function renderRevoicedCoverageItem(item) {
   };
   const sourceText = item.source === "revoiced" ? item.source_english_text : "";
   const sourceLabel = item.source === "revoiced" ? "PST REVOICED · EN2" : localizedText("Źródło: tylko nasz manifest");
+  const selected = ui.revoicedBatchSelection.has(item.strref);
+  const needsCategory = item.scope !== "dialogue" && item.category === "unclassified";
+  const missingPolishText = !String(item.polish_text || "").trim();
+  const revoicedExportEligible = item.scope === "dialogue" && item.matches_game_tlk === true && item.project_coverage === "missing";
+  const selectionControl = item.source === "revoiced" ? `<label class="revoiced-coverage-select"><input type="checkbox" data-revoiced-select="${item.strref}"${selected ? " checked" : ""}${ui.revoicedBatchRunning || needsCategory || missingPolishText ? " disabled" : ""}>${localizedText(needsCategory ? "Najpierw wybierz kategorię" : missingPolishText ? "Uzupełnij polski tekst" : "Do kolejki")}</label>` : "";
   const projectVariants = (item.project_variants || []).map((variant) => `<article class="revoiced-coverage-variant"><small>${escapeHtml(variant.speaker_id || localizedText("Mówca nieustalony"))} · ${escapeHtml(variant.id || "")}</small><p>${escapeHtml(variant.english_text || "")}</p><p class="revoiced-coverage-polish">${escapeHtml(variant.polish_text || "")}</p></article>`).join("");
   const dlgRefs = (item.dialog_resources || []).length ? item.dialog_resources.join(", ") : localizedText("brak w indeksie DLG");
-  const polishAudio = (item.polish_audio || []).map((sample) => `<div class="revoiced-polish-player"><small>${escapeHtml(sample.speaker_id || "")}${sample.engine_id ? ` · ${escapeHtml(sample.engine_id)}` : ""}</small><audio controls preload="none" src="${escapeHtml(sample.audio_url)}"></audio></div>`).join("");
+  const polishAudio = (item.polish_audio || []).map((sample) => `<div class="revoiced-polish-player"><small>${escapeHtml(sample.speaker_id || "")}${sample.engine_id ? ` · ${escapeHtml(sample.engine_id)}` : ""}${sample.approved && revoicedExportEligible ? ` · ${localizedText("ZATWIERDZONE DO MODA")}` : sample.approved ? ` · ${localizedText("ZATWIERDZONE, BEZ POTWIERDZONEGO DLG")}` : ` · ${localizedText("DO ODSŁUCHU")}`}</small><audio controls preload="none" src="${escapeHtml(sample.audio_url)}"></audio>${revoicedExportEligible ? `<button type="button" class="button button-quiet" data-revoiced-approval="${item.strref}" data-revoiced-sample="${escapeHtml(sample.id)}" data-approved="${sample.approved ? "true" : "false"}">${localizedText(sample.approved ? "Cofnij zatwierdzenie" : "Zatwierdź do moda")}</button>` : ""}</div>`).join("");
   const categorySelect = item.scope === "dialogue" ? `<span class="revoiced-coverage-category">${escapeHtml(categories.dialogue)}</span>` : `<label class="revoiced-category-select"><span class="label">${localizedText("KATEGORIA EN2")}</span><select data-revoiced-category="${item.strref}">${Object.entries(categories).filter(([key]) => key !== "dialogue").map(([key, label]) => `<option value="${key}"${item.category === key ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label>`;
   const englishAudio = item.source === "revoiced" ? `<audio controls preload="none" src="/api/revoiced/${item.strref}/audio" aria-label="${localizedText("Odsłuch angielskiego audio EN2")}"></audio>` : "";
-  const polishEditor = item.source === "revoiced" ? `<section class="revoiced-polish-work"><label><span class="label">${localizedText("TEKST DO POLSKIEGO AUDIO")}</span><textarea rows="2" data-revoiced-text="${item.strref}">${escapeHtml(item.polish_text || "")}</textarea></label><div class="revoiced-polish-result">${polishAudio || `<small>${localizedText("Brak wygenerowanego polskiego audio")}</small>`}<button type="button" class="button button-primary" data-generate-revoiced="${item.strref}">${localizedText("Generuj polskie audio")}</button><span data-revoiced-generation-status="${item.strref}" role="status"></span></div></section>` : "";
-  return `<article class="revoiced-coverage-card" data-revoiced-card="${item.strref}"><header><div class="revoiced-coverage-card-title"><strong>STRREF ${formatNumber(item.strref)}</strong><span class="revoiced-coverage-scope">${scopeLabel}</span><span class="revoiced-coverage-status" data-status="${escapeHtml(item.project_coverage)}">${statusLabels[item.project_coverage] || localizedText("Nieustalony")}</span></div><small>${escapeHtml(item.resref || "")}${item.polish_text_status === "missing" ? ` · ${localizedText("brak polskiego tekstu")}` : ""}</small></header><div class="revoiced-coverage-columns"><section><span class="label">${sourceLabel}</span><p>${escapeHtml(sourceText || localizedText("Brak wpisu PST Revoiced"))}</p>${englishAudio}</section><section><span class="label">${localizedText("ANGIELSKI TLK GRY")}</span><p>${escapeHtml(item.game_english_text || localizedText("Brak tekstu w EN TLK"))}</p></section><section><span class="label">${localizedText("POLSKI TLK GRY")}</span><p class="revoiced-coverage-polish">${escapeHtml(item.polish_text || localizedText("Brak tekstu w PL TLK"))}</p></section></div><div class="revoiced-coverage-category-row">${categorySelect}<span class="revoiced-coverage-dlg">${localizedText("DLG")}: ${escapeHtml(dlgRefs)}</span></div>${polishEditor}${projectVariants ? `<details class="revoiced-coverage-project"><summary>${localizedText("Wpisy naszego manifestu")} · ${item.project_variants.length}</summary>${projectVariants}</details>` : ""}<footer><span>${localizedText("EN2 ↔ gra")}: ${escapeHtml(compatibilityLabels[item.english_compatibility] || localizedText("nieustalone"))}</span></footer></article>`;
+  const polishEditor = item.source === "revoiced" ? `<section class="revoiced-polish-work"><label><span class="label">${localizedText("TEKST DO POLSKIEGO AUDIO")}</span><textarea rows="2" data-revoiced-text="${item.strref}">${escapeHtml(item.polish_text || "")}</textarea></label><div class="revoiced-polish-result">${polishAudio || `<small>${localizedText("Brak wygenerowanego polskiego audio")}</small>`}<button type="button" class="button button-primary" data-generate-revoiced="${item.strref}"${needsCategory || missingPolishText ? " disabled" : ""}>${localizedText(needsCategory ? "Najpierw przypisz kategorię" : missingPolishText ? "Uzupełnij polski tekst" : "Generuj polskie audio")}</button><span data-revoiced-generation-status="${item.strref}" role="status"></span></div></section>` : "";
+  return `<article class="revoiced-coverage-card" data-revoiced-card="${item.strref}"><header><div class="revoiced-coverage-card-title">${selectionControl}<strong>STRREF ${formatNumber(item.strref)}</strong><span class="revoiced-coverage-scope">${scopeLabel}</span><span class="revoiced-coverage-status" data-status="${escapeHtml(item.project_coverage)}">${statusLabels[item.project_coverage] || localizedText("Nieustalony")}</span></div><small>${escapeHtml(item.resref || "")}${item.polish_text_status === "missing" ? ` · ${localizedText("brak polskiego tekstu")}` : ""}</small></header><div class="revoiced-coverage-columns"><section><span class="label">${sourceLabel}</span><p>${escapeHtml(sourceText || localizedText("Brak wpisu PST Revoiced"))}</p>${englishAudio}</section><section><span class="label">${localizedText("ANGIELSKI TLK GRY")}</span><p>${escapeHtml(item.game_english_text || localizedText("Brak tekstu w EN TLK"))}</p></section><section><span class="label">${localizedText("POLSKI TLK GRY")}</span><p class="revoiced-coverage-polish">${escapeHtml(item.polish_text || localizedText("Brak tekstu w PL TLK"))}</p></section></div><div class="revoiced-coverage-category-row">${categorySelect}<span class="revoiced-coverage-dlg">${localizedText("DLG")}: ${escapeHtml(dlgRefs)}</span></div>${polishEditor}${projectVariants ? `<details class="revoiced-coverage-project"><summary>${localizedText("Wpisy naszego manifestu")} · ${item.project_variants.length}</summary>${projectVariants}</details>` : ""}<footer><span>${localizedText("EN2 ↔ gra")}: ${escapeHtml(compatibilityLabels[item.english_compatibility] || localizedText("nieustalone"))}</span></footer></article>`;
 }
 
 function renderRevoicedVoiceProfiles() {
@@ -5549,6 +5628,7 @@ async function uploadRevoicedOwnReference(file) {
 }
 
 async function generateRevoicedPolishAudio(strref, button) {
+  if (ui.revoicedBatchRunning) return;
   const card = button.closest("[data-revoiced-card]");
   const text = card?.querySelector(`[data-revoiced-text="${strref}"]`)?.value.trim() || "";
   const status = card?.querySelector(`[data-revoiced-generation-status="${strref}"]`);
@@ -5571,6 +5651,20 @@ async function generateRevoicedPolishAudio(strref, button) {
     showToast(error.message, true);
   } finally {
     button.disabled = false;
+  }
+}
+
+async function setRevoicedPolishAudioApproval(strref, sampleId, approved) {
+  try {
+    await api(`/api/revoiced/${strref}/polish-audio/${encodeURIComponent(sampleId)}/approval`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approved }),
+    });
+    await loadRevoicedCoverage({ force: true });
+    showToast(approved ? localizedText("Zatwierdzono nagranie do eksportu moda.") : localizedText("Cofnięto zatwierdzenie nagrania."));
+  } catch (error) {
+    showToast(error.message, true);
   }
 }
 
@@ -5601,6 +5695,111 @@ function renderRevoicedCoverage(result) {
     list.innerHTML = (result.items || []).map(renderRevoicedCoverageItem).join("");
   }
   if (!result.items?.length) list.innerHTML += `<div class="revoiced-coverage-empty">${localizedText("Brak wpisów dla tych filtrów.")}</div>`;
+  updateRevoicedBulkControls();
+}
+
+function updateRevoicedBulkControls() {
+  const selectable = (item) => {
+    if (item.source !== "revoiced" || (item.scope !== "dialogue" && item.category === "unclassified")) return false;
+    const card = byId("revoicedCoverageList").querySelector(`[data-revoiced-card="${item.strref}"]`);
+    return Boolean(card?.querySelector(`[data-revoiced-text="${item.strref}"]`)?.value.trim() || item.polish_text?.trim());
+  };
+  byId("revoicedSelectedCount").textContent = formatNumber(ui.revoicedBatchSelection.size);
+  byId("revoicedGenerateSelected").disabled = ui.revoicedBatchRunning || !ui.revoicedBatchSelection.size;
+  byId("revoicedSelectPage").disabled = ui.revoicedBatchRunning || !ui.revoicedCoverageItems.some(selectable);
+  byId("revoicedSelectFiltered").disabled = ui.revoicedBatchRunning || !ui.revoicedCoverageTotal;
+  byId("revoicedSelectMissingPage").disabled = ui.revoicedBatchRunning || !ui.revoicedCoverageItems.some((item) => selectable(item) && !item.polish_audio?.length);
+  byId("revoicedClearSelection").disabled = ui.revoicedBatchRunning || !ui.revoicedBatchSelection.size;
+  byId("revoicedSpeaker").disabled = ui.revoicedBatchRunning;
+}
+
+async function selectAllFilteredRevoiced() {
+  if (ui.revoicedBatchRunning) return;
+  const params = new URLSearchParams({
+    scope: byId("revoicedCoverageScope").value,
+    compatibility: byId("revoicedCoverageStatus").value,
+    group: byId("revoicedCoverageGroup").value,
+    audio_status: byId("revoicedCoverageAudio").value,
+    q: byId("revoicedCoverageSearch").value.trim(),
+  });
+  const button = byId("revoicedSelectFiltered");
+  button.disabled = true;
+  button.textContent = localizedText("Pobieram wyniki filtra…");
+  try {
+    const result = await api(`/api/revoiced/coverage/selectable?${params.toString()}`);
+    const nextSelection = new Map(ui.revoicedBatchSelection);
+    for (const item of result.items || []) nextSelection.set(item.strref, item);
+    ui.revoicedBatchSelection = nextSelection;
+    updateRevoicedBulkControls();
+    showToast(`Dodano ${formatNumber(result.total || 0)} tekstów do kolejki. Pominięto bez polskiego tekstu: ${formatNumber(result.skipped_missing_polish_text || 0)}; do sklasyfikowania: ${formatNumber(result.skipped_unclassified || 0)}.`);
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    button.textContent = localizedText("Zaznacz wszystkie wyniki filtra");
+    updateRevoicedBulkControls();
+  }
+}
+
+function selectRevoicedCoverageItems(items) {
+  const nextSelection = new Map(ui.revoicedBatchSelection);
+  for (const item of items) {
+    const card = byId("revoicedCoverageList").querySelector(`[data-revoiced-card="${item.strref}"]`);
+    const text = card?.querySelector(`[data-revoiced-text="${item.strref}"]`)?.value.trim() || item.polish_text || "";
+    if (item.source !== "revoiced" || (item.scope !== "dialogue" && item.category === "unclassified") || !text.trim()) continue;
+    nextSelection.set(item.strref, { strref: item.strref, text });
+  }
+  ui.revoicedBatchSelection = nextSelection;
+  renderRevoicedCoverage({ items: ui.revoicedCoverageItems, page: ui.revoicedCoveragePage, pages: ui.revoicedCoveragePages, total: ui.revoicedCoverageTotal });
+}
+
+async function generateSelectedRevoiced() {
+  if (ui.revoicedBatchRunning) return;
+  const items = [...ui.revoicedBatchSelection.values()];
+  if (!items.length || !window.confirm(`Wygenerować polskie audio dla ${formatNumber(items.length)} zaznaczonych tekstów?`)) return;
+  const speakerId = ui.revoicedSelectedSpeakerId;
+  ui.revoicedBatchRunning = true;
+  ui.revoicedBatchStopRequested = false;
+  const progress = byId("revoicedBatchProgress");
+  progress.hidden = false;
+  byId("revoicedStopBatch").hidden = false;
+  byId("revoicedStopBatch").disabled = false;
+  const failures = [];
+  let completed = 0;
+  updateRevoicedBulkControls();
+  for (const item of items) {
+    if (ui.revoicedBatchStopRequested) break;
+    const card = byId("revoicedCoverageList").querySelector(`[data-revoiced-card="${item.strref}"]`);
+    const text = card?.querySelector(`[data-revoiced-text="${item.strref}"]`)?.value.trim() || item.text;
+    const percent = Math.round((completed / items.length) * 100);
+    byId("revoicedBatchStatus").textContent = `Generuję STRREF ${formatNumber(item.strref)} · ${formatNumber(completed)} / ${formatNumber(items.length)}`;
+    byId("revoicedBatchPercent").textContent = `${percent}%`;
+    byId("revoicedBatchBar").style.width = `${percent}%`;
+    try {
+      if (!text) throw new Error("Brak polskiego tekstu.");
+      await api(`/api/revoiced/${item.strref}/polish-audio`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ speaker_id: speakerId, text }),
+      });
+      const nextSelection = new Map(ui.revoicedBatchSelection);
+      nextSelection.delete(item.strref);
+      ui.revoicedBatchSelection = nextSelection;
+    } catch (error) {
+      failures.push(`STRREF ${item.strref}: ${error.message}`);
+    }
+    completed += 1;
+    byId("revoicedBatchSummary").textContent = `Gotowe: ${formatNumber(completed)} / ${formatNumber(items.length)} · błędy: ${formatNumber(failures.length)}${ui.revoicedBatchStopRequested ? " · zatrzymuję kolejkę" : ""}`;
+    updateRevoicedBulkControls();
+  }
+  ui.revoicedBatchRunning = false;
+  const stopped = ui.revoicedBatchStopRequested && completed < items.length;
+  byId("revoicedBatchStatus").textContent = stopped ? "Kolejka zatrzymana" : failures.length ? "Generowanie zakończone z błędami" : "Generowanie zakończone";
+  byId("revoicedBatchPercent").textContent = `${Math.round((completed / items.length) * 100)}%`;
+  byId("revoicedBatchBar").style.width = `${Math.round((completed / items.length) * 100)}%`;
+  byId("revoicedBatchSummary").textContent = `Wygenerowano: ${formatNumber(completed - failures.length)} · błędy: ${formatNumber(failures.length)} · pozostało w kolejce: ${formatNumber(ui.revoicedBatchSelection.size)}${failures.length ? ` · ${failures.slice(0, 3).join(" · ")}` : ""}`;
+  byId("revoicedStopBatch").hidden = true;
+  await loadRevoicedCoverage({ force: true });
+  updateRevoicedBulkControls();
 }
 
 async function loadRevoicedCoverage({ force = false } = {}) {
@@ -5614,6 +5813,7 @@ async function loadRevoicedCoverage({ force = false } = {}) {
     group: byId("revoicedCoverageGroup").value,
     scope: byId("revoicedCoverageScope").value,
     compatibility: byId("revoicedCoverageStatus").value,
+    audio_status: byId("revoicedCoverageAudio").value,
     q: byId("revoicedCoverageSearch").value.trim(),
   });
   try {
@@ -7682,7 +7882,35 @@ byId("previewVoiceTrim").addEventListener("click", () => previewVoiceTrim());
 byId("saveVoiceTrim").addEventListener("click", () => saveVoiceTrim());
 byId("saveAudioSettings").addEventListener("click", saveAudioOutputSettings);
 byId("applySourceAudioProfile").addEventListener("click", applySourceAudioProfile);
-byId("refreshAudioLibrary").addEventListener("click", () => loadAudioLibrary({ refreshAudioStatus: true }));
+byId("refreshAudioLibrary").addEventListener("click", () => {
+  ui.namelessAudioStale = true;
+  void loadNamelessAudioLibrary();
+  loadAudioLibrary({ refreshAudioStatus: true });
+});
+byId("namelessAudioSearch").addEventListener("input", () => {
+  window.clearTimeout(ui.namelessAudioTimer);
+  ui.namelessAudioTimer = window.setTimeout(() => { ui.namelessAudioPage = 1; void loadNamelessAudioLibrary(); }, 180);
+});
+byId("namelessAudioStatus").addEventListener("change", () => { ui.namelessAudioPage = 1; void loadNamelessAudioLibrary(); });
+byId("namelessAudioPrevious").addEventListener("click", () => { if (ui.namelessAudioPage > 1) { ui.namelessAudioPage -= 1; void loadNamelessAudioLibrary(); } });
+byId("namelessAudioNext").addEventListener("click", () => { if (ui.namelessAudioPage < ui.namelessAudioPages) { ui.namelessAudioPage += 1; void loadNamelessAudioLibrary(); } });
+byId("namelessAudioPageGo").addEventListener("click", () => {
+  const page = Number.parseInt(byId("namelessAudioPageInput").value, 10);
+  if (Number.isInteger(page) && page >= 1 && page <= ui.namelessAudioPages && page !== ui.namelessAudioPage) {
+    ui.namelessAudioPage = page;
+    void loadNamelessAudioLibrary();
+  }
+});
+byId("openNamelessAudioManager").addEventListener("click", () => {
+  ui.namelessReturnTab = "audio-tools";
+  activateStudioView("nameless");
+});
+byId("namelessAudioList").addEventListener("click", (event) => {
+  if (event.target.closest("#retryNamelessAudioLibrary")) void loadNamelessAudioLibrary();
+});
+document.querySelectorAll("[data-audio-open-view]").forEach((button) => {
+  button.addEventListener("click", () => activateStudioView(button.dataset.audioOpenView));
+});
 byId("audioLibraryClearFilters").addEventListener("click", () => {
   window.clearTimeout(ui.audioLibraryTimer);
   byId("audioLibrarySearch").value = "";
@@ -7797,6 +8025,22 @@ byId("cancelAudioConversion").addEventListener("click", async () => {
     showToast(error.message, true);
   }
 });
+function setDialogueSource(source) {
+  const isRevoiced = source === "revoiced";
+  ui.dialogueSource = isRevoiced ? "revoiced" : "dialogues";
+  byId("dialogueCanonicalView").hidden = isRevoiced;
+  byId("revoicedCoverageView").hidden = !isRevoiced;
+  document.querySelectorAll("[data-dialogue-source]").forEach((button) => {
+    const active = button.dataset.dialogueSource === ui.dialogueSource;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  byId("dialogueSourceDescription").textContent = isRevoiced
+    ? localizedText("Wspólne profile głosów; dialogi, dziennik, zadania i opisy są rozdzielone kategoriami.")
+    : localizedText("Kwestie gry, głosy postaci i odpowiedzi Bezimiennego.");
+  if (isRevoiced) loadRevoicedCoverage().catch((error) => showToast(error.message, true));
+}
+
 function activateStudioView(view) {
     ui.activeTab = view;
     const voicesActive = ui.activeTab === "voices";
@@ -7805,25 +8049,24 @@ function activateStudioView(view) {
     const hybridActive = ui.activeTab === "hybrid-dubbing";
     const modBuildActive = ui.activeTab === "mod-build";
     const localModelsActive = ui.activeTab === "local-models";
-    const revoicedCoverageActive = ui.activeTab === "revoiced-coverage";
     const namelessActive = ui.activeTab === "nameless";
     byId("namelessView").hidden = !namelessActive;
     byId("namelessOverviewMetrics").hidden = !namelessActive;
-    byId("rosterPanel").hidden = localModelsActive || revoicedCoverageActive;
-    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || hybridActive || modBuildActive || localModelsActive || revoicedCoverageActive || namelessActive;
+    byId("rosterPanel").hidden = localModelsActive;
+    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || hybridActive || modBuildActive || localModelsActive || namelessActive;
     byId("voiceSettingsView").hidden = !voicesActive;
     byId("voiceLibraryView").hidden = !libraryActive;
     byId("audioToolsView").hidden = !audioToolsActive;
     byId("localModelsView").hidden = !localModelsActive;
-    byId("revoicedCoverageView").hidden = !revoicedCoverageActive;
     byId("hybridDubbingView").hidden = !hybridActive;
     byId("modBuildView").hidden = !modBuildActive;
     document.querySelectorAll("[data-studio-tab]").forEach((tab) => {
-      const active = tab.dataset.studioTab === (namelessActive ? "dialogues" : view);
+      const active = tab.dataset.studioTab === (namelessActive ? ui.namelessReturnTab : view);
       tab.classList.toggle("active", active);
       if (active) tab.setAttribute("aria-current", "page");
       else tab.removeAttribute("aria-current");
     });
+    updateNamelessViewContext();
     renderCharacters();
     renderVoiceProfile();
     renderVoiceLibrary();
@@ -7841,16 +8084,30 @@ function activateStudioView(view) {
       refreshLocalModels().catch((error) => showToast(error.message, true));
       if (ui.localModelId === "whisper") refreshAsrModel().catch((error) => showToast(error.message, true));
     }
-    if (revoicedCoverageActive) loadRevoicedCoverage().catch((error) => showToast(error.message, true));
 }
+
+function updateNamelessViewContext() {
+  const fromAudio = ui.activeTab === "nameless" && ui.namelessReturnTab === "audio-tools";
+  byId("namelessHeadingLabel").textContent = localizedText(fromAudio ? "PLIKI AUDIO · ODPOWIEDZI BEZIMIENNEGO" : "POSTAĆ GRACZA · ODPOWIEDZI");
+  byId("namelessBackToDialogues").textContent = localizedText(fromAudio ? "← Wróć do plików audio" : "← Wróć do kwestii");
+}
+
 document.querySelectorAll("[data-studio-tab]").forEach((button) => {
   button.addEventListener("click", () => activateStudioView(button.dataset.studioTab));
+});
+document.querySelectorAll("[data-dialogue-source]").forEach((button) => {
+  button.addEventListener("click", () => setDialogueSource(button.dataset.dialogueSource));
+});
+window.addEventListener("localechange", () => {
+  setDialogueSource(ui.dialogueSource);
+  updateNamelessViewContext();
 });
 byId("localModelsRefresh").addEventListener("click", () => refreshLocalModels().catch((error) => showToast(error.message, true)));
 byId("revoicedCoverageRefresh").addEventListener("click", () => loadRevoicedCoverage({ force: true }));
 byId("revoicedCoverageGroup").addEventListener("change", () => { ui.revoicedCoveragePage = 1; loadRevoicedCoverage({ force: true }); });
 byId("revoicedCoverageScope").addEventListener("change", () => { ui.revoicedCoveragePage = 1; loadRevoicedCoverage({ force: true }); });
 byId("revoicedCoverageStatus").addEventListener("change", () => { ui.revoicedCoveragePage = 1; loadRevoicedCoverage({ force: true }); });
+byId("revoicedCoverageAudio").addEventListener("change", () => { ui.revoicedCoveragePage = 1; loadRevoicedCoverage({ force: true }); });
 byId("revoicedSpeaker").addEventListener("change", () => {
   ui.revoicedSelectedSpeakerId = byId("revoicedSpeaker").value;
   refreshRevoicedVoiceStatus();
@@ -7863,11 +8120,28 @@ byId("revoicedOwnReferenceFile").addEventListener("change", (event) => {
 byId("revoicedOpenVoiceLibrary").addEventListener("click", () => document.querySelector('[data-studio-tab="voice-library"]').click());
 byId("revoicedCoverageList").addEventListener("click", (event) => {
   const card = event.target.closest("[data-revoiced-card]");
-  if (card && !event.target.closest("button,select,textarea,audio")) selectRevoicedItem(card.dataset.revoicedCard);
+  if (card && !event.target.closest("button,select,textarea,audio,input,label")) selectRevoicedItem(card.dataset.revoicedCard);
+  const approvalButton = event.target.closest("[data-revoiced-approval]");
+  if (approvalButton) {
+    setRevoicedPolishAudioApproval(approvalButton.dataset.revoicedApproval, approvalButton.dataset.revoicedSample, approvalButton.dataset.approved !== "true");
+    return;
+  }
   const generateButton = event.target.closest("[data-generate-revoiced]");
   if (generateButton) generateRevoicedPolishAudio(generateButton.dataset.generateRevoiced, generateButton);
 });
 byId("revoicedCoverageList").addEventListener("change", async (event) => {
+  const checkbox = event.target.closest("[data-revoiced-select]");
+  if (checkbox) {
+    const strref = Number(checkbox.dataset.revoicedSelect);
+    if (checkbox.checked) selectRevoicedCoverageItems(ui.revoicedCoverageItems.filter((item) => item.source === "revoiced" && item.strref === strref));
+    else {
+      const nextSelection = new Map(ui.revoicedBatchSelection);
+      nextSelection.delete(strref);
+      ui.revoicedBatchSelection = nextSelection;
+      updateRevoicedBulkControls();
+    }
+    return;
+  }
   const select = event.target.closest("[data-revoiced-category]");
   if (!select) return;
   try {
@@ -7880,6 +8154,33 @@ byId("revoicedCoverageList").addEventListener("change", async (event) => {
   } catch (error) {
     showToast(error.message, true);
   }
+});
+byId("revoicedCoverageList").addEventListener("input", (event) => {
+  const textarea = event.target.closest("[data-revoiced-text]");
+  if (!textarea) return;
+  const strref = Number(textarea.dataset.revoicedText);
+  const card = textarea.closest("[data-revoiced-card]");
+  const canGenerate = Boolean(textarea.value.trim()) && !card?.querySelector("[data-revoiced-category] option[value=unclassified]:checked");
+  const checkbox = card?.querySelector(`[data-revoiced-select="${strref}"]`);
+  const generate = card?.querySelector(`[data-generate-revoiced="${strref}"]`);
+  if (checkbox) checkbox.disabled = ui.revoicedBatchRunning || !canGenerate;
+  if (generate) generate.disabled = ui.revoicedBatchRunning || !canGenerate;
+  const selection = ui.revoicedBatchSelection.get(strref);
+  if (selection) ui.revoicedBatchSelection.set(strref, { ...selection, text: textarea.value.trim() });
+  updateRevoicedBulkControls();
+});
+byId("revoicedSelectPage").addEventListener("click", () => selectRevoicedCoverageItems(ui.revoicedCoverageItems));
+byId("revoicedSelectFiltered").addEventListener("click", selectAllFilteredRevoiced);
+byId("revoicedSelectMissingPage").addEventListener("click", () => selectRevoicedCoverageItems(ui.revoicedCoverageItems.filter((item) => !item.polish_audio?.length)));
+byId("revoicedClearSelection").addEventListener("click", () => {
+  ui.revoicedBatchSelection = new Map();
+  renderRevoicedCoverage({ items: ui.revoicedCoverageItems, page: ui.revoicedCoveragePage, pages: ui.revoicedCoveragePages, total: ui.revoicedCoverageTotal });
+});
+byId("revoicedGenerateSelected").addEventListener("click", generateSelectedRevoiced);
+byId("revoicedStopBatch").addEventListener("click", () => {
+  ui.revoicedBatchStopRequested = true;
+  byId("revoicedStopBatch").disabled = true;
+  byId("revoicedBatchStatus").textContent = "Kończę bieżące nagranie…";
 });
 byId("revoicedCoverageSearch").addEventListener("input", () => {
   window.clearTimeout(ui.revoicedCoverageSearchTimer);

@@ -98,6 +98,8 @@ const I18N = {
     componentNamelessPreviewDesc: "Dodatkowy przycisk `>` odsłuchu w menu wyboru PST:EE. Korzysta z mapy audio odpowiedzi. Wymaga zgodnego UI.MENU.",
     componentStrrefToggle: "Przełącznik STRREF",
     componentStrrefToggleDesc: "Przyciski STRREF + / − w oknie dialogu. Wymaga zgodnego UI.MENU.",
+    componentRevoicedDialogue: "Dodatkowe dialogi EN2",
+    componentRevoicedDialogueDesc: "Zatwierdzone polskie nagrania EN2 dla kwestii z potwierdzonym DLG i zgodnym tekstem angielskim.",
     componentGeneric: "Komponent moda",
     componentGenericDesc: "Dodatkowy komponent instalatora WeiDU.",
     tagExperimental: "EKSPERYMENTALNE",
@@ -202,6 +204,8 @@ const I18N = {
     componentNamelessPreviewDesc: "Extra `>` preview button in the PST:EE choice menu. Uses the response audio map. Requires a compatible UI.MENU.",
     componentStrrefToggle: "STRREF switch",
     componentStrrefToggleDesc: "STRREF + / − buttons in the dialogue window. Requires a compatible UI.MENU.",
+    componentRevoicedDialogue: "Additional EN2 dialogue",
+    componentRevoicedDialogueDesc: "Approved Polish EN2 recordings for entries with a confirmed DLG and matching English text.",
     componentGeneric: "Mod component",
     componentGenericDesc: "Additional WeiDU installer component.",
     tagExperimental: "EXPERIMENTAL",
@@ -217,6 +221,7 @@ const COMPONENT_META = {
   nameless: { name: "componentNameless", desc: "componentNamelessDesc" },
   nameless_preview: { name: "componentNamelessPreview", desc: "componentNamelessPreviewDesc", experimental: true },
   game_strref_toggle: { name: "componentStrrefToggle", desc: "componentStrrefToggleDesc", experimental: true },
+  revoiced_dialogue: { name: "componentRevoicedDialogue", desc: "componentRevoicedDialogueDesc" },
 };
 
 const state = {

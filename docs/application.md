@@ -177,15 +177,17 @@ Kopie `config/local.toml`, `manifests/generated/`, `models/voices/`, `generated/
 
 Interfejs ma siedem głównych widoków:
 
-1. **Kwestie** — wyszukiwarka dialogów, filtry, wybór postaci/grupy, zaznaczanie do paczki, generowanie, odsłuch, poprawa tekstu i zatwierdzanie.
+1. **Kwestie** — przełącznik zakresu pracy pokazuje dialogi projektu albo teksty EN2. Dialogi mają wspólną obsadę, filtry, zaznaczanie, generowanie, odsłuch i zatwierdzanie. Zakres EN2 zachowuje filtry grup (dialogi, dziennik, zadania, opisy i inne), kontrolę zgodności z TLK oraz kolejkę generowania korzystającą ze wspólnych profili i biblioteki próbek głosu.
 2. **Ustawienia głosu** — referencja dla postaci lub Narratora, regulacja wymowy i stylu, generowanie próbnych wypowiedzi oraz wycinanie fragmentów audio.
 3. **Biblioteka głosów** — importowane i wygenerowane warianty przypisane do postaci; można je odsłuchać i ustawić aktywną referencją.
-4. **Pliki audio** — stronicowana biblioteka wygenerowanych kwestii i narzędzia konwersji.
+4. **Pliki audio** — stronicowane biblioteki wygenerowanych kwestii NPC/Narratora i odpowiedzi Bezimiennego, z filtrami i odtwarzaczami. Próbki referencyjne i źródła EN2 pozostają w oddzielnych widokach, do których prowadzą skróty z tego modułu.
 5. **Modele lokalne** — instalacja, status, ścieżki, walidacja i usuwanie wag oraz zarządzanie adapterami.
 6. **Dubbing hybrydowy** — osobna biblioteka kwestii z polskim dubbingiem gry, lokalne rozpoznawanie, filtry statusu i postaci, kontrola gotowości, seryjna kolejka i ręczny przegląd podziału na oryginał oraz fragmenty AI.
 7. **Budowanie moda** — wybór źródła lub wersji audio, gotowość, metadane wydania, lokalna kompilacja oraz historia artefaktów.
 
 Widok odpowiedzi gracza **Bezimienny** otwiera się przyciskiem w panelu **Kwestie**; nie jest osobną główną zakładką. Pokazuje wybory z plików DLG gry, tekst PL/EN, rozmówcę i kontekst, próbki głosu Bezimiennego, filtry i liczniki aktywnego silnika. Można generować pojedynczą odpowiedź albo zaznaczony zakres, anulować kolejkę, odsłuchiwać i zatwierdzać konkretne wersje oraz usuwać wygenerowane pliki. Niepewne przypisania rozmówcy, tekst współdzielony z NPC i teksty ze zmiennymi są wyłączone z generowania i eksportu do czasu ręcznej kontroli. Jeśli próbce brakuje transkrypcji, aplikacja rozpoznaje ją lokalnym Whisperem i zapisuje wynik przed syntezą; transkrypcja jest dostępna do ręcznej edycji.
+
+Zakres EN2 używa osobnej listy i selektora profilu, ale tych samych profili, aktywnych referencji i biblioteki próbek co reszta pracowni. Wybrany profil działa dla kolejki EN2; pojedynczy wpis może też użyć nagrania EN2 jako aktywnej próbki tego profilu. Do moda trafiają wyłącznie zatwierdzone wpisy z powiązaniem DLG, zgodnym tekstem angielskiego TLK gry i bez kolizji. Dzienniki, zadania i opisy można sklasyfikować, przetwarzać i odsłuchiwać, ale pozostają próbkami, dopóki nie potwierdzimy ich odtwarzania w grze.
 
 W Dubbingu hybrydowym wybierz kwestie, sprawdź raport przed kolejką i obserwuj jej postęp. Kolejka obsługuje maksymalnie 250 kwestii naraz, działa sekwencyjnie i zapisuje stan lokalnie. Po restarcie serwera bieżąca kwestia jest ponawiana od początku. Transkrypcja i podział wymagają ręcznego potwierdzenia; kandydat audio trzeba odsłuchać i jawnie aktywować, a następnie zatwierdzić zwykłą kontrolą audio.
 
@@ -226,7 +228,7 @@ Klasyfikacja „czysty dialog”, „mieszany” lub „niepewny” jest heuryst
 
 ### Konwersja i jakość plików audio
 
-Widok `Pliki audio` konwertuje ukończone nagrania z projektu bez ponownego uruchamiania TTS. Lista jest stronicowana i można ją filtrować po postaci, grupie, STRREF lub tekście. Konwersję można uruchomić dla zaznaczonych kwestii, całej postaci, grupy albo projektu. Brakujące nagrania i wpisy ciszy są pomijane.
+Widok `Pliki audio` konwertuje ukończone nagrania bez ponownego uruchamiania TTS. Biblioteka dialogów NPC/Narratora jest filtrowana po postaci, grupie, STRREF, tekście i formacie. Osobna lista Bezimiennego pokazuje wersje audio, ResRef, status i tekst; zatwierdzanie, przypisanie głosu i usuwanie pozostają w pełnym widoku odpowiedzi. Konwersja zaznaczonych kwestii, postaci, grupy i całego projektu dotyczy dialogów NPC/Narratora. Zakres brakujących OGG dodatkowo konwertuje zapisane wersje Bezimiennego. Próbki głosów, oryginalne audio gry i materiały EN2 mają osobne katalogi oraz skróty z modułu.
 
 - `WAV` zapisuje PCM bezstratnie; `FLAC` zmniejsza rozmiar bez utraty jakości; `OGG Vorbis` zapisuje stratnie i może dać wyraźnie mniejsze pliki.
 - Jakość OGG dobiera kompromis rozmiaru do wierności. W FLAC ustawienie reguluje wyłącznie wysiłek kompresji, bo FLAC pozostaje bezstratny. Można zachować oryginalną częstotliwość albo wybrać 48, 32, 24 lub 22,05 kHz.
