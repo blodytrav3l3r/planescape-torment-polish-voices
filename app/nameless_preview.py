@@ -12,6 +12,7 @@ def playback_lua(entries: list[tuple[int, str]]) -> str:
 """ + table + """
 }
 function pstNamelessSoundForStrref(strref)
+  if type(strref) == "string" then strref = tonumber(strref) end
   if type(strref) ~= "number" then return nil end
   return pstNamelessSounds[strref]
 end
@@ -115,14 +116,14 @@ def menu_patch(*, click_playback: bool = False, preview: bool = False, strref_to
 \t\tarea 8 500 64 30
 \t\ttext "STRREF +"
 \t\ttext style "button"
-\t\taction "SetPrivateProfileString('Program Options','Strref On',1)"
+\t\taction "C:StrrefOn(); SetPrivateProfileString('Program Options','Strref On',1)"
 \t}
 \tbutton
 \t{
 \t\tarea 8 536 64 30
 \t\ttext "STRREF -"
 \t\ttext style "button"
-\t\taction "SetPrivateProfileString('Program Options','Strref On',0)"
+\t\taction "C:StrrefOff(); SetPrivateProfileString('Program Options','Strref On',0)"
 \t}
 \tlabel"""
         for newline in ("%WNL%", "%LNL%"):
@@ -130,7 +131,7 @@ def menu_patch(*, click_playback: bool = False, preview: bool = False, strref_to
             after = replacement.replace("\n", newline).replace("\t", "%TAB%")
             lines.append(f"  REPLACE_TEXTUALLY EXACT_MATCH ~{before}~ ~{after}~")
         lines.extend([
-            "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~SetPrivateProfileString('Program Options','Strref On',1)~ pst_strref_on_count",
+            "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~C:StrrefOn(); SetPrivateProfileString('Program Options','Strref On',1)~ pst_strref_on_count",
             "  PATCH_IF (pst_strref_on_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad WORLD_DIALOG_LEFT w UI.MENU.~ END",
         ])
     lines.append("  BUT_ONLY_IF_IT_CHANGES")

@@ -153,6 +153,8 @@ const ui = {
   namelessAudioStale: true,
   namelessAudioRequestId: 0,
   namelessAudioTimer: 0,
+  namelessAudioSelection: new Map(),
+  namelessAudioActiveEngine: "",
   audioLibrarySelected: new Set(),
   audioVersionSelected: new Map(),
   audioActiveSwitching: new Set(),
@@ -340,16 +342,117 @@ function renderNamelessAudioRows(items) {
   const list = byId("namelessAudioList");
   if (!items.length) {
     list.innerHTML = `<div class="audio-library-empty">${localizedText("Brak odpowiedzi pasujących do filtrów.")}</div>`;
+    updateNamelessAudioControls();
     return;
   }
   list.innerHTML = items.map((item) => {
     const versions = Array.isArray(item.versions) ? item.versions : [];
-    const players = versions.length
-      ? versions.map((version, index) => `<div class="audio-nameless-version"><div><strong>${localizedText("Wersja")} ${index + 1} · ${escapeHtml(version.engine || localizedText("silnik nieznany"))}</strong><small>${localizedText(version.approved ? "Zatwierdzona" : "Do odsłuchu")}${version.current ? ` · ${localizedText("aktualna")}` : ` · ${localizedText("nieaktualna")}`}</small></div><audio controls preload="none" src="${escapeHtml(version.audio_url)}" aria-label="${localizedText("Odsłuch STRREF ")}${escapeHtml(item.strref)}, ${localizedText("Wersja").toLowerCase()} ${index + 1}"></audio></div>`).join("")
-      : `<small class="audio-nameless-no-audio">${localizedText("Brak wygenerowanego pliku audio.")}</small>`;
+    const players = versions.length ? versions.map((version, index) => {
+      const key = namelessAudioSelectionKey(item.strref, version.id);
+      const selected = ui.namelessAudioSelection.has(key);
+      const files = Array.isArray(version.files) ? version.files : [];
+      const fileCards = files.length ? files.map((file) => {
+        const format = file.format.toUpperCase();
+        const freshness = file.format === "ogg" ? ` · ${localizedText(file.current === false ? "nieaktualne" : "aktualne")}` : "";
+        return `<div class="audio-nameless-file"><div class="audio-nameless-file-heading"><strong>${escapeHtml(format)}</strong><small>${formatAudioSize(file.size_bytes)}${freshness}</small></div><audio controls preload="none" src="${escapeHtml(file.audio_url)}" aria-label="${localizedText("Odsłuch STRREF ")}${escapeHtml(item.strref)} · ${escapeHtml(format)}"></audio></div>`;
+      }).join("") : `<small class="audio-nameless-no-audio">${localizedText("Brak wygenerowanego pliku audio.")}</small>`;
+      const status = version.approved && version.current ? "ZATWIERDZONE" : version.current ? "DO ODSŁUCHU" : "NIEAKTUALNE";
+      return `<article class="audio-nameless-version${selected ? " is-selected" : ""}"><header><label class="audio-variant-select"><input type="checkbox" data-nameless-audio-select data-strref="${escapeHtml(item.strref)}" data-version="${escapeHtml(version.id)}" data-engine="${escapeHtml(version.engine || "")}" data-current="${version.current ? "true" : "false"}" data-approved="${version.approved ? "true" : "false"}" ${selected ? "checked" : ""}><span>${localizedText("Zaznacz wersję")}</span></label><div class="audio-nameless-version-meta"><strong>${localizedText("Wersja")} ${index + 1} · ${escapeHtml(version.engine || localizedText("silnik nieznany"))}</strong><small>${localizedText(status)} · ${version.current ? localizedText("aktualna") : localizedText("nieaktualna")}</small></div><div class="audio-nameless-version-actions">${version.current && !version.approved ? `<button type="button" class="button button-quiet" data-nameless-audio-approve data-strref="${escapeHtml(item.strref)}" data-version="${escapeHtml(version.id)}">${localizedText("Zatwierdź")}</button>` : ""}<button type="button" class="button button-danger" data-nameless-audio-delete data-strref="${escapeHtml(item.strref)}" data-version="${escapeHtml(version.id)}">${localizedText("Usuń wersję")}</button></div></header><div class="audio-nameless-files">${fileCards}</div></article>`;
+    }).join("") : `<small class="audio-nameless-no-audio">${localizedText("Brak wygenerowanego pliku audio.")}</small>`;
     const status = { approved: "ZATWIERDZONE", review: "DO ODSŁUCHU", outdated: "NIEAKTUALNE", other_engine: "INNY MODEL", missing: "BEZ AUDIO" }[item.status] || "AUDIO";
-    return `<article class="audio-library-row audio-nameless-row"><div class="audio-library-row-main"><div class="audio-library-row-heading"><strong>${localizedText("Bezimienny")}</strong><span class="audio-file-tag">STRREF ${escapeHtml(item.strref)}</span><span class="audio-file-tag">${escapeHtml(item.resref || `PN${Number(item.strref).toString(16).toUpperCase().padStart(6, "0")}`)}</span><span class="audio-file-tag">${localizedText(status)}</span></div><p class="audio-nameless-text">${escapeHtml(item.polish || `(${localizedText("brak polskiego tekstu")})`)}</p><small>EN: ${escapeHtml(item.english || "—")} · ${versions.length}${localizedText(" wersji audio")}</small>${players}</div></article>`;
+    const resref = item.resref || `PN${Number(item.strref).toString(16).toUpperCase().padStart(6, "0")}`;
+    return `<article class="audio-library-row audio-nameless-row"><header class="audio-nameless-item-heading"><div class="audio-library-row-heading"><strong>${localizedText("Bezimienny")}</strong><span class="audio-file-tag">STRREF ${escapeHtml(item.strref)}</span><span class="audio-file-tag">${escapeHtml(resref)}</span><span class="audio-file-tag">${localizedText(status)}</span></div><span class="audio-nameless-version-count">${formatNumber(versions.length)} ${localizedText("wersji audio")}</span></header><p class="audio-nameless-text">${escapeHtml(item.polish || `(${localizedText("brak polskiego tekstu")})`)}</p><div class="audio-nameless-translation"><span class="label">TEKST ANGIELSKI</span><p>${escapeHtml(item.english || "—")}</p></div><div class="audio-nameless-version-list">${players}</div></article>`;
   }).join("");
+  updateNamelessAudioControls();
+}
+
+const namelessAudioSelectionKey = (strref, version) => `${strref}:${version}`;
+
+function updateNamelessAudioControls() {
+  const selected = [...ui.namelessAudioSelection.values()];
+  const currentEngine = selected.filter((item) => item.engine === ui.namelessAudioActiveEngine && item.current && !item.approved);
+  byId("namelessAudioSelectionCount").textContent = `${formatNumber(selected.length)} ${localizedText("wersji zaznaczonych")}`;
+  byId("namelessAudioConvertSelected").disabled = !selected.length || Boolean(ui.audioConversionJobId);
+  byId("namelessAudioApproveSelected").disabled = !currentEngine.length || Boolean(ui.audioConversionJobId);
+  byId("namelessAudioDeleteSelected").disabled = !selected.length || selected.length > 250 || Boolean(ui.audioConversionJobId);
+  byId("namelessAudioDeleteSelected").title = selected.length > 250 ? localizedText("Usuwaj maksymalnie 250 wersji naraz.") : "";
+  byId("namelessAudioClearSelection").disabled = !selected.length;
+  byId("namelessAudioSelectPage").disabled = !ui.namelessAudioItems.length || Boolean(ui.audioConversionJobId);
+  byId("namelessAudioSelectFiltered").disabled = Boolean(ui.audioConversionJobId);
+  byId("namelessAudioSelectMissingOgg").disabled = Boolean(ui.audioConversionJobId);
+  byId("namelessAudioSelectWithOgg").disabled = Boolean(ui.audioConversionJobId);
+}
+
+function selectNamelessAudioVersions(items) {
+  const next = new Map(ui.namelessAudioSelection);
+  items.forEach((item) => next.set(namelessAudioSelectionKey(item.strref, item.version), item));
+  ui.namelessAudioSelection = next;
+  renderNamelessAudioRows(ui.namelessAudioItems);
+}
+
+async function selectFilteredNamelessAudioVersions(format = "all") {
+  const params = new URLSearchParams({
+    query: byId("namelessAudioSearch").value,
+    status: byId("namelessAudioStatus").value,
+    format,
+  });
+  byId("namelessAudioProgress").hidden = false;
+  byId("namelessAudioProgress").textContent = localizedText("Pobieram listę wersji audio Bezimiennego…");
+  try {
+    const result = await api(`/api/nameless/audio-files?${params}`);
+    selectNamelessAudioVersions(result.items || []);
+    showToast(`${localizedText("Zaznaczono wersje audio:")} ${formatNumber(result.total || 0)}.`);
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    byId("namelessAudioProgress").hidden = true;
+  }
+}
+
+async function deleteSelectedNamelessAudioVersions(items) {
+  if (!items.length || items.length > 250 || ui.audioConversionJobId) return;
+  if (!window.confirm(`${localizedText("Usunąć zaznaczone wersje Bezimiennego wraz z powiązanymi plikami WAV i OGG?")}\n${formatNumber(items.length)} ${localizedText("wersji audio")}`)) return;
+  byId("namelessAudioProgress").hidden = false;
+  byId("namelessAudioProgress").textContent = localizedText("Usuwam zaznaczone wersje audio Bezimiennego…");
+  try {
+    const result = await api("/api/nameless/audio", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: items.map(({ strref, version }) => ({ strref, version })) }) });
+    ui.namelessAudioSelection = new Map();
+    showToast(result.cleanup_warning || `${localizedText("Usunięto wersje audio:")} ${formatNumber(result.deleted)}.`, Boolean(result.cleanup_warning));
+    await loadNamelessAudioLibrary();
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    byId("namelessAudioProgress").hidden = true;
+  }
+}
+
+async function convertSelectedNamelessAudioToOgg() {
+  const items = [...ui.namelessAudioSelection.values()];
+  if (!items.length || ui.audioConversionJobId) return;
+  if (!window.confirm(`${localizedText("Utworzyć brakujące OGG dla zaznaczonych wersji Bezimiennego?")}\n${formatNumber(items.length)} ${localizedText("wersji audio")}`)) return;
+  try {
+    const result = await api("/api/audio/conversions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scope: "nameless_selected", nameless_items: items.map(({ strref, version }) => ({ strref, version })), profile: { ...audioOutputProfileFromForm(), format: "ogg" }, mode: "variant" }) });
+    ui.audioConversionJobId = result.job_id;
+    updateAudioSelectionCount();
+    await pollAudioConversion(result.job_id);
+    await loadNamelessAudioLibrary();
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function approveSelectedNamelessAudioVersions() {
+  const items = [...ui.namelessAudioSelection.values()]
+    .filter((item) => item.engine === ui.namelessAudioActiveEngine && item.current && !item.approved)
+    .map(({ strref, version }) => ({ strref, version }));
+  if (!items.length || ui.audioConversionJobId) return;
+  try {
+    const result = await api("/api/nameless/review", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items, approved: true }) });
+    showToast(`${localizedText("Zatwierdzono aktualne wersje:")} ${formatNumber(result.updated)} · ${localizedText("pominięto:")} ${formatNumber(result.skipped)}.`);
+    await loadNamelessAudioLibrary();
+  } catch (error) {
+    showToast(error.message, true);
+  }
 }
 
 async function loadNamelessAudioLibrary() {
@@ -365,6 +468,7 @@ async function loadNamelessAudioLibrary() {
   try {
     const result = await api(`/api/nameless/responses?${params}`);
     if (requestId !== ui.namelessAudioRequestId) return;
+    ui.namelessAudioActiveEngine = result.active_engine || ui.namelessAudioActiveEngine;
     ui.namelessAudioItems = Array.isArray(result.items) ? result.items : [];
     ui.namelessAudioTotal = result.total || 0;
     ui.namelessAudioPages = Math.max(1, Math.ceil(ui.namelessAudioTotal / 50));
@@ -885,8 +989,11 @@ function renderAudioConversionProgress(job) {
   const progress = byId("audioConversionProgress");
   const active = ["queued", "running", "cancelling"].includes(job.state);
   const percent = job.total ? Math.round((job.completed / job.total) * 100) : 0;
+  const currentFile = job.current_line_id?.startsWith("nameless:")
+    ? ` · STRREF ${job.current_line_id.slice("nameless:".length)}`
+    : job.current_line_id ? ` · ${job.current_line_id}` : "";
   progress.hidden = false;
-  byId("audioConversionStatus").textContent = active ? `${job.state === "queued" ? "Oczekuje na konwersję" : job.state === "cancelling" ? "Kończę bieżący plik" : job.stage === "scanning" ? "Sprawdzam dostępne nagrania" : "Konwertuję pliki audio"} · ${formatNumber(job.completed)} / ${formatNumber(job.total)}` : `Konwersja ${job.state === "completed" ? "zakończona" : job.state === "cancelled" ? "przerwana" : "zakończona z błędami"}`;
+  byId("audioConversionStatus").textContent = active ? `${job.state === "queued" ? "Oczekuje na konwersję" : job.state === "cancelling" ? "Kończę bieżący plik" : job.stage === "scanning" ? "Sprawdzam dostępne nagrania" : "Konwertuję pliki audio"} · ${formatNumber(job.completed)} / ${formatNumber(job.total)}${currentFile}` : `Konwersja ${job.state === "completed" ? "zakończona" : job.state === "cancelled" ? "przerwana" : "zakończona z błędami"}`;
   byId("audioConversionPercent").textContent = `${percent}%`;
   byId("audioConversionBar").style.width = `${percent}%`;
   const errorSummary = (job.errors || []).slice(0, 3).map((error) => `${error.line_id || "Audio"}: ${error.message}`).join(" · ");
@@ -7901,12 +8008,50 @@ byId("namelessAudioPageGo").addEventListener("click", () => {
     void loadNamelessAudioLibrary();
   }
 });
+byId("namelessAudioSelectPage").addEventListener("click", () => {
+  selectNamelessAudioVersions(ui.namelessAudioItems.flatMap((item) => (item.versions || []).map((version) => ({
+    strref: item.strref, version: version.id, engine: version.engine || "", current: Boolean(version.current), approved: Boolean(version.approved),
+  }))));
+});
+byId("namelessAudioSelectFiltered").addEventListener("click", () => selectFilteredNamelessAudioVersions("all"));
+byId("namelessAudioSelectMissingOgg").addEventListener("click", () => selectFilteredNamelessAudioVersions("missing_ogg"));
+byId("namelessAudioSelectWithOgg").addEventListener("click", () => selectFilteredNamelessAudioVersions("has_ogg"));
+byId("namelessAudioClearSelection").addEventListener("click", () => {
+  ui.namelessAudioSelection = new Map();
+  renderNamelessAudioRows(ui.namelessAudioItems);
+});
+byId("namelessAudioConvertSelected").addEventListener("click", convertSelectedNamelessAudioToOgg);
+byId("namelessAudioApproveSelected").addEventListener("click", approveSelectedNamelessAudioVersions);
+byId("namelessAudioDeleteSelected").addEventListener("click", () => deleteSelectedNamelessAudioVersions([...ui.namelessAudioSelection.values()]));
+byId("namelessAudioList").addEventListener("change", (event) => {
+  const checkbox = event.target.closest("[data-nameless-audio-select]");
+  if (!checkbox) return;
+  const key = namelessAudioSelectionKey(checkbox.dataset.strref, checkbox.dataset.version);
+  const next = new Map(ui.namelessAudioSelection);
+  if (checkbox.checked) next.set(key, {
+    strref: Number(checkbox.dataset.strref), version: checkbox.dataset.version, engine: checkbox.dataset.engine,
+    current: checkbox.dataset.current === "true", approved: checkbox.dataset.approved === "true",
+  });
+  else next.delete(key);
+  ui.namelessAudioSelection = next;
+  checkbox.closest(".audio-nameless-version")?.classList.toggle("is-selected", checkbox.checked);
+  updateNamelessAudioControls();
+});
 byId("openNamelessAudioManager").addEventListener("click", () => {
   ui.namelessReturnTab = "audio-tools";
   activateStudioView("nameless");
 });
 byId("namelessAudioList").addEventListener("click", (event) => {
   if (event.target.closest("#retryNamelessAudioLibrary")) void loadNamelessAudioLibrary();
+  const approve = event.target.closest("[data-nameless-audio-approve]");
+  if (approve) {
+    const { strref, version } = approve.dataset;
+    api(`/api/nameless/review/${encodeURIComponent(strref)}/${encodeURIComponent(version)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved: true }) })
+      .then(() => loadNamelessAudioLibrary()).catch((error) => showToast(error.message, true));
+    return;
+  }
+  const remove = event.target.closest("[data-nameless-audio-delete]");
+  if (remove) void deleteSelectedNamelessAudioVersions([{ strref: Number(remove.dataset.strref), version: remove.dataset.version }]);
 });
 document.querySelectorAll("[data-audio-open-view]").forEach((button) => {
   button.addEventListener("click", () => activateStudioView(button.dataset.audioOpenView));
@@ -7922,6 +8067,7 @@ byId("audioLibraryClearFilters").addEventListener("click", () => {
   loadAudioLibrary();
 });
 window.addEventListener("localechange", () => renderAudioLibraryRows(ui.audioLibraryItems));
+window.addEventListener("localechange", () => renderNamelessAudioRows(ui.namelessAudioItems));
 window.addEventListener("localechange", () => renderCharacters());
 byId("audioLibrarySpeaker").addEventListener("change", () => { ui.audioLibraryPage = 1; loadAudioLibrary(); });
 byId("audioLibraryGroup").addEventListener("change", () => { ui.audioLibraryPage = 1; loadAudioLibrary(); });

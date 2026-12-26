@@ -1926,7 +1926,7 @@ def model_audio_directory_entries(
                     audio_files.add(os.path.normcase(entry.name))
     except FileNotFoundError:
         return [], set(), []
-    except OSError as error:
+    except (OSError, RuntimeError) as error:
         LOGGER.warning("Nie udało się odczytać katalogu modelowych nagrań %s: %s", directory, error)
         return [], set(), []
     return records, audio_files, directories
@@ -5379,12 +5379,39 @@ def nameless_audio_missing_ogg() -> tuple[list[dict[str, Any]], int]:
             if not isinstance(version_id, str) or not re.fullmatch(r"[a-f0-9]{32}", version_id):
                 continue
             strref = int(raw_ref)
-            source = nameless_record_path(strref, version_id)
-            if not source.is_file() or source.with_suffix(".ogg").is_file():
+            source = safe_nameless_record_path(strref, version_id)
+            if not source.is_file() or nameless_ogg_is_current(source):
                 skipped += 1
                 continue
             items.append({"strref": strref, "version": version_id, "source": source})
     return items, skipped
+
+
+def nameless_audio_selected_ogg(raw_items: Any) -> tuple[list[dict[str, Any]], int]:
+    if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= 50000:
+        raise HTTPException(400, "Wybierz od 1 do 50 000 wersji Bezimiennego do konwersji.")
+    state = state_snapshot()
+    records = state.get("nameless_responses", {})
+    selected: list[dict[str, Any]] = []
+    skipped = 0
+    seen: set[tuple[int, str]] = set()
+    for item in raw_items:
+        if (not isinstance(item, dict) or type(item.get("strref")) is not int or item["strref"] < 0
+                or not isinstance(item.get("version"), str) or not re.fullmatch(r"[a-f0-9]{32}", item["version"])):
+            raise HTTPException(400, "Lista zawiera nieprawidłową wersję odpowiedzi.")
+        strref, version = item["strref"], item["version"]
+        key = (strref, version)
+        if key in seen:
+            continue
+        seen.add(key)
+        if not any(record.get("id") == version for record in records.get(str(strref), [])):
+            raise HTTPException(404, f"Nie znaleziono wersji STRREF {strref}.")
+        source = safe_nameless_record_path(strref, version)
+        if not source.is_file() or nameless_ogg_is_current(source):
+            skipped += 1
+            continue
+        selected.append({"strref": strref, "version": version, "source": source})
+    return selected, skipped
 
 
 def run_audio_conversion(
@@ -5489,7 +5516,7 @@ def run_audio_conversion(
                     }
                 temporary = destination.with_name(destination.stem + ".tmp-" + uuid.uuid4().hex[:8] + ".ogg")
                 try:
-                    if destination.exists():
+                    if nameless_ogg_is_current(source):
                         with AUDIO_CONVERSION_LOCK:
                             current = AUDIO_CONVERSION_JOBS[job_id]
                             AUDIO_CONVERSION_JOBS[job_id] = {
@@ -5501,7 +5528,7 @@ def run_audio_conversion(
                     if cancel_event.is_set():
                         temporary.unlink(missing_ok=True)
                         break
-                    temporary.replace(destination)
+                    os.replace(temporary, destination)
                     with AUDIO_CONVERSION_LOCK:
                         current = AUDIO_CONVERSION_JOBS[job_id]
                         AUDIO_CONVERSION_JOBS[job_id] = {
@@ -5549,23 +5576,34 @@ def start_audio_conversion(payload: dict[str, Any] = Body(...)) -> dict[str, Any
     mode = payload.get("mode", "variant")
     if not isinstance(mode, str) or mode not in {"variant", "replace"}:
         raise HTTPException(status_code=400, detail="Wybierz zapis nowej wersji albo podmianę aktywnego pliku.")
-    if payload.get("scope") == "missing_ogg":
+    scope = payload.get("scope")
+    if scope in {"missing_ogg", "nameless_selected"}:
         profile = {**profile, "format": "ogg"}
         mode = "variant"
-    lines, skipped = resolve_audio_conversion_lines(payload)
-    nameless_items, nameless_skipped = nameless_audio_missing_ogg() if payload.get("scope") == "missing_ogg" else ([], 0)
-    skipped += nameless_skipped
-    total = len(lines) + len(nameless_items)
-    if not total:
-        detail = (
-            "Wszystkie wygenerowane pliki mają już odpowiednik OGG."
-            if payload.get("scope") == "missing_ogg"
-            else "W wybranym zakresie nie ma wygenerowanych plików do konwersji."
-        )
-        raise HTTPException(status_code=409, detail=detail)
+    if scope == "nameless_selected":
+        lines, skipped, nameless_items, nameless_skipped = [], 0, [], 0
+    elif scope == "missing_ogg":
+        lines, skipped = resolve_audio_conversion_lines(payload)
+        nameless_items, nameless_skipped = [], 0
+    else:
+        lines, skipped = resolve_audio_conversion_lines(payload)
+        nameless_items, nameless_skipped = [], 0
     with JOB_LOCK:
         if project_jobs_active():
             raise HTTPException(status_code=409, detail="Zakończ generowanie, konwersję lub kompilację przed rozpoczęciem nowej operacji.")
+        if scope == "nameless_selected":
+            nameless_items, nameless_skipped = nameless_audio_selected_ogg(payload.get("nameless_items"))
+        elif scope == "missing_ogg":
+            nameless_items, nameless_skipped = nameless_audio_missing_ogg()
+        skipped += nameless_skipped
+        total = len(lines) + len(nameless_items)
+        if not total:
+            detail = (
+                "Wszystkie wygenerowane pliki mają już odpowiednik OGG."
+                if scope == "missing_ogg"
+                else "W wybranym zakresie nie ma wygenerowanych plików do konwersji."
+            )
+            raise HTTPException(status_code=409, detail=detail)
         with AUDIO_CONVERSION_LOCK:
             job_id = uuid.uuid4().hex
             cancel_event = threading.Event()
@@ -9372,6 +9410,55 @@ def nameless_record_path(strref: int, version: str) -> Path:
     return STATE_PATH.parent / "nameless-audio" / str(strref) / f"{version}.wav"
 
 
+def safe_nameless_record_path(strref: int, version: str) -> Path:
+    if type(strref) is not int or strref < 0 or not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{32}", version):
+        raise HTTPException(400, "Nieprawidłowy identyfikator nagrania Bezimiennego.")
+    root = STATE_PATH.parent / "nameless-audio"
+    source = nameless_record_path(strref, version)
+    ogg = source.with_suffix(".ogg")
+    if root.is_symlink() or source.parent.is_symlink() or source.is_symlink() or ogg.is_symlink():
+        raise HTTPException(400, "Ścieżka pliku odpowiedzi jest nieprawidłowa.")
+    try:
+        resolved_root = root.resolve()
+        if not source.resolve().is_relative_to(resolved_root) or not ogg.resolve().is_relative_to(resolved_root):
+            raise HTTPException(400, "Ścieżka pliku odpowiedzi jest nieprawidłowa.")
+    except (OSError, RuntimeError) as error:
+        raise HTTPException(400, "Nie można sprawdzić ścieżki pliku odpowiedzi.") from error
+    return source
+
+
+def nameless_audio_file_entries(strref: int, version: str) -> list[dict[str, Any]]:
+    base = safe_nameless_record_path(strref, version)
+    files = []
+    for audio_format, path in (("wav", base), ("ogg", base.with_suffix(".ogg"))):
+        if not path.is_file():
+            continue
+        files.append({
+            "format": audio_format,
+            "size_bytes": path.stat().st_size,
+            "current": audio_format != "ogg" or nameless_ogg_is_current(base),
+            "audio_url": f"/api/nameless/audio/{strref}/{version}?format={audio_format}",
+        })
+    return files
+
+
+def nameless_ogg_is_current(source: Path) -> bool:
+    ogg = source.with_suffix(".ogg")
+    if not source.is_file() or not ogg.is_file():
+        return False
+    try:
+        if ogg.stat().st_mtime_ns < source.stat().st_mtime_ns:
+            return False
+        with ogg.open("rb") as audio_file:
+            return audio_file.read(4) == b"OggS"
+    except OSError:
+        return False
+
+
+def nameless_package_audio_path(source: Path) -> Path:
+    return source.with_suffix(".ogg") if nameless_ogg_is_current(source) else source
+
+
 def nameless_voice_signature(state: dict) -> str:
     signature = voice_profile_signature(NAMELESS_PROFILE_ID, state)
     return hashlib.sha256(json.dumps(signature, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -9399,7 +9486,9 @@ def list_nameless_responses(query: str = "", speaker: str = "", dialogue: str = 
     if offset < 0 or not 1 <= limit <= 100 or status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"}:
         raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
     filtered = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
-    return {"total": len(filtered), "items": filtered[offset:offset + limit]}
+    page = filtered[offset:offset + limit]
+    items = [{**row, "versions": [{**version, "files": nameless_audio_file_entries(row["strref"], version["id"])} for version in row["versions"]]} for row in page]
+    return {"total": len(filtered), "items": items, "active_engine": state_snapshot().get("tts_engine", "voxcpm2")}
 
 
 def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status: str, structure: str = "all", assignment: str = "all") -> list[dict]:
@@ -9482,16 +9571,20 @@ def list_selectable_nameless_refs(query: str = "", speaker: str = "", dialogue: 
 
 
 @app.get("/api/nameless/audio-files")
-def list_filtered_nameless_audio_files(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all") -> dict:
-    if status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"}:
+def list_filtered_nameless_audio_files(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all", format: str = "all") -> dict:
+    if status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"} or format not in {"all", "has_ogg", "missing_ogg"}:
         raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
     rows = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
-    items = [
-        {"strref": row["strref"], "version": version["id"]}
-        for row in rows
-        for version in row.get("versions", [])
-    ]
-    return {"total": len(items), "items": items}
+    items = []
+    for row in rows:
+        for version in row.get("versions", []):
+            has_ogg = nameless_ogg_is_current(safe_nameless_record_path(row["strref"], version["id"]))
+            if format == "has_ogg" and not has_ogg or format == "missing_ogg" and has_ogg:
+                continue
+            items.append({"strref": row["strref"], "version": version["id"],
+                          "engine": version.get("engine", ""), "current": version.get("current", False),
+                          "approved": version.get("approved", False), "has_ogg": has_ogg})
+    return {"total": len(items), "items": items, "active_engine": state_snapshot().get("tts_engine", "voxcpm2")}
 
 
 @app.get("/api/nameless/samples")
@@ -9518,13 +9611,17 @@ def nameless_summary() -> dict:
 
 
 @app.get("/api/nameless/audio/{strref}/{version}")
-def play_nameless_audio(strref: int, version: str, request: Request):
+def play_nameless_audio(strref: int, version: str, request: Request, format: str = "preferred"):
+    if format not in {"preferred", "wav", "ogg"}:
+        raise HTTPException(400, "Wybierz format WAV albo OGG.")
     record = next((v for v in state_snapshot().get("nameless_responses", {}).get(str(strref), []) if v["id"] == version), None)
     if not record:
         raise HTTPException(404, "Nie znaleziono wersji odpowiedzi.")
-    wav_path = nameless_record_path(strref, version)
+    wav_path = safe_nameless_record_path(strref, version)
     ogg_path = wav_path.with_suffix(".ogg")
-    path = ogg_path if ogg_path.is_file() else wav_path
+    path = ogg_path if format == "ogg" else wav_path if format == "wav" else nameless_package_audio_path(wav_path)
+    if not path.is_file():
+        raise HTTPException(404, "Nie znaleziono pliku w wybranym formacie.")
     return audio_response(path, "audio/ogg" if path.suffix.lower() == ".ogg" else "audio/wav", request)
 
 
@@ -9533,8 +9630,11 @@ def delete_nameless_audio(payload: dict = Body(...)) -> dict:
     targets = validated_nameless_delete_targets(payload.get("items"))
     if project_jobs_active():
         raise HTTPException(409, "Nie można usuwać nagrań podczas aktywnego zadania.")
-    delete_nameless_records(targets)
-    return {"deleted": len(targets)}
+    cleanup_warning = delete_nameless_records(targets)
+    response = {"deleted": len(targets)}
+    if cleanup_warning:
+        response["cleanup_warning"] = "Pliki usunięto z biblioteki, ale pozostał katalog tymczasowy do sprzątnięcia."
+    return response
 
 
 def validated_nameless_delete_targets(items: Any) -> list[tuple[int, str]]:
@@ -9551,21 +9651,25 @@ def validated_nameless_delete_targets(items: Any) -> list[tuple[int, str]]:
     return targets
 
 
-def delete_nameless_records(targets: list[tuple[int, str]]) -> None:
+def delete_nameless_records(targets: list[tuple[int, str]]) -> bool:
     root = (STATE_PATH.parent / "nameless-audio").resolve()
     staged: list[tuple[Path, Path]] = []
+    cleanup_warning = False
     with JOB_LOCK:
         if any(job.get("state") in {"queued", "running", "cancelling"} for job in JOBS.values()):
             raise HTTPException(409, "Nie można usuwać nagrań podczas aktywnego zadania.")
+        if audio_conversion_active():
+            raise HTTPException(409, "Nie można usuwać nagrań podczas aktywnej konwersji audio.")
         with STATE_LOCK:
             records = STATE.get("nameless_responses", {})
             paths = []
             for strref, version in targets:
                 record = next((v for v in records.get(str(strref), []) if v.get("id") == version), None)
-                path = nameless_record_path(strref, version)
-                if not record or path.is_symlink() or not path.resolve().is_relative_to(root):
+                path = safe_nameless_record_path(strref, version)
+                related_paths = (path, path.with_suffix(".ogg"))
+                if not record or any(candidate.is_symlink() or not candidate.resolve().is_relative_to(root) for candidate in related_paths):
                     raise HTTPException(404, f"Nie znaleziono nagrania STRREF {strref}.")
-                paths.append((strref, version, path if path.is_file() else None))
+                paths.extend((strref, version, candidate) for candidate in related_paths if candidate.is_file())
             staging_root = root / ".deleting"
             staging_root.mkdir(parents=True, exist_ok=True)
             if staging_root.is_symlink() or staging_root.resolve().parent != root:
@@ -9574,9 +9678,7 @@ def delete_nameless_records(targets: list[tuple[int, str]]) -> None:
             try:
                 staging.mkdir(exist_ok=False)
                 for index, (_, _, path) in enumerate(paths):
-                    if path is None:
-                        continue
-                    staged_path = staging / f"{index}.wav"
+                    staged_path = staging / f"{index}{path.suffix.lower()}"
                     os.replace(path, staged_path)
                     staged.append((path, staged_path))
                 update_state(lambda current: remove_nameless_versions(current, targets))
@@ -9593,7 +9695,9 @@ def delete_nameless_records(targets: list[tuple[int, str]]) -> None:
                 shutil.rmtree(staging)
                 staging.parent.rmdir()
             except OSError as error:
-                raise HTTPException(500, "Nagrania usunięto z biblioteki, ale nie udało się posprzątać plików tymczasowych.") from error
+                LOGGER.warning("Nie udało się posprzątać katalogu usuniętych nagrań %s: %s", staging, error)
+                cleanup_warning = True
+    return cleanup_warning
 
 
 def remove_nameless_versions(current: dict, targets: list[tuple[int, str]]) -> dict:
@@ -9607,7 +9711,8 @@ def remove_nameless_versions(current: dict, targets: list[tuple[int, str]]) -> d
 @app.put("/api/nameless/review/{strref}/{version}")
 def review_nameless_audio(strref: int, version: str, payload: dict = Body(...)) -> dict:
     approved = payload.get("approved")
-    if not isinstance(approved, bool) or not nameless_record_path(strref, version).is_file():
+    audio_path = safe_nameless_record_path(strref, version)
+    if not isinstance(approved, bool) or not audio_path.is_file():
         raise HTTPException(400, "Sprawdź wersję i status zatwierdzenia.")
     state = state_snapshot()
     row = nameless_rows().get(strref)
@@ -9634,13 +9739,29 @@ def review_nameless_audio(strref: int, version: str, payload: dict = Body(...)) 
 @app.put("/api/nameless/review")
 def review_nameless_audio_bulk(payload: dict = Body(...)) -> dict:
     refs = payload.get("strrefs")
+    requested_items = payload.get("items")
     approved = payload.get("approved")
-    if (not isinstance(refs, list) or not refs or len(refs) > 50000
-            or any(type(ref) is not int or ref < 0 for ref in refs)
-            or approved is not True):
+    if approved is not True:
         raise HTTPException(400, "Wybierz odpowiedzi do zatwierdzenia.")
-
-    refs = list(dict.fromkeys(refs))
+    if isinstance(requested_items, list):
+        if (not requested_items or len(requested_items) > 50000
+                or any(not isinstance(item, dict)
+                       or type(item.get("strref")) is not int or item["strref"] < 0
+                       or not isinstance(item.get("version"), str)
+                       or not re.fullmatch(r"[a-f0-9]{32}", item["version"])
+                       for item in requested_items)):
+            raise HTTPException(400, "Wybierz poprawne wersje odpowiedzi do zatwierdzenia.")
+        selected_targets = list(dict.fromkeys((item["strref"], item["version"]) for item in requested_items))
+        targets_by_ref = {ref: (ref, version_id) for ref, version_id in selected_targets}
+        targets = list(targets_by_ref.values())
+        refs = list(dict.fromkeys(ref for ref, _ in targets))
+    else:
+        if (not isinstance(refs, list) or not refs or len(refs) > 50000
+                or any(type(ref) is not int or ref < 0 for ref in refs)):
+            raise HTTPException(400, "Wybierz odpowiedzi do zatwierdzenia.")
+        refs = list(dict.fromkeys(refs))
+        targets = []
+    requested_count = len(targets) if requested_items else len(refs)
     current = state_snapshot()
     engine = current.get("tts_engine", "voxcpm2")
     rows = nameless_rows()
@@ -9648,19 +9769,29 @@ def review_nameless_audio_bulk(payload: dict = Body(...)) -> dict:
     refs_with_current_engine_audio = {ref for ref in refs if ref in rows
                                       and any(version.get("engine") == engine for version in records.get(str(ref), []))}
     profile_signatures = nameless_profile_signatures(rows, current, refs_with_current_engine_audio)
-    targets = []
-    for ref in refs:
-        row = rows.get(ref)
-        if not row or not nameless_response_is_eligible({**row, "strref": ref}, current):
-            continue
-        versions = [version for version in records.get(str(ref), []) if version.get("engine") == engine]
-        target = next((version for version in reversed(versions)
-                       if isinstance(version.get("id"), str)
-                       and re.fullmatch(r"[a-f0-9]{32}", version["id"])
-                       and nameless_version_is_current(row, version, current, profile_signatures)
-                       and nameless_record_path(ref, version["id"]).is_file()), None)
-        if target:
-            targets.append((ref, target["id"]))
+    if not requested_items:
+        targets = []
+        for ref in refs:
+            row = rows.get(ref)
+            if not row or not nameless_response_is_eligible({**row, "strref": ref}, current):
+                continue
+            versions = [version for version in records.get(str(ref), []) if version.get("engine") == engine]
+            target = next((version for version in reversed(versions)
+                           if isinstance(version.get("id"), str)
+                           and re.fullmatch(r"[a-f0-9]{32}", version["id"])
+                           and nameless_version_is_current(row, version, current, profile_signatures)
+                           and safe_nameless_record_path(ref, version["id"]).is_file()), None)
+            if target:
+                targets.append((ref, target["id"]))
+    else:
+        targets = [
+            (ref, version_id) for ref, version_id in targets
+            if (ref in rows and nameless_response_is_eligible({**rows[ref], "strref": ref}, current)
+                and any(version.get("id") == version_id and version.get("engine") == engine
+                        and nameless_version_is_current(rows[ref], version, current, profile_signatures)
+                        and safe_nameless_record_path(ref, version_id).is_file()
+                        for version in records.get(str(ref), [])))
+        ]
 
     saved = current
     if targets:
@@ -9692,7 +9823,7 @@ def review_nameless_audio_bulk(payload: dict = Body(...)) -> dict:
             for version in saved_records.get(str(ref), []))
         for ref, target_id in targets
     )
-    return {"updated": updated, "skipped": len(refs) - updated, "engine": engine}
+    return {"updated": updated, "skipped": max(0, requested_count - updated), "engine": engine}
 
 
 @app.post("/api/nameless/generate/{strref}")
@@ -9756,8 +9887,9 @@ def generate_nameless_version(strref: int, cancel_event: threading.Event | None 
         if cancel_event.is_set():
             raise GenerationCancelled()
         version = uuid.uuid4().hex
-        path = nameless_record_path(strref, version)
+        path = safe_nameless_record_path(strref, version)
         path.parent.mkdir(parents=True, exist_ok=True)
+        path = safe_nameless_record_path(strref, version)
         sf.write(path, rendered.audio, rendered.sample_rate, subtype="PCM_16")
         record = {"id": version, "run_id": run_id, "engine": engine, "approved": False, "text": row["polish"],
                   "reference_signature": nameless_voice_signature(state),
@@ -9865,9 +9997,9 @@ def selected_nameless_audio(rows: dict, state: dict, audio_source: str, version_
         version = next((v for v in reversed(versions) if v.get("approved") and v.get("engine") == audio_source and (not version_id or v.get("run_id") == version_id)), None)
         if not version or not row or not nameless_response_is_eligible({**row, "strref": numeric_ref}, state) or not nameless_version_is_current(row, version, signature_state, profile_signatures):
             continue
-        path = nameless_record_path(numeric_ref, version["id"])
+        path = safe_nameless_record_path(numeric_ref, version["id"])
         if path.is_file():
-            selected.append((numeric_ref, path))
+            selected.append((numeric_ref, nameless_package_audio_path(path)))
     return selected
 
 

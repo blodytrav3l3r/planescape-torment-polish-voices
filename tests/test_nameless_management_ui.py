@@ -97,6 +97,118 @@ def test_nameless_filters_selection_and_bulk_review_are_available_and_responsive
         browser.close()
 
 
+def test_audio_tab_manages_nameless_versions_and_shows_each_format():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+
+        def serve(route):
+            path = route.request.url.split("?", 1)[0].split("studio.local", 1)[-1]
+            if path in {"", "/"}:
+                return route.fulfill(path=WEB / "index.html")
+            if path == "/static/app.js":
+                script = (WEB / "app.js").read_text(encoding="utf-8").rsplit("\ninit();", 1)[0]
+                return route.fulfill(body=script, content_type="text/javascript")
+            if path.startswith("/static/") and (WEB / Path(path).name).is_file():
+                return route.fulfill(path=WEB / Path(path).name)
+            return route.fulfill(json={"ok": True})
+
+        page.route("**/*", serve)
+        page.goto("http://studio.local/")
+        result = page.evaluate("""() => {
+          ui.namelessAudioActiveEngine = 'voxcpm2';
+          const sample = {strref:65605,resref:'PN010045',status:'approved',polish:'Czyli dokąd?',english:'Like where?',versions:[{
+            id:'a'.repeat(32),engine:'voxcpm2',current:true,approved:true,files:[
+              {format:'wav',size_bytes:100,audio_url:'/wav'},
+              {format:'ogg',size_bytes:20,audio_url:'/ogg'},
+            ],
+          }]};
+          ui.namelessAudioItems = [sample];
+          renderNamelessAudioRows([sample]);
+          renderAudioConversionProgress({state:'running',stage:'converting',completed:4,total:12,skipped:0,failed:0,bytes_before:100,bytes_after:20,current_line_id:'nameless:65605'});
+          const ids = ['namelessAudioSelectPage','namelessAudioSelectFiltered','namelessAudioSelectMissingOgg',
+            'namelessAudioConvertSelected','namelessAudioApproveSelected','namelessAudioDeleteSelected',
+            'namelessAudioSelectionCount'];
+          return {
+            controls:ids.map(id => Boolean(byId(id))),
+            hasVersionRenderer:typeof renderNamelessAudioRows === 'function',
+            markup:byId('namelessAudioList')?.innerHTML || '',
+            formats:[...byId('namelessAudioList').querySelectorAll('.audio-nameless-file strong')].map(node => node.textContent),
+            players:byId('namelessAudioList').querySelectorAll('audio[controls]').length,
+            progress:byId('audioConversionStatus').textContent,
+          };
+        }""")
+        browser.close()
+
+    assert all(result["controls"]), result
+    assert result["hasVersionRenderer"] is True
+    assert result["formats"] == ["WAV", "OGG"], result
+    assert result["players"] == 2, result
+    assert "STRREF 65605" in result["progress"], result
+
+
+def test_audio_tab_converts_selected_nameless_version_through_shared_conversion_job():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+
+        def serve(route):
+            path = route.request.url.split("?", 1)[0].split("studio.local", 1)[-1]
+            if path in {"", "/"}:
+                return route.fulfill(path=WEB / "index.html")
+            if path == "/static/app.js":
+                script = (WEB / "app.js").read_text(encoding="utf-8").rsplit("\ninit();", 1)[0]
+                return route.fulfill(body=script, content_type="text/javascript")
+            if path.startswith("/static/") and (WEB / Path(path).name).is_file():
+                return route.fulfill(path=WEB / Path(path).name)
+            return route.fulfill(json={"ok": True})
+
+        page.route("**/*", serve)
+        page.goto("http://studio.local/")
+        result = page.evaluate("""async () => {
+          const requests = [];
+          const sample = {strref:65605,resref:'PN010045',status:'review',polish:'Czyli dokąd?',english:'Like where?',versions:[{
+            id:'a'.repeat(32),engine:'voxcpm2',current:true,approved:false,files:[{format:'wav',size_bytes:100,audio_url:'/wav'}],
+          }]};
+          ui.namelessAudioItems = [sample];
+          ui.namelessAudioActiveEngine = 'voxcpm2';
+          window.confirm = () => true;
+          window.showToast = () => {};
+          window.api = async (path, options = {}) => {
+            requests.push({path,body:options.body ? JSON.parse(options.body) : null});
+            if (path === '/api/audio/conversions') return {job_id:'conversion-test'};
+            if (path.startsWith('/api/nameless/responses?')) return {items:[],total:0,active_engine:'voxcpm2'};
+            throw new Error('Unexpected API request: ' + path);
+          };
+          window.pollAudioConversion = async () => { ui.audioConversionJobId = ''; };
+          renderNamelessAudioRows([sample]);
+          const checkbox = byId('namelessAudioList').querySelector('[data-nameless-audio-select]');
+          checkbox.checked = true;
+          checkbox.dispatchEvent(new Event('change', {bubbles:true}));
+          const approveEnabled = !byId('namelessAudioApproveSelected').disabled;
+          await convertSelectedNamelessAudioToOgg();
+          return {requests,approveEnabled,selected:ui.namelessAudioSelection.size};
+        }""")
+        browser.close()
+
+    assert result["approveEnabled"] is True, result
+    assert result["requests"][0]["path"] == "/api/audio/conversions", result
+    assert result["requests"][0]["body"]["scope"] == "nameless_selected", result
+    assert result["requests"][0]["body"]["nameless_items"] == [{"strref": 65605, "version": "a" * 32}], result
+
+
 def test_nameless_generation_keeps_selected_responses_checked():
     with playwright.sync_playwright() as runtime:
         try:

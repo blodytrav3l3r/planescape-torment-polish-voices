@@ -73,7 +73,9 @@ const I18N = {
     startingWeiDU: "Uruchamiam WeiDU…",
     progressInstalling: "Instaluję mod…",
     progressUninstalling: "Odinstalowuję mod…",
-    progressWait: "Trwa praca WeiDU",
+    progressWait: "WeiDU działa · czekam na komunikaty",
+    progressCopying: "Kopiowanie plików moda",
+    progressPreparingEngine: "Przygotowuję silnik WeiDU",
     progressDone: "Zakończono",
     progressError: "Błąd",
     progressComponent: "Komponent {done} / {total}",
@@ -179,7 +181,9 @@ const I18N = {
     startingWeiDU: "Starting WeiDU…",
     progressInstalling: "Installing the mod…",
     progressUninstalling: "Uninstalling the mod…",
-    progressWait: "WeiDU is running",
+    progressWait: "WeiDU is running · waiting for output",
+    progressCopying: "Copying mod files",
+    progressPreparingEngine: "Preparing the WeiDU engine",
     progressDone: "Completed",
     progressError: "Error",
     progressComponent: "Component {done} / {total}",
@@ -237,6 +241,11 @@ const state = {
   logTimer: null,
   logPath: "",
   logLineCount: 0,
+  weiduProcessId: null,
+  weiduOutputBuffer: "",
+  weiduStreamLineCounts: new Map(),
+  weiduDebugLineCounts: new Map(),
+  logReadInFlight: false,
   selectedComponentsTotal: 0,
 };
 
@@ -590,6 +599,53 @@ function appendLog(message, kind = "") {
   setText("logCount", String(state.logLines));
 }
 
+function processWeiDULogLine(value, kind = "") {
+  const line = String(value).trim();
+  if (!line) return;
+  const logKind = kind || (/error|fatal|failed|nieznany układ|nie można/i.test(line) ? "error" : /successfully installed|installed successfully|SUCCESSFULLY/i.test(line) ? "ok" : "");
+  appendLog(line, logKind);
+  const installing = /^Installing \[(.+)]/i.exec(line);
+  const removing = /^Removing \[(.+)]/i.exec(line);
+  const component = installing || removing;
+  if (component) {
+    const total = Math.max(1, state.selectedComponentsTotal || 1);
+    const done = Math.min(state.installedComponents || 0, total);
+    setText("progressTitle", component[1] || t(installing ? "progressInstalling" : "progressUninstalling"));
+    setProgress({ percent: PstInstallProgress.componentPercent(done, total), status: t("progressComponent", { done, total }) });
+  }
+  if (/SUCCESSFULLY (?:INSTALLED|REMOVED)\b/i.test(line) && !/SUCCESSFULLY REMOVED OLD/i.test(line)) {
+    state.installedComponents = (state.installedComponents || 0) + 1;
+    const total = Math.max(1, state.selectedComponentsTotal || 1);
+    const done = Math.min(state.installedComponents, total);
+    setProgress({ percent: PstInstallProgress.componentPercent(done, total), status: t("progressComponent", { done, total }) });
+  }
+}
+
+function appendWeiDUOutput(chunk, kind = "") {
+  const stream = kind === "error" ? "stdErr" : "stdOut";
+  const normalized = `${state.weiduOutputBuffer[stream]}${String(chunk).replace(/\r\n?/g, "\n")}`;
+  const lines = normalized.split("\n");
+  state.weiduOutputBuffer[stream] = lines.pop() || "";
+  for (const line of lines) {
+    const text = line.trim();
+    if (!text) continue;
+    const streamCount = (state.weiduStreamLineCounts.get(text) || 0) + 1;
+    state.weiduStreamLineCounts.set(text, streamCount);
+    if (streamCount > (state.weiduDebugLineCounts.get(text) || 0)) processWeiDULogLine(line, kind);
+  }
+}
+
+function flushWeiDUOutput() {
+  for (const [stream, value] of Object.entries(state.weiduOutputBuffer)) {
+    const line = value.trim();
+    if (!line) continue;
+    const streamCount = (state.weiduStreamLineCounts.get(line) || 0) + 1;
+    state.weiduStreamLineCounts.set(line, streamCount);
+    if (streamCount > (state.weiduDebugLineCounts.get(line) || 0)) processWeiDULogLine(line, stream === "stdErr" ? "error" : "");
+  }
+  state.weiduOutputBuffer = { stdOut: "", stdErr: "" };
+}
+
 function setProgress({ indeterminate = false, percent = 0, title = "", status = "", mode = "" }) {
   const track = byId("progressTrack");
   const fill = byId("progressFill");
@@ -600,7 +656,7 @@ function setProgress({ indeterminate = false, percent = 0, title = "", status = 
   track.classList.toggle("is-error", mode === "error");
   fill.style.width = `${indeterminate ? 100 : visiblePercent}%`;
   track.setAttribute("aria-valuenow", String(visiblePercent));
-  setText("progressPercent", `${visiblePercent}%`);
+  setText("progressPercent", indeterminate && mode !== "complete" ? "…" : `${visiblePercent}%`);
   if (title) setText("progressTitle", title);
   if (status) setText("progressState", status);
 }
@@ -618,7 +674,6 @@ function setRunning(running, mode = null) {
   state.actionMode = mode;
   byId("browseButton").disabled = running;
   byId("gamePath").disabled = running;
-  byId("minimizeButton").disabled = running;
   syncComponentCards();
   updateSteps();
 }
@@ -638,6 +693,7 @@ async function copyPayloadToGame(gameDir) {
     const destination = joinPath(gameDir, item);
     if (!(await exists(source))) continue;
     appendLog(t("copyingItem", { name: item }));
+    setProgress({ indeterminate: true, title: t("progressCopying"), status: t("copyingItem", { name: item }) });
     if (await isDirectory(source)) {
       if (isWindows()) {
         const command = `robocopy ${quoteArg(source)} ${quoteArg(destination)} /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1`;
@@ -656,6 +712,7 @@ async function copyPayloadToGame(gameDir) {
 
 async function ensureEngine(gameDir) {
   appendLog(t("engineReady"));
+  setProgress({ indeterminate: true, title: t("progressPreparingEngine"), status: t("engineReady") });
   const engineName = state.manifest.tp2_file.replace(/\.tp2$/i, ".exe");
   const enginePath = joinPath(gameDir, engineName);
   const response = await fetch("./engine/weidu.exe", { cache: "no-store" });
@@ -668,39 +725,25 @@ async function ensureEngine(gameDir) {
 
 async function readWeiduLog() {
   if (!state.logPath) return;
+  if (state.logReadInFlight) return;
+  state.logReadInFlight = true;
   try {
     const text = await Neutralino.filesystem.readFile(state.logPath);
     const lines = text.replace(/\r/g, "").split("\n");
     while (lines.length && !lines[lines.length - 1]) lines.pop();
     for (let index = state.logLineCount; index < lines.length; index += 1) {
       const line = lines[index].trim();
-      if (!line) continue;
-      const kind = /error|fatal|nieznany uklad|nie można|failed/i.test(line) ? "error" : /successfully installed|installed successfully|SUCCESSFULLY/i.test(line) ? "ok" : "";
-      appendLog(line, kind);
-      const installing = /^Installing \[(.+)]/i.exec(line);
-      if (installing) {
-        const total = Math.max(1, state.selectedComponentsTotal || 1);
-        const done = Math.min(state.installedComponents || 0, total);
-        setText("progressTitle", installing[1] || t("progressInstalling"));
-        setProgress({ percent: PstInstallProgress.componentPercent(done, total), status: t("progressComponent", { done, total }) });
-      }
-      const removing = /^Removing \[(.+)]/i.exec(line);
-      if (removing) {
-        const total = Math.max(1, state.selectedComponentsTotal || 1);
-        const done = Math.min(state.installedComponents || 0, total);
-        setText("progressTitle", removing[1] || t("progressUninstalling"));
-        setProgress({ percent: PstInstallProgress.componentPercent(done, total), status: t("progressComponent", { done, total }) });
-      }
-      if (/SUCCESSFULLY (?:INSTALLED|REMOVED)\b/i.test(line) && !/SUCCESSFULLY REMOVED OLD/i.test(line)) {
-        state.installedComponents = (state.installedComponents || 0) + 1;
-        const total = Math.max(1, state.selectedComponentsTotal || 1);
-        const done = Math.min(state.installedComponents, total);
-        setProgress({ percent: PstInstallProgress.componentPercent(done, total), status: t("progressComponent", { done, total }) });
+      if (line) {
+        const debugCount = (state.weiduDebugLineCounts.get(line) || 0) + 1;
+        state.weiduDebugLineCounts.set(line, debugCount);
+        if (debugCount > (state.weiduStreamLineCounts.get(line) || 0)) processWeiDULogLine(line);
       }
     }
     state.logLineCount = lines.length;
   } catch {
     // The log file may not exist until WeiDU writes its first line.
+  } finally {
+    state.logReadInFlight = false;
   }
 }
 
@@ -713,17 +756,53 @@ async function runWeiDU(gameDir, args) {
   state.logPath = debugPath;
   state.logLineCount = 0;
   state.installedComponents = 0;
+  state.weiduOutputBuffer = { stdOut: "", stdErr: "" };
+  state.weiduStreamLineCounts = new Map();
+  state.weiduDebugLineCounts = new Map();
+  state.logReadInFlight = false;
   state.logTimer = setInterval(() => { void readWeiduLog(); }, 350);
-  try {
-    const result = await Neutralino.os.execCommand(command, { cwd: gameDir, stdIn: "\n\n\n\n" });
-    await readWeiduLog();
-    if (!state.logLineCount && (result.stdOut || result.stdErr)) {
-      for (const line of `${result.stdOut || ""}\n${result.stdErr || ""}`.replace(/\r/g, "").split("\n")) {
-        if (line.trim()) appendLog(line, /error|fatal/i.test(line) ? "error" : "");
-      }
+  let processId = null;
+  let pendingEvents = [];
+  let processExited = false;
+  let resolveExit;
+  const exitPromise = new Promise((resolve) => { resolveExit = resolve; });
+  const onProcess = (event) => {
+    const detail = event.detail || {};
+    if (processId === null) {
+      pendingEvents.push(detail);
+      return;
     }
+    if (detail.id !== processId) return;
+    if (detail.action === "stdOut") appendWeiDUOutput(detail.data || "");
+    if (detail.action === "stdErr") appendWeiDUOutput(detail.data || "", "error");
+    if (detail.action === "exit") {
+      processExited = true;
+      flushWeiDUOutput();
+      resolveExit({ exitCode: Number(detail.data) || 0, stdOut: "", stdErr: "" });
+    }
+  };
+  try {
+    await Neutralino.events.on("spawnedProcess", onProcess);
+    const process = await Neutralino.os.spawnProcess(command, { cwd: gameDir });
+    processId = process.id;
+    state.weiduProcessId = processId;
+    for (const event of pendingEvents) onProcess({ detail: event });
+    pendingEvents = [];
+    setProgress({ indeterminate: true, title: t("progressInstalling"), status: t("progressWait") });
+    try {
+      await Neutralino.os.updateSpawnedProcess(processId, "stdIn", "\n\n\n\n");
+      if (!processExited) await Neutralino.os.updateSpawnedProcess(processId, "stdInEnd");
+    } catch (error) {
+      if (!processExited) appendLog(`WeiDU zakończył przyjmowanie danych wejściowych: ${String(error?.message || error)}`);
+    }
+    const result = await exitPromise;
+    await readWeiduLog();
     return result;
   } finally {
+    try { await Neutralino.events.off("spawnedProcess", onProcess); }
+    catch (error) { appendLog(String(error?.message || error), "error"); }
+    flushWeiDUOutput();
+    state.weiduProcessId = null;
     clearInterval(state.logTimer);
     state.logTimer = null;
   }
