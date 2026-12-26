@@ -352,7 +352,7 @@ def test_mapped_uncertain_response_exposes_manual_bezimienny_attribution():
         page.goto("http://studio.local/")
         result = page.evaluate(r"""async () => {
           const row = {
-            strref:42, polish:'Ile?', english:'How much?', status:'missing', contexts:[
+            strref:42, resref:'PN00002A', polish:'Ile?', english:'How much?', status:'missing', contexts:[
               {dialogue:'ATHUG', state:1, transition:2, speakers:[], mapped_speakers:['Athug']}
             ], versions:[], shared_with_npc:false, has_tokens:false, uncertain_context:true,
             dialogue_context_speakers:['Athug'], nameless_included:false, nameless_selectable:false,
@@ -382,6 +382,7 @@ def test_mapped_uncertain_response_exposes_manual_bezimienny_attribution():
           return {
             mappingVisible,
             explicitWarning,
+            resrefVisible:root.textContent.includes('ResRef PN00002A'),
             includeEnabled:!include.disabled,
             generationBlocked:selection.disabled,
             legacyIncludedCanGenerate,
@@ -397,6 +398,7 @@ def test_mapped_uncertain_response_exposes_manual_bezimienny_attribution():
     assert result == {
         "mappingVisible": True,
         "explicitWarning": True,
+        "resrefVisible": True,
         "includeEnabled": False,
         "generationBlocked": True,
         "legacyIncludedCanGenerate": True,

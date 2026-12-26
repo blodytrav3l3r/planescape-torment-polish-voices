@@ -80,9 +80,13 @@ def test_selected_model_archive_survives_other_model_and_exports(monkeypatch, tm
         assert response.status_code == 200, response.text
 
     monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
+    monkeypatch.setattr(server, "package_nameless_selection", lambda state: ({}, []))
     weidu = tmp_path / "weidu.exe"
     weidu.write_bytes(b"test")
+    launcher = tmp_path / "launcher.exe"
+    launcher.write_bytes(b"test")
     monkeypatch.setattr(server, "WEIDU_EXE", weidu)
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", launcher)
     monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
     monkeypatch.setattr(server, "PACKAGE_JOBS", {})
     monkeypatch.setattr(server, "convert_game_audio", lambda source, destination: destination.write_bytes(source.read_bytes()))

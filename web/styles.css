@@ -89,6 +89,7 @@
 .audio-library-filters{gap:14px;margin:18px 0 16px}
 .audio-batch-controls{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.35fr);gap:12px;padding:14px 0;margin-top:4px}
 .audio-batch-group{display:grid;align-content:start;gap:12px;min-width:0;padding:13px 14px;background:#171e19;border:1px solid #2c3730;border-radius:5px}
+.audio-batch-group>small{color:var(--muted);font-size:10px;line-height:1.45}
 .audio-batch-group-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:18px}
 .audio-batch-group-heading>div{display:grid;gap:4px}
 .audio-batch-group-heading h4{margin:0}
@@ -250,6 +251,9 @@
 .mod-release-metadata{display:flex;flex-wrap:wrap;gap:8px;color:var(--muted);font:9px var(--mono)}
 .mod-release-card p{margin:0;color:#c2cbc1;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 .mod-release-checksum{color:#8e9b90;font:9px var(--mono);overflow-wrap:anywhere}
+.mod-release-integrity{color:var(--gold)!important;font:10px var(--mono)!important}
+.mod-release-integrity[data-status="ok"]{color:var(--green)!important}
+.mod-release-integrity[data-status="missing"],.mod-release-integrity[data-status="invalid"],.mod-release-integrity[data-status="incomplete"]{color:var(--red)!important}
 .mod-release-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:2px}
 .mod-release-actions .button{min-height:32px;text-decoration:none}
 @media(max-width:900px){.mod-build-view{padding:16px}.mod-build-view>section{padding:15px}}

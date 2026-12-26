@@ -29,6 +29,7 @@ The `plan-*`, `voice-*-plan`, `voice-performance-plan` and `research-*` document
 - [Drama 3 GGUF plan](plan-drama3-gguf.md)
 - [Model management plan](plan-omnivoice-model-management.md)
 - [WeiDU mapping](research-weidu-audio-packaging.md)
+- [PST Revoiced comparison and read-aloud scope](../research/pst-ee-forever-audio.md)
 - [Character attribution](polskie-glosy.md)
 - [Historical reports](../../reports/en/)
 

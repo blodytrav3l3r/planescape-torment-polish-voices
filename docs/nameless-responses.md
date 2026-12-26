@@ -21,15 +21,19 @@ Wygeneruj pojedynczą odpowiedź lub zaznaczoną listę. Kolejka działa sekwenc
 
 ## Eksport odpowiedzi
 
-Sekcja **Eksport do moda** pobiera osobny ZIP WeiDU z aktualnymi, zatwierdzonymi odpowiedziami wybranego silnika. Główna zakładka **Budowanie moda** może włączyć te odpowiedzi do wspólnej paczki; wybór źródła audio i konkretnej wersji wydania musi pasować do zatwierdzonych nagrań. Eksport pomija wersje nieaktualne względem tekstu, głosu lub kierunku wykonania oraz pozycje niekwalifikujące się do syntezy. Nazwy zasobów audio są sprawdzane pod kątem kolizji z zasobami gry i głównego komponentu NPC.
+Sekcja **Eksport do moda** pobiera szybki ZIP WeiDU z aktualnymi, zatwierdzonymi odpowiedziami wybranego silnika. W kreatorze **Budowanie moda** można wybrać **Osobny mod · Bezimienny**, aby utworzyć wydanie `PST_Nameless` z własnym numerem wersji, instalatorem i manifestem. Ta paczka zawiera tylko odpowiedzi Bezimiennego; nie dodaje komponentów NPC. Gotowość dla tego zakresu zależy wyłącznie od aktualnych, zatwierdzonych odpowiedzi Bezimiennego dla wskazanego źródła. Eksport pomija wersje nieaktualne względem tekstu, głosu lub kierunku wykonania oraz pozycje niekwalifikujące się do syntezy. Nazwy zasobów audio są sprawdzane pod kątem kolizji z zasobami gry.
+
+## Odtwarzanie odpowiedzi w grze
+
+Komponent **Odpowiedzi Bezimiennego** instaluje `M_PNCLK.lua` i patchuje wywołania `worldScreen:OnDialogReplyClick` w `UI.MENU`. Mapa audio używa teraz dokładnego STRREF-u odpowiedzi, czyli `PN` + sześciocyfrowy zapis szesnastkowy (np. `65605` → `PN010045`). Wiersz odpowiedzi jest identyfikowany przez `dialogTable[row].marker`, którego gra używa również przy natywnym wywołaniu kliknięcia. Identyczne teksty nie mogą więc wskazać nagrania innej kwestii. Po zwykłym kliknięciu odpowiedzi Lua odtwarza odpowiadający jej ResRef przez `Infinity_PlaySound`, a następnie wywołuje oryginalną obsługę gry. Nie zmienia to dźwięków przypisanych NPC przez ich STRREF i ResRef w komponentach WeiDU.
 
 ## Opcjonalne głośniczki w grze
 
-W kreatorze wydania zaznacz **Głośniczki odpowiedzi Bezimiennego w grze**. Ta eksperymentalna opcja dodaje do instalatora dodatkowy komponent WeiDU, który patchuje `UI.MENU` i pozwala odsłuchać zatwierdzoną odpowiedź przed jej wybraniem. Wymaga odpowiedzi Bezimiennego w tej samej paczce oraz zgodnego fragmentu `UI.MENU`. Głośniczek jest obecnie renderowany jako znak `>` w stylu przycisku gry.
+Głośniczki `>` są domyślnie dołączane do nowych pełnych wydań i modów Bezimiennego. Przycisk obok każdej odpowiedzi odtwarza przypisany jej ResRef przed wyborem. Komponent używa mapy po STRREF-ie, tej samej co odtwarzanie po zwykłym kliknięciu. Można go wyłączyć w kreatorze wydania. Wymaga komponentu odpowiedzi Bezimiennego (komponent nr 4 w pełnej paczce, nr 0 w osobnej paczce) i zgodnego `UI.MENU`.
 
-Patch wiąże audio z widoczną odpowiedzią przez znormalizowany tekst TLK. Gdy identyczny tekst ma kilka StrRefów lub tekst zawiera zmienne, aplikacja nie dodaje przycisku do tej odpowiedzi. Jeśli struktura `UI.MENU` różni się od oczekiwanej, WeiDU zgłasza błąd patchowania zamiast po cichu zmieniać inny układ.
+Osobny komponent **Przełącznik STRREF w dialogach** dodaje przyciski **STRREF +** i **STRREF −** do okna dialogu. Zapisują ustawienie `Program Options / Strref On` przez funkcję Lua interfejsu `SetPrivateProfileString`, więc zmieniają widoczność numerów zarówno przy kwestiach NPC, jak i odpowiedziach Bezimiennego. Działa to w trakcie gry, gdy okno dialogu jest otwarte; nie jest to globalny skrót dostępny na każdym ekranie. Komponent można dołączyć do paczek samych postaci, samego Bezimiennego albo pełnego wydania.
 
-Składnia komponentu TP2 jest sprawdzana przez WeiDU podczas prac nad paczką. Rzeczywista instalacja i odsłuch w PST:EE nie są jeszcze potwierdzone. Przed użyciem przygotuj kopię gry, zainstaluj komponenty odpowiedzi oraz podglądu i sprawdź różne dialogi, wybory i konflikty z innymi modyfikacjami UI. Samo zbudowanie ZIP-a nie instaluje moda.
+Sprawdziłem lokalną instalację PST:EE. Jej `WeiDU.log` zawiera komponenty głośniczka i przełącznika, a `override/UI.MENU` zawiera oba zestawy przycisków. Zainstalowany `M_PNCLK.lua` jest jednak starszy i mapuje odpowiedzi po tekście, co błędnie łączy identyczne kwestie. Zmiany w generatorze paczek wymagają zbudowania nowego ZIP-a i ponownej instalacji komponentów; nie nadpisuję plików w folderze gry.
 
 ## API
 

@@ -598,6 +598,57 @@ def test_package_build_events_keep_a_bounded_live_log_and_current_item(monkeypat
     assert job["current"] == {"strref": 104}
 
 
+def test_package_build_status_reports_nameless_audio_progress(monkeypatch, tmp_path):
+    job_id = "d" * 32
+    monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {
+        job_id: {"id": job_id, "state": "running", "stage": "nameless", "queued_at": time.time(),
+                "events": [], "event_count": 0},
+    })
+
+    server.record_package_job_event(
+        job_id, "Bezimienny: przetworzono 2 / 8 plików audio; STRREF 2894.",
+        stage="nameless", current={"group": "Odpowiedzi Bezimiennego", "speaker": "Bezimienny", "strref": 2894},
+        nameless_completed=2, nameless_total=8,
+    )
+
+    response = api_client().get(f"/api/package/build/{job_id}")
+    assert response.status_code == 200
+    status = response.json()
+    assert status["stage"] == "nameless"
+    assert status["nameless_completed"] == 2
+    assert status["nameless_total"] == 8
+    assert status["current"]["strref"] == 2894
+
+
+def test_package_build_status_retries_transient_windows_job_file_lock(monkeypatch, tmp_path):
+    job_id = "e" * 32
+    package_root = tmp_path / "packages"
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    job = {"id": job_id, "state": "completed", "queued_at": time.time(), "events": [], "event_count": 0}
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: job})
+    server.persist_package_job(job)
+    job_path = server.package_job_file_path(job_id)
+    original_read_text = Path.read_text
+    attempts = 0
+
+    def read_text_with_transient_lock(path, *args, **kwargs):
+        nonlocal attempts
+        if path == job_path:
+            attempts += 1
+            if attempts == 1:
+                raise PermissionError("temporary Windows sharing violation")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text_with_transient_lock)
+
+    response = api_client().get(f"/api/package/build/{job_id}")
+
+    assert response.status_code == 200
+    assert response.json()["id"] == job_id
+    assert attempts == 2
+
+
 def test_package_build_persists_current_item_at_progress_checkpoint(monkeypatch, tmp_path):
     job_id = "b" * 32
     monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
@@ -702,11 +753,15 @@ def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_pat
     package_root = tmp_path / "packages"
     weidu = tmp_path / "weidu.exe"
     weidu.write_bytes(b"WEIDU TEST EXECUTABLE")
+    launcher = tmp_path / "PST_Voices_Launcher.exe"
+    launcher.write_bytes(b"LAUNCHER TEST EXECUTABLE")
     monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
     monkeypatch.setattr(server, "GENERATED_DIR", audio_root)
     monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
     monkeypatch.setattr(server, "PACKAGE_JOBS", {})
     monkeypatch.setattr(server, "WEIDU_EXE", weidu)
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", launcher)
+    monkeypatch.setattr(server, "package_nameless_selection", lambda state: ({}, []))
     monkeypatch.setattr(server, "start_package_worker", lambda job_id: threading.Thread(target=server.build_package_archive, args=(job_id,), daemon=True).start())
     monkeypatch.setattr(server, "convert_game_audio", lambda source, destination: destination.write_bytes(source.read_bytes()))
     audio_path = server.generated_path(line)
@@ -732,18 +787,31 @@ def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_pat
     assert download.path.name == result["download_url"].rsplit("/", 1)[-1]
     archive_path = package_root / result["download_url"].rsplit("/", 1)[-1]
     with zipfile.ZipFile(archive_path) as archive:
-        assert "setup-PST_PL_Voices.exe" in archive.namelist()
-        assert "setup-PST_PL_Voices.tp2" in archive.namelist()
-        assert "PST_PL_Voices/tra/pl_PL/companions.tra" in archive.namelist()
-        assert "PST_PL_Voices/audio/companions/HA106497.WAV" in archive.namelist()
+        names = archive.namelist()
+        assert "setup-PST_PL_Voices.exe" not in names
+        assert "PST_Voices_Launcher.exe" in names
+        assert archive.read("PST_Voices_Launcher.exe") == b"LAUNCHER TEST EXECUTABLE"
+        assert "launcher-manifest.json" in names
+        assert "setup-PST_PL_Voices.tp2" in names
+        assert "PST_PL_Voices/tra/pl_PL/companions.tra" in names
+        assert "PST_PL_Voices/audio/companions/HA106497.WAV" in names
         tp2 = archive.read("setup-PST_PL_Voices.tp2").decode("utf-8")
         tra = archive.read("PST_PL_Voices/tra/pl_PL/companions.tra").decode("utf-8")
         release_manifest = json.loads(archive.read("PST_PL_Voices/release-manifest.json"))
+        launcher_manifest = json.loads(archive.read("launcher-manifest.json"))
         assert "STRING_SET 2844 @2844" in tp2
         assert 'VERSION ~v0.2.0~' in tp2
         assert "@2844 = ~Dakkon mówi po polsku.~ [HA106497]" in tra
         assert release_manifest["version"] == "0.2.0"
         assert release_manifest["notes"] == "Pierwsze publiczne wydanie."
+        assert release_manifest["installer_type"] == "launcher"
+        assert launcher_manifest["schema_version"] == 1
+        assert launcher_manifest["mod_root"] == "PST_PL_Voices"
+        assert launcher_manifest["tp2_file"] == "setup-PST_PL_Voices.tp2"
+        assert launcher_manifest["version"] == "0.2.0"
+        assert launcher_manifest["line_count"] == 1
+        assert launcher_manifest["components"] == ["companions", "key_npcs", "side_npcs", "minor_npcs", "game_strref_toggle"]
+        assert launcher_manifest["payload"] == ["setup-PST_PL_Voices.tp2", "PST_PL_Voices"]
 
     release_response = api_client().get("/api/package/releases")
     assert release_response.status_code == 200
@@ -772,6 +840,161 @@ def test_update_release_requires_a_saved_base_and_a_higher_semver(monkeypatch, t
     assert bad_semver.status_code == 400
     assert bad_type.status_code == 400
     assert huge_semver.status_code == 400
+
+
+def test_standalone_nameless_build_archives_only_nameless_component(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {})
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "missing-weidu.exe")
+    monkeypatch.setattr(server, "nameless_rows", lambda: {242: {"polish": "Witaj, Bezimienny."}})
+    monkeypatch.setattr(server, "selected_nameless_audio", lambda rows, state, source, version: [(242, tmp_path / "answer.ogg")])
+    monkeypatch.setattr(server, "write_nameless_assets", lambda root, rows, selected, job_id=None: ((root / "audio").mkdir(parents=True, exist_ok=True), (root / "audio" / "PN0000F2.wav").write_bytes(b"nameless-audio"), (root / "M_PNCLK.lua").write_text("lua", encoding="utf-8")))
+    monkeypatch.setattr(server, "start_package_worker", lambda job_id: threading.Thread(target=server.build_package_archive, args=(job_id,), daemon=True).start())
+
+    response = api_client().post("/api/package/build", json={"version": "0.1.0", "package_scope": "nameless", "audio_source": "drama3-w4a8", "nameless_preview": True, "include_weidu_exe": False}, headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+    job_id = response.json()["job_id"]
+    for _ in range(100):
+        result = server.package_build_status(job_id)
+        if result["state"] in {"completed", "failed"}:
+            break
+        time.sleep(0.02)
+    assert result["state"] == "completed", result
+    archive_path = package_root / result["archive"]
+    with zipfile.ZipFile(archive_path) as archive:
+        names = archive.namelist()
+        assert "setup-PST_Nameless.tp2" in names
+        assert "setup-PST_Nameless.exe" not in names
+        assert "PST_Voices_Launcher.exe" not in names
+        assert "launcher-manifest.json" not in names
+        assert "PST_Nameless/audio/PN0000F2.wav" in names
+        assert "PST_Nameless/M_PNCLK.lua" in names
+        assert "PST_Nameless/M_PNPRV.lua" not in names
+        assert "PST_PL_Voices/audio" not in "\n".join(names)
+        tp2 = archive.read("setup-PST_Nameless.tp2").decode("utf-8")
+        manifest = json.loads(archive.read("PST_Nameless/release-manifest.json"))
+        assert "STRING_SET 242 @242" in tp2
+        assert "COPY ~PST_Nameless/M_PNCLK.lua~" in tp2
+        assert "~pstNamelessReplyClick(~" in tp2
+        assert "REQUIRE_COMPONENT ~setup-PST_Nameless.tp2~ 0" in tp2
+        assert "SetPrivateProfileString('Program Options','Strref On',1)" in tp2
+        assert "SetPrivateProfileString('Program Options','Strref On',0)" in tp2
+        assert manifest["mod_id"] == "PST_Nameless"
+        assert manifest["components"] == ["nameless", "nameless_preview", "game_strref_toggle"]
+        assert manifest["installer_type"] == "none"
+        assert manifest["line_count"] == 1
+
+
+def test_package_build_scope_is_validated():
+    with pytest.raises(HTTPException, match="Nieobsługiwany zakres"):
+        server.validate_package_release({"version": "1.0.0", "package_scope": "unknown"})
+
+
+def test_package_installer_blockers_require_built_launcher_and_weidu(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "missing-weidu.exe")
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "missing-launcher.exe")
+
+    assert {blocker["code"] for blocker in server.package_installer_blockers(True)} == {"missing_weidu", "missing_mod_launcher"}
+    assert server.package_installer_blockers(False) == []
+
+    (tmp_path / "weidu.exe").write_bytes(b"stub")
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
+    with pytest.raises(HTTPException, match="zbudowanego launchera"):
+        server.validate_package_release({"version": "9.9.9"})
+
+    (tmp_path / "launcher.exe").write_bytes(b"stub")
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "launcher.exe")
+    assert server.package_installer_blockers(True) == []
+
+
+def test_launcher_manifest_uses_component_order_for_each_package_scope():
+    releases = [
+        ({"version": "1.0.0", "package_scope": "full", "game_strref_toggle": True}, [42], "PST_PL_Voices", ["companions", "key_npcs", "side_npcs", "minor_npcs", "nameless", "game_strref_toggle"]),
+        ({"version": "1.0.0", "package_scope": "characters", "game_strref_toggle": True}, None, "PST_PL_Characters", ["companions", "key_npcs", "side_npcs", "minor_npcs", "game_strref_toggle"]),
+        ({"version": "1.0.0", "package_scope": "nameless", "game_strref_toggle": True}, [42], "PST_Nameless", ["nameless", "game_strref_toggle"]),
+    ]
+    for release, nameless_refs, mod_root, components in releases:
+        manifest = server.launcher_manifest_payload(release, server.package_component_keys(release, nameless_refs), 5)
+        assert manifest["mod_id"] == mod_root
+        assert manifest["tp2_file"] == f"setup-{mod_root}.tp2"
+        assert manifest["mod_folder"] == mod_root
+        assert manifest["components"] == components
+        assert manifest["payload"] == [f"setup-{mod_root}.tp2", mod_root]
+        assert manifest["installer_type"] == "launcher"
+
+
+def test_character_only_scope_has_its_own_release_version_and_excludes_nameless_preview(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "launcher.exe")
+    (tmp_path / "weidu.exe").write_bytes(b"stub")
+    (tmp_path / "launcher.exe").write_bytes(b"stub")
+    (package_root / "releases.json").write_text(json.dumps({"releases": [{"version": "1.0.0", "package_scope": "full"}]}), encoding="utf-8")
+
+    release = server.validate_package_release({"version": "1.0.0", "package_scope": "characters", "nameless_preview": True})
+
+    assert release["package_scope"] == "characters"
+    assert release["nameless_preview"] is False
+    assert release["game_strref_toggle"] is True
+
+    with pytest.raises(HTTPException, match="przełącznika STRREF"):
+        server.validate_package_release({"version": "1.0.1", "package_scope": "characters", "game_strref_toggle": 1})
+
+
+def test_update_release_requires_base_from_same_scope(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "launcher.exe")
+    (tmp_path / "weidu.exe").write_bytes(b"stub")
+    (tmp_path / "launcher.exe").write_bytes(b"stub")
+    (package_root / "releases.json").write_text(json.dumps({"releases": [{"id": "nameless-base", "version": "1.0.0", "package_scope": "nameless"}]}), encoding="utf-8")
+
+    nameless_update = server.validate_package_release({"version": "1.0.1", "package_scope": "nameless", "release_type": "update", "base_release_id": "nameless-base"})
+    assert nameless_update["base_version"] == "1.0.0"
+    with pytest.raises(HTTPException, match="tego samego zakresu"):
+        server.validate_package_release({"version": "1.0.1", "package_scope": "characters", "release_type": "update", "base_release_id": "nameless-base"})
+
+
+def test_character_only_sources_use_separate_weidu_mod_files(monkeypatch, tmp_path):
+    roots_seen = []
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    monkeypatch.setattr(server, "write_package_component", lambda group, component, rows, state, roots, job_id, mod_root: roots_seen.append(mod_root))
+    monkeypatch.setattr(server, "write_nameless_component", lambda roots, state: pytest.fail("Nameless component must not be added to characters-only mod"))
+
+    server.write_package_sources(work_dir, [], {}, "a" * 32, "2.0.0", False, package_scope="characters")
+
+    assert roots_seen == ["PST_PL_Characters"] * 4
+    tp2 = (work_dir / "setup-PST_PL_Characters.tp2").read_text(encoding="utf-8")
+    assert "SetPrivateProfileString('Program Options','Strref On',1)" in tp2
+    assert "SetPrivateProfileString('Program Options','Strref On',0)" in tp2
+    assert "BEGIN ~Przełącznik STRREF w dialogach (eksperymentalne)~" in tp2
+    assert not (work_dir / "setup-PST_PL_Voices.tp2").exists()
+
+
+def test_nameless_package_readiness_uses_only_approved_nameless_audio(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "nameless_rows", lambda: {242: {"polish": "Witaj."}})
+    monkeypatch.setattr(server, "selected_nameless_audio", lambda rows, state, source, version: [(242, tmp_path / "approved.ogg")])
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "missing-weidu.exe")
+
+    response = api_client().get("/api/package/readiness?package_scope=nameless&audio_source=drama3-w4a8&include_weidu_exe=false")
+
+    assert response.status_code == 200
+    assert response.json()["ready"] is True
+    assert response.json()["included"] == 1
+    assert response.json()["protected_originals"] == 0
 
 
 def test_open_package_folder_opens_only_the_managed_packages_directory(monkeypatch, tmp_path):
@@ -810,6 +1033,92 @@ def test_open_package_folder_rejects_a_directory_outside_the_project(monkeypatch
     assert opened == []
 
 
+def test_delete_package_release_removes_archive_and_history_only(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    release_id = "a" * 32
+    archive_name = "PST_PL_Voices_20260101_000000_000000.zip"
+    archive_path = package_root / archive_name
+    archive_path.write_bytes(b"release")
+    unrelated_archive = package_root / "PST_Nameless_20260102_000000_000000.zip"
+    unrelated_archive.write_bytes(b"keep")
+    server.save_package_release({"id": release_id, "version": "1.0.0", "package_scope": "full", "archive": archive_name})
+
+    response = api_client().delete(f"/api/package/releases/{release_id}", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted": True, "release_id": release_id, "archive_deleted": True}
+    assert not archive_path.exists()
+    assert unrelated_archive.read_bytes() == b"keep"
+    assert server.package_release_history() == []
+
+
+def test_delete_package_release_rejects_archive_path_outside_managed_folder(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    outside_archive = tmp_path / "outside.zip"
+    outside_archive.write_bytes(b"keep")
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    release_id = "b" * 32
+    server.save_package_release({"id": release_id, "version": "1.0.0", "archive": "../outside.zip"})
+
+    response = api_client().delete(f"/api/package/releases/{release_id}", headers={"Origin": "http://127.0.0.1:8765"})
+
+    assert response.status_code == 409
+    assert outside_archive.read_bytes() == b"keep"
+    assert server.package_release_history()[0]["id"] == release_id
+
+
+def test_package_release_history_reports_missing_files_inside_archive(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    archive_name = "PST_Nameless_20260101_000000_000000.zip"
+    with zipfile.ZipFile(package_root / archive_name, "w") as archive:
+        archive.writestr("PST_Nameless/release-manifest.json", json.dumps({
+            "version": "1.0.0", "package_scope": "nameless",
+            "files": [
+                {"path": "PST_Nameless/audio/PN0000F2.wav", "bytes": 13},
+                {"path": "PST_Nameless/tra/choices.tra", "bytes": 20},
+            ],
+        }))
+        archive.writestr("PST_Nameless/audio/PN0000F2.wav", b"audio-is-here")
+    server.save_package_release({
+        "id": "c" * 32, "version": "1.0.0", "package_scope": "nameless",
+        "archive": archive_name, "bytes": (package_root / archive_name).stat().st_size,
+    })
+
+    response = api_client().get("/api/package/releases")
+
+    assert response.status_code == 200
+    assert response.json()["releases"][0]["archive_check"] == {
+        "status": "incomplete", "archive_exists": True, "missing_files": 1,
+        "size_mismatches": 0, "archive_size": (package_root / archive_name).stat().st_size,
+        "message": "Brak 1 pliku w ZIP-ie.",
+    }
+
+
+def test_package_release_history_reports_missing_archive(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    package_root = tmp_path / "packages"
+    package_root.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
+    server.save_package_release({
+        "id": "d" * 32, "version": "1.0.0", "package_scope": "nameless",
+        "archive": "PST_Nameless_20260101_000000_000000.zip", "bytes": 100,
+    })
+
+    response = api_client().get("/api/package/releases")
+
+    assert response.status_code == 200
+    assert response.json()["releases"][0]["archive_check"]["status"] == "missing"
+    assert response.json()["releases"][0]["archive_check"]["archive_exists"] is False
+
+
 def test_game_audio_conversion_reads_large_sources_in_bounded_chunks(monkeypatch, tmp_path):
     import numpy as np
     import soundfile
@@ -840,12 +1149,17 @@ def test_game_audio_conversion_reads_large_sources_in_bounded_chunks(monkeypatch
     # OGG Vorbis is lossy; allow codec error while catching chunk-boundary/phase errors.
     assert np.allclose(converted, expected, atol=2e-2)
 
+
 def test_package_build_starts_without_running_full_readiness_scan_in_request(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
     package_root = tmp_path / "packages"
     monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
     monkeypatch.setattr(server, "PACKAGE_JOBS", {})
     monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    (tmp_path / "weidu.exe").write_bytes(b"stub")
+    (tmp_path / "launcher.exe").write_bytes(b"stub")
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "launcher.exe")
     monkeypatch.setattr(server, "package_readiness", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("readiness must run in worker")))
     monkeypatch.setattr(server, "start_package_worker", lambda _job_id: None)
 
@@ -868,6 +1182,10 @@ def test_package_build_isolated_worker_failure_stays_visible_to_api(monkeypatch,
     monkeypatch.setattr(server, "PACKAGE_JOBS", {})
     monkeypatch.setattr(server, "package_readiness", lambda: {"ready": True, "included": 1})
     monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    (tmp_path / "weidu.exe").write_bytes(b"stub")
+    (tmp_path / "launcher.exe").write_bytes(b"stub")
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "launcher.exe")
     launched = {}
     actual_popen = server.subprocess.Popen
 
@@ -901,6 +1219,10 @@ def test_package_build_rolls_back_job_if_worker_cannot_start(monkeypatch, tmp_pa
     monkeypatch.setattr(server, "PACKAGE_JOBS", {})
     monkeypatch.setattr(server, "package_readiness", lambda: {"ready": True, "included": 1})
     monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    (tmp_path / "weidu.exe").write_bytes(b"stub")
+    (tmp_path / "launcher.exe").write_bytes(b"stub")
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "launcher.exe")
 
     def fail_to_start(*args, **kwargs):
         raise OSError("worker process unavailable")
@@ -920,6 +1242,10 @@ def test_package_build_rolls_back_job_if_initial_persistence_fails(monkeypatch, 
     monkeypatch.setattr(server, "PACKAGE_JOBS", {})
     monkeypatch.setattr(server, "package_readiness", lambda: {"ready": True, "included": 1})
     monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    (tmp_path / "weidu.exe").write_bytes(b"stub")
+    (tmp_path / "launcher.exe").write_bytes(b"stub")
+    monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
+    monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "launcher.exe")
     def fail_to_persist(job):
         raise OSError("disk unavailable")
 

@@ -1,0 +1,42 @@
+# PST EE Forever: audio relevance to Voice Studio
+
+## Findings
+
+`pst-ee-forever` is a native plugin for Planescape: Torment: Enhanced Edition 3.2.2.0, 64-bit Windows. The README says it hooks the original executable and leaves the game's scripts and dialogue in use. Its audio features include raising simultaneous sound playback from 12 to 64 and reading examine text, journal and quest entries, biographies, bestiary entries, and item and spell descriptions aloud. Playback stops when the player moves on; a new line or dialogue cuts off the previous readout. [Project README](https://github.com/b5635/pst-ee-forever#and-more)
+
+The README attributes dialogue voice files to the separate PST Revoiced EE mod. Forever adds read-aloud behavior for the other text categories and enables it when Revoiced EE is installed. It does not describe a TTS engine or new generated voices for the Nameless One or NPCs. [Voice-over section](https://github.com/b5635/pst-ee-forever#voice-over)
+
+## Relevance to this project
+
+- **Useful reference for in-game playback triggers:** journal entries, quest text, examine descriptions, and other non-dialogue text already have clear read-aloud events and interruption behavior in Forever. These are good integration requirements for any future game-side playback layer.
+- **Useful reference for playback lifecycle:** stop the current readout when the player advances, opens a new dialogue, or otherwise changes context. The sound-channel increase may also matter if generated speech must coexist with effects and ambient audio.
+- **Not a source of voice samples or a generation backend:** the project depends on PST Revoiced EE for spoken dialogue and describes no voice synthesis pipeline.
+- **Not directly reusable as our current app integration:** Forever is a version-specific Windows DLL that hooks the game executable, while Voice Studio currently manages dialogue by StrRef, maps original audio through ResRef, and generates/reviews audio candidates. See [Polish voice mapping](../en/polskie-glosy.md) and [hybrid dubbing plan](../en/plan-hybrid-game-dubbing.md).
+
+## Recommendation
+
+Use the project as a behavior reference if we later add in-game playback for journal, quest, examine, or description text. For Nameless One and NPC dialogue, continue treating the separate voice assets and our StrRef/ResRef pipeline as the relevant source. Before borrowing code, inspect the specific audio hooks and verify compatibility with the GPL-2.0 license and our distribution model. [Repository license](https://github.com/b5635/pst-ee-forever/blob/main/COPYING)
+
+## Local comparison status
+
+The source is available locally in `EN2/PST_Revoiced`. Its `voices.tra` contains 15,971 unique STRREFs, each with a `VV<STRREF>` ResRef. The current project manifest contains 14,404 lines with 14,303 unique STRREFs. The exact comparison found 14,196 shared STRREFs, 1,775 EN2-only STRREFs, and 107 project-only STRREFs. Of the shared refs, 14,181 English texts match after case/punctuation normalization and 15 differ.
+
+Using the local English and Polish TLKs and full DLG index, 1,248 EN2-only STRREFs are referenced by DLG resources in the installed game. Another 527 have no DLG reference in this installation; 412 of those have usable Polish TLK text. The no-DLG set can contain examine/description/read-aloud strings, and may also contain dialogue restored by PST-UB-Reloaded, which is not installed in the local game. It is therefore exposed as an unclassified review scope rather than assigned a guessed category. The remaining EN2-only refs lack usable Polish text: 99 are outside the current Polish TLK and 16 use placeholders.
+
+The 15 shared English-text differences were checked against the installed English TLK:
+
+- STRREF 39300: the game and EN2 say “tell a tale”; our English source has a `tell a tell` typo. The Polish translation is present.
+- STRREFs 49647, 49659, 49670, 49681, 49686, 49690, 49710, 49712, 49718, 49720, 49722, 49724, and 49729: the installed English TLK and our source name Ratbone; EN2 names Carver. These DLG entries are associated with `DCARVER` and `DR_BONE`, so this is a character/source mismatch that should remain flagged.
+- STRREF 64883: the installed English TLK and our source point northwest; EN2 points southeast. Keep this line flagged for manual review.
+
+The comparison view now shows each source, installed English and Polish TLK text, project variants, DLG refs, and match status. The manifest stores a complete STRREF-to-DLG index so the view can distinguish installed dialogue from entries with no current DLG reference. Exact read-aloud subcategories still need the PST:EE Forever scope data or verified resource mappings; audio can only play in those game contexts when PST:EE Forever's hooks are installed.
+
+## Dialogue speaker and STRREF patch audit
+
+The local `EN2/setup-PST_Revoiced.tp2` copies its audio assets to `override`, loads `PST_Revoiced/tra/voices.tra`, and assigns each text/audio pair using `STRING_SET`. Its TRA entries include a ResRef in brackets, such as `@5 = ~...~ [VV5]`. This is a useful reference for the existing NPC path: explicit STRREF-to-ResRef assignment. EN2 does not modify `UI.MENU` or add per-response speaker buttons.
+
+PST:EE Forever is a native Windows plugin for a specific PST:EE executable version. Its README describes engine hooks and read-aloud behavior for examine text, journals, quests, biographies, bestiary, item and spell descriptions. It does not describe the `>` dialogue-choice button or a STRREF toggle in `UI.MENU`; it is a behavior reference, not a patch to reuse. [PST:EE Forever README](https://github.com/b5635/pst-ee-forever#and-more)
+
+The local game's WeiDU log lists the Nameless One, speaker, and STRREF components as installed. Its current `override/UI.MENU` contains the `>` control inside `worldPlayerDialogChoicesList` and STRREF controls in `WORLD_DIALOG_LEFT`. The installed `M_PNCLK.lua` is still the older generated file with a text-keyed map; identical Polish text therefore collapses to the first ResRef in that map. The code generator now keys recordings by the numeric `dialogTable[row].marker` passed to `worldScreen:OnDialogReplyClick`, which removes that ambiguity. The dialog row marker pattern is also visible in the PST:EE UI-modder example for `worldPlayerDialogChoicesList`. [Beamdog UI modding discussion](https://forums.beamdog.com/discussion/88534/solved-how-to-make-answers-in-the-dialogue-greyed-out)
+
+The STRREF buttons now write `Program Options / Strref On` through UI Lua's `SetPrivateProfileString`, rather than treating console syntax as a menu callback. The workspace tests validate the generated Lua map, loader, component defaults, and package selection. The new files have not been installed in the user's game, and no live click-through was done.

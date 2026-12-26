@@ -19,15 +19,19 @@ Generate one reply or a selection. The queue runs sequentially and can be cancel
 
 ## Export responses
 
-The **Export to mod** section downloads a standalone WeiDU ZIP with current approved replies for the selected engine. The main **Build mod** view can include these replies in the main package; the audio source and any selected release version must match the approved recordings. Export skips versions that are stale against the text, voice or delivery direction, and responses that are not eligible for synthesis. Audio resource names are checked for collisions with game and main NPC-component resources.
+The **Export to mod** section downloads a quick WeiDU ZIP with current approved replies for the selected engine. In **Build mod**, choose **Standalone mod · Nameless One** to create a `PST_Nameless` release with its own version, installer and manifest. This archive contains only Nameless One responses, and readiness depends only on current approved Nameless One audio for the selected source. Export skips versions that are stale against the text, voice or delivery direction, and responses that are not eligible for synthesis. Audio resource names are checked for collisions with game resources.
+
+## In-game response playback
+
+The **Nameless One responses** component installs `M_PNCLK.lua` and patches `worldScreen:OnDialogReplyClick` calls in `UI.MENU`. Audio is mapped by exact reply STRREF to `PN` plus its six-digit hexadecimal form (for example `65605` → `PN010045`). The row's `dialogTable[row].marker` is the value the engine passes to its original click handler, so duplicate text cannot select another reply's recording. On a normal click the script plays that ResRef through `Infinity_PlaySound` and then calls the original handler. NPC audio remains mapped by STRREF and ResRef through WeiDU components.
 
 ## Optional in-game speaker buttons
 
-In the release builder, enable **Nameless One in-game speaker buttons**. This experimental option adds a separate WeiDU component that patches `UI.MENU` and lets the player preview an approved response before choosing it. It requires the Nameless One response component in the same package and a compatible `UI.MENU` fragment. The current patch renders the speaker control as a `>` character using the game's button style.
+Speaker buttons (`>`) are included by default in new full releases and Nameless One releases. Each button previews the response recording before it is selected. It uses the same STRREF map as playback on a normal click and can be disabled in the release builder. It requires the Nameless One responses component (component 4 in the full package, component 0 in the standalone package) and a compatible `UI.MENU`.
 
-The patch associates audio with the visible reply by normalized TLK text. If identical text belongs to multiple StrRefs or the text contains variables, the app does not add a button for that reply. If `UI.MENU` differs from the expected structure, WeiDU reports a patch failure instead of silently changing a different layout.
+A separate **Dialogue STRREF switch** component adds **STRREF +** and **STRREF −** buttons to the dialogue window. They write `Program Options / Strref On` through UI Lua's `SetPrivateProfileString` function, toggling numbers for both NPC lines and Nameless One replies. It works while a dialogue window is open; it is not a global shortcut available on every screen. The component can be included in character-only, Nameless One-only or full releases.
 
-WeiDU validates the component syntax during package preparation. Actual installation and playback in PST:EE have not yet been confirmed. Before use, prepare a separate game copy, install both the response and preview components, and check several conversations, choices and conflicts with other UI mods. Building the ZIP does not install the mod.
+I checked the local PST:EE installation. Its `WeiDU.log` lists both the speaker and STRREF components, and `override/UI.MENU` contains both sets of buttons. The installed `M_PNCLK.lua` is older and maps replies by text, which can route identical lines to the wrong recording. Package-generator changes require building a new ZIP and reinstalling its components; the game folder is not modified here.
 
 ## API
 

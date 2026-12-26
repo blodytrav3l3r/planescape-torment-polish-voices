@@ -5,6 +5,7 @@ language = "pl_PL"
 
 [source_mod]
 english_root = "D:/Path/To/EnglishModSource"
+revoiced_root = "../EN2/PST_Revoiced"
 
 [paths]
 models = "../models"

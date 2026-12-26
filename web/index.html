@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=52">
+  <link rel="stylesheet" href="/static/styles.css?v=53">
   <link rel="stylesheet" href="/static/voice-controls.css?v=51">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=2">
@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/static/omnivoice.css?v=3">
   <link rel="stylesheet" href="/static/local-models.css?v=10">
   <link rel="stylesheet" href="/static/acting-direction.css?v=3">
+  <link rel="stylesheet" href="/static/revoiced-coverage.css?v=2">
 </head>
 <body>
   <div class="page-loading-bar" id="pageLoadingBar" role="progressbar" aria-label="Wczytywanie pracowni" aria-valuetext="Wczytuję aplikację"><span></span></div>
@@ -165,6 +166,7 @@
         <button type="button" class="studio-tab" data-studio-tab="audio-tools">Pliki audio</button>
         <button type="button" class="studio-tab" data-studio-tab="local-models">Modele lokalne</button>
         <button type="button" class="studio-tab" data-studio-tab="hybrid-dubbing">Dubbing hybrydowy</button>
+        <button type="button" class="studio-tab" data-studio-tab="revoiced-coverage">Porównanie EN2</button>
         <button type="button" class="studio-tab" data-studio-tab="mod-build">Budowanie moda</button>
       </nav>
       <div class="workspace">
@@ -328,7 +330,7 @@
               <div class="mod-readiness-main">
                 <div class="mod-build-section-heading"><div><span class="label">KONTROLA ZAWARTOŚCI</span><h3 id="packageReadinessHeading">Gotowość projektu</h3></div></div>
                 <div class="mod-package-status-filters" role="group" aria-label="Podsumowanie zawartości moda">
-                  <span class="mod-status-chip">Pełny zakres projektu</span><span class="mod-status-chip">4 stałe komponenty WeiDU</span><span class="mod-status-chip">Wynik gry: OGG mono · 22,05 kHz · .WAV</span>
+                  <span class="mod-status-chip">Pełny zakres projektu</span><span class="mod-status-chip">4 komponenty postaci · opcjonalny Bezimienny</span><span class="mod-status-chip">Wynik gry: OGG mono · 22,05 kHz · .WAV</span>
                 </div>
                 <div class="originals-summary">
                   <span>Chronione kwestie z polskim dubbingiem</span> <strong id="protectedOriginals">—</strong>
@@ -348,15 +350,17 @@
             <div class="mod-release-fields">
               <label><span class="label">WERSJA MODA</span><input id="packageVersion" type="text" inputmode="numeric" maxlength="32" value="0.1.0" placeholder="1.2.3"></label>
               <label><span class="label">RODZAJ WYDANIA</span><select id="packageReleaseType"><option value="full">Pełne wydanie</option><option value="update">Aktualizacja z wcześniejszej wersji</option></select></label>
+              <label><span class="label">ZAKRES MODA</span><select id="packageScope"><option value="full">Postacie + Bezimienny</option><option value="characters">Same postacie</option><option value="nameless">Sam Bezimienny</option></select></label>
               <label><span class="label">ŹRÓDŁO NAGRAŃ</span><select id="packageAudioSource" aria-describedby="packageAudioSourceHint"><option value="active">Aktywne nagrania</option><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option><option value="drama3-w4a8">Drama 3 · W4A8</option></select></label>
               <label id="packageBaseReleaseField" hidden><span class="label">WERSJA BAZOWA</span><select id="packageBaseRelease"><option value="">Wybierz zapisane wydanie</option></select></label>
-              <label class="wide package-preview-option"><span><input id="packageNamelessPreview" type="checkbox"> Głośniczki odpowiedzi Bezimiennego w grze</span><small>Eksperymentalna modyfikacja menu PST:EE. Pozwala odsłuchać zatwierdzone odpowiedzi przed wyborem. Wymaga zgodnego UI.MENU.</small></label>
-              <label class="wide package-preview-option"><span><input id="packageIncludeWeiduExe" type="checkbox" checked> Dołącz instalator WeiDU EXE</span><small>Odznacz dla wariantu Nexus Mods bez pliku EXE. Paczka doda instrukcję instalacji i link do oficjalnego WeiDU; użytkownik pobierze instalator osobno.</small></label>
+              <label class="wide package-preview-option"><span><input id="packageNamelessPreview" type="checkbox" checked> Dodaj głośniczki przy odpowiedziach Bezimiennego</span><small>Przycisk `&gt;` pozwala odsłuchać nagranie przed wyborem odpowiedzi. Jest domyślnie dołączony do pełnego moda i moda Bezimiennego.</small></label>
+              <label class="wide package-preview-option"><span><input id="packageGameStrrefToggle" type="checkbox" checked> Dodaj przełącznik STRREF do menu dialogu NPC i Bezimiennego</span><small>W oknie dialogu dodaje przyciski STRREF + / STRREF −, które włączają i wyłączają numery silnika PST:EE. Działa wspólnie dla dialogów NPC i wyborów Bezimiennego. Wymaga zgodnego UI.MENU.</small></label>
+              <label class="wide package-preview-option"><span><input id="packageIncludeWeiduExe" type="checkbox" checked> Dołącz graficzny instalator moda</span><small>Zalecane. Launcher zawiera silnik WeiDU, sprawdza folder gry i pozwala wybrać komponenty. Odznacz dla wariantu Nexus Mods bez pliku EXE; README opisze ręczną instalację z oficjalnym WeiDU.</small></label>
               <label class="wide"><span class="label">OPIS ZMIAN · OPCJONALNIE</span><textarea id="packageReleaseNotes" rows="3" maxlength="4000" placeholder="Opisz zmiany w tym wydaniu"></textarea></label>
             </div>
-            <p id="packageAudioSourceHint">Wybierz model i wersję generowania. Wybrane źródło obowiązuje dla całej paczki. Brak nagrania blokuje kompilację.</p>
+            <p id="packageAudioSourceHint">Wybierz zakres moda i źródło nagrań. Osobny mod zawiera wyłącznie zatwierdzone odpowiedzi Bezimiennego.</p>
             <div id="packageModelCounts" class="mod-model-counts" aria-live="polite"></div>
-            <p id="packageReleaseTypeHint">Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech komponentów, dzięki czemu WeiDU może je aktualizować.</p>
+            <p id="packageReleaseTypeHint">Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech głównych komponentów; narzędzia dialogu są dopisywane na końcu.</p>
             <div class="mod-build-actions"><button id="buildPackageButton" class="button button-primary" disabled>Buduj pełny instalator</button></div>
             <div class="package-progress" id="packageProgress" hidden>
               <div class="mod-package-progress-label"><strong id="packageStage">Oczekuję na kompilację…</strong><span id="packagePercent">0%</span></div>
@@ -615,6 +619,32 @@
             <div id="voiceLocalFilesEmpty" class="voice-library-empty" hidden>Nie znaleziono lokalnych plików WAV.</div>
           </section>
         </section>
+        <section class="revoiced-coverage-view card-surface" id="revoicedCoverageView" aria-labelledby="revoicedCoverageHeading" hidden>
+          <header class="revoiced-coverage-header"><div><span class="label">ZGODNOŚĆ ŹRÓDEŁ · STRREF · DLG</span><h2 id="revoicedCoverageHeading">PST Revoiced EE · porównanie</h2><p>Porównuje EN2 z angielskim i polskim TLK oraz naszym manifestem. Sam wspólny STRREF nie oznacza zgodnej treści.</p></div><button type="button" class="button button-quiet" id="revoicedCoverageRefresh">Odśwież porównanie</button></header>
+          <div class="revoiced-coverage-summary" id="revoicedCoverageSummary" aria-live="polite"></div>
+          <div class="revoiced-coverage-additional" id="revoicedCoverageAdditionalSummary" aria-live="polite"></div>
+          <div class="revoiced-coverage-note"><strong>Zakres poza DLG wymaga klasyfikacji.</strong><span>Może to być tekst „examine”, dziennik, zadanie, biografia, bestiariusz, opis przedmiotu lub czaru albo dialog przywrócony przez PST-UB-Reloaded. Raport nie zgaduje kategorii na podstawie samego STRREF.</span><span>PST:EE Forever zapewnia odczyt tych tekstów w grze. Ta lista porównuje źródła i nie instaluje hooków ani nie dodaje audio do paczki.</span></div>
+          <section class="revoiced-voice-panel" aria-labelledby="revoicedVoiceHeading">
+            <div class="revoiced-voice-panel-heading"><div><span class="label">GŁOS POLSKIEGO AUDIO</span><h3 id="revoicedVoiceHeading">Wybór głosu i próbki</h3></div><button type="button" class="button button-quiet" id="revoicedOpenVoiceLibrary">Biblioteka głosów</button></div>
+            <div class="revoiced-voice-controls">
+              <label><span class="label">POSTAĆ, KTÓREJ PROFILU UŻYĆ</span><select id="revoicedSpeaker"></select></label>
+              <button type="button" class="button button-quiet" id="revoicedUseEnglishReference" disabled>Wybierz wpis, aby użyć jego audio EN2 jako próbki głosu</button>
+              <label class="revoiced-own-reference"><span class="label">ALBO WŁASNA PRÓBKA GŁOSU</span><input id="revoicedOwnReferenceFile" type="file" accept=".wav,.ogg,.flac,audio/wav,audio/ogg,audio/flac"></label>
+              <label><span class="label">JĘZYK PRÓBKI</span><select id="revoicedReferenceLanguage"><option value="en">Angielski · en</option><option value="pl">Polski · pl</option></select></label>
+              <label class="revoiced-own-transcript"><span class="label">TRANSKRYPCJA PRÓBKI</span><input id="revoicedOwnReferenceTranscript" type="text" maxlength="4000" placeholder="Dokładne słowa z nagrania"></label>
+            </div>
+            <p class="revoiced-voice-help" id="revoicedVoiceStatus">Generowanie użyje aktywnego źródła głosu wybranego profilu. Wybór EN2 lub własnej próbki zapisze ją jako aktywne źródło tego profilu.</p>
+          </section>
+          <div class="revoiced-coverage-filters">
+            <label class="revoiced-coverage-search"><span class="label">SZUKAJ</span><input id="revoicedCoverageSearch" type="search" placeholder="STRREF, tekst angielski lub polski…" autocomplete="off"></label>
+            <label><span class="label">GRUPA TEKSTU</span><select id="revoicedCoverageGroup"><option value="all">Wszystkie grupy</option><option value="dialogue">Dialogi z DLG</option><option value="restored_dialogue">Dialog przywrócony / poza DLG</option><option value="examine">Examine i opisy obiektów</option><option value="journal">Dziennik</option><option value="quest">Zadania</option><option value="biography">Biografie</option><option value="bestiary">Bestiariusz</option><option value="item">Przedmioty</option><option value="spell">Zaklęcia</option><option value="other">Pozostałe</option><option value="unclassified">Do sklasyfikowania</option></select></label>
+            <label><span class="label">ZAKRES</span><select id="revoicedCoverageScope"><option value="all">Wszystkie wpisy</option><option value="dialogue">Z DLG w grze</option><option value="read_aloud_candidate">Bez DLG · do klasyfikacji</option><option value="unclassified">Nieustalony zakres</option></select></label>
+            <label><span class="label">ZGODNOŚĆ Z NASZYM MANIFESTEM</span><select id="revoicedCoverageStatus"><option value="all">Wszystkie</option><option value="matched">Tekst pasuje</option><option value="mixed">Warianty tekstu mieszane</option><option value="text_differs">STRREF jest, tekst różni się</option><option value="missing">Brak w naszym manifeście</option><option value="project_only">Tylko w naszym manifeście</option></select></label>
+            <span class="revoiced-coverage-count" id="revoicedCoverageCount" role="status">—</span>
+          </div>
+          <div class="revoiced-coverage-list" id="revoicedCoverageList" aria-live="polite"><div class="loading-state">Wczytuję porównanie…</div></div>
+      <nav class="revoiced-coverage-pagination" aria-label="Strony porównania"><button type="button" class="button button-quiet" id="revoicedCoveragePrevious">← Wstecz</button><span id="revoicedCoveragePage">—</span><button type="button" class="button button-quiet" id="revoicedCoverageNext">Dalej →</button></nav>
+        </section>
         <section class="audio-tools-view card-surface" id="audioToolsView" aria-labelledby="audioToolsHeading" hidden>
           <header class="audio-tools-header"><div><span class="label">KONWERSJA · JAKOŚĆ · WERSJE</span><h2 id="audioToolsHeading">Zarządzanie plikami audio</h2><p>Konwertuj gotowe nagrania bez ponownej syntezy. Możesz zachować osobną wersję lub podmienić aktywny plik.</p></div><span class="count-badge" id="audioLibraryCount">— plików</span></header>
           <section class="audio-output-settings" aria-labelledby="audioOutputSettingsHeading">
@@ -663,10 +693,12 @@
                 <header class="audio-batch-group-heading"><div><h4 class="label" id="audioConversionHeading">KONWERSJA PLIKÓW</h4><small>Stosuje wybraną jakość i tryb zapisu.</small></div></header>
                 <div class="audio-batch-actions audio-conversion-actions">
                   <button type="button" class="button button-primary" data-audio-convert-scope="selected">Konwertuj zaznaczone</button>
+                  <button type="button" class="button button-quiet" data-audio-convert-scope="missing_ogg" title="Konwertuje wygenerowane pliki, które nie mają jeszcze aktywnego ani zapisanego wariantu OGG.">Konwertuj brakujące do OGG</button>
                   <button type="button" class="button button-quiet" data-audio-convert-scope="speaker">Konwertuj wybraną postać</button>
                   <button type="button" class="button button-quiet" data-audio-convert-scope="group">Konwertuj wybraną grupę</button>
                   <button type="button" class="button button-quiet" data-audio-convert-scope="project">Konwertuj cały projekt</button>
                 </div>
+                <small>Akcja dla całego projektu pomija kwestie bez wygenerowanego audio i te, które mają już dowolny wariant OGG. Nowe OGG zostaje aktywnym wariantem, a dotychczasowe pliki są zachowane.</small>
               </section>
             </div>
             <section class="audio-version-manager" aria-labelledby="audioVersionManagerHeading">
@@ -847,11 +879,11 @@
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small id="operationProgressDetail">Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/i18n.js?v=42" defer></script>
+  <script src="/static/i18n.js?v=46" defer></script>
   <script src="/static/game-voices.js?v=6" defer></script>
   <script src="/static/drama-reference-live.js?v=1" defer></script>
   <script src="/static/drama-reference-presets.js?v=1" defer></script>
   <script src="/static/startup-task-policy.js?v=1" defer></script>
-  <script src="/static/app.js?v=121" defer></script>
+  <script src="/static/app.js?v=126" defer></script>
 </body>
 </html>

@@ -1,4 +1,5 @@
 import os
+import json
 from struct import pack
 
 import pytest
@@ -45,6 +46,7 @@ def test_manifest_cache_reuses_valid_outputs_without_rebuilding(manifest_sources
     assert first["cached"] is False
     assert second["cached"] is True
     assert output_path.stat().st_mtime_ns == manifest_mtime
+    assert json.loads(output_path.read_text(encoding="utf-8"))["dialogue_reference_index"] == {}
 
 
 def test_manifest_cache_invalidates_for_source_changes_and_corrupt_outputs(manifest_sources):

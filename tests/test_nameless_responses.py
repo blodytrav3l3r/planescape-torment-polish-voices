@@ -72,8 +72,13 @@ def test_nameless_review_and_export_only_approved_selected_engine(monkeypatch, t
     assert response.status_code == 200
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         assert "PST_Nameless/audio/PN00007B.wav" in archive.namelist()
-        assert b"@123" in archive.read("PST_Nameless/tra/choices.tra")
-        assert b"STRING_SET 123 @123" in archive.read("setup-PST_Nameless.tp2")
+        assert "PST_Nameless/M_PNCLK.lua" in archive.namelist()
+        tra = archive.read("PST_Nameless/tra/choices.tra")
+        assert b"@123" in tra
+        assert b"[PN00007B]" not in tra
+        tp2 = archive.read("setup-PST_Nameless.tp2")
+        assert b"STRING_SET 123 @123" in tp2
+        assert b"pstNamelessReplyClick" in tp2
 
 
 def test_nameless_has_audio_filter_includes_review_and_approved(monkeypatch):
@@ -100,6 +105,7 @@ def test_nameless_has_audio_filter_includes_review_and_approved(monkeypatch):
 
     assert response.status_code == 200
     assert [row["strref"] for row in response.json()["items"]] == [1, 2, 4]
+    assert response.json()["items"][0]["resref"] == "PN000001"
     assert [row["strref"] for row in client.get("/api/nameless/responses?status=missing").json()["items"]] == [3, 5]
     assert [row["strref"] for row in client.get("/api/nameless/responses?status=outdated").json()["items"]] == [4]
     assert [row["strref"] for row in client.get("/api/nameless/responses?status=has_audio").json()["items"]] == [1, 2, 4]

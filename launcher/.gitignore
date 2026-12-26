@@ -1,0 +1,8 @@
+node_modules/
+bin/
+dist/
+resources/engine/weidu.exe
+resources/engine/COPYING-WeiDU.txt
+resources/assets/
+resources/default-manifest.json
+.tmp/

@@ -42,7 +42,7 @@ def test_missing_english_mod_error_explains_required_local_paths(tmp_path):
         build_dialogue_manifest.build_manifest(config_path)
 
 
-def test_manifest_relative_output_path_resolves_from_local_config_directory(monkeypatch, tmp_path):
+def test_manifest_writes_complete_dialogue_reference_index(monkeypatch, tmp_path):
     project_root = tmp_path / "project"
     config_directory = project_root / "config"
     game_root = project_root / "game"
@@ -54,6 +54,9 @@ def test_manifest_relative_output_path_resolves_from_local_config_directory(monk
     )
     (game_root / "chitin.key").write_bytes(b"KEY V1  " + b"\x00" * 16)
     (mod_parent / "PST_AI_Voices" / "tra" / "en_US").mkdir(parents=True)
+    (mod_parent / "PST_AI_Voices" / "tra" / "en_US" / "hero_voices.tra").write_text(
+        "@42 = ~A test line.~ [TEST001]\n", encoding="utf-8",
+    )
     (mod_parent / "setup-PST_AI_Voices.tp2").write_text("", encoding="utf-8")
     local_config = config_directory / "local.toml"
     local_config.write_text(
@@ -63,8 +66,11 @@ def test_manifest_relative_output_path_resolves_from_local_config_directory(monk
         encoding="utf-8",
     )
     monkeypatch.setattr(build_dialogue_manifest, "CONFIG_PATHS", (local_config,))
+    monkeypatch.setattr(build_dialogue_manifest, "load_dialog_resources", lambda _root: {42: ["DTEST"]})
     monkeypatch.delenv("PST_TEST_CONFIG_PATH", raising=False)
 
-    build_dialogue_manifest.build_manifest()
+    manifest, _ = build_dialogue_manifest.build_manifest()
 
     assert (project_root / "manifests" / "generated" / "dialogues.json").is_file()
+    assert manifest["schema_version"] == 2
+    assert manifest["dialogue_reference_index"] == {"42": ["DTEST"]}

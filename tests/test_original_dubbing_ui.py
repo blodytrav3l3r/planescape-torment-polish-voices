@@ -288,7 +288,7 @@ def test_package_release_card_opens_the_mod_folder():
         page.evaluate("""() => {
           byId('modBuildView').hidden = false;
           byId('interfaceLoading').hidden = true;
-          ui.packageReleases = [{id:'release-1', version:'0.1.1', release_type:'full', archive:'voice.zip', bytes:10, line_count:2}];
+          ui.packageReleases = [{id:'release-1', version:'0.1.1', release_type:'full', archive:'voice.zip', bytes:10, line_count:2, archive_check:{status:'incomplete',message:'Brak 1 pliku w ZIP-ie.'}}];
           renderPackageReleaseHistory();
         }""")
 
@@ -297,6 +297,94 @@ def test_package_release_card_opens_the_mod_folder():
 
         assert open_folder.value.method == "POST"
         assert open_folder.value.post_data_json == {}
+        browser.close()
+
+
+def test_package_release_card_deletes_archive_after_confirmation(monkeypatch):
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.set_default_timeout(3000)
+        page.route("**/*", studio_route)
+        page.goto("http://studio.local/")
+        page.evaluate("byId('interfaceLoading').hidden = true")
+        page.evaluate("""() => {
+          byId('modBuildView').hidden = false;
+          ui.packageReleases = [{id:'release-1', version:'0.1.1', release_type:'full', archive:'voice.zip', bytes:10, line_count:2, archive_check:{status:'incomplete',message:'Brak 1 pliku w ZIP-ie.'}}];
+          window.deletedReleaseRequest = null;
+          window.confirm = () => true;
+          api = async (path, options = {}) => {
+            if (path === '/api/package/releases/release-1') {
+              window.deletedReleaseRequest = {path, method: options.method};
+              return {deleted:true, release_id:'release-1'};
+            }
+            return {releases: []};
+          };
+          renderPackageReleaseHistory();
+        }""")
+
+        assert page.locator(".mod-release-integrity[data-status='incomplete']").count() == 1
+        assert page.locator(".mod-release-card a[href*='voice.zip']").count() == 0
+        assert page.locator(".mod-release-card button:has-text('Pobierz ZIP')").is_disabled()
+        page.locator("[data-package-delete-release='release-1']").click()
+
+        assert page.evaluate("window.deletedReleaseRequest") == {"path": "/api/package/releases/release-1", "method": "DELETE"}
+        assert page.locator("#packageReleaseHistory").inner_text().find("Brak zapisanych wydań") >= 0
+        browser.close()
+
+
+def test_standalone_nameless_release_is_an_explicit_build_scope():
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel="chrome")
+        except playwright.Error as error:
+            if "not found" in str(error):
+                pytest.skip("Chrome is unavailable")
+            raise
+
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.set_default_timeout(3000)
+        page.route("**/*", studio_route)
+        page.goto("http://studio.local/")
+        page.evaluate("""() => {
+          byId('interfaceLoading').hidden = true;
+          byId('modBuildView').hidden = false;
+          ui.packageReady = true;
+          ui.packageJobId = null;
+          refreshPackageBuildJobs = async () => {};
+          pollPackageBuild = async () => {};
+          window.sentBuildPayload = null;
+          api = async (path, options = {}) => {
+            if (path === '/api/package/build') {
+              window.sentBuildPayload = JSON.parse(options.body);
+              return {job_id: 'test-job'};
+            }
+            return {releases: []};
+          };
+        }""")
+
+        page.select_option("#packageScope", "nameless")
+        assert not page.locator("#packageReleaseType").is_disabled()
+        assert page.locator("#packageNamelessPreview").is_checked()
+        assert page.locator("#packageGameStrrefToggle").is_checked()
+        assert not page.locator("#packageGameStrrefToggle").is_disabled()
+        assert "tylko aktualne" in page.locator("#packageReleaseTypeHint").inner_text()
+        page.evaluate("updatePackageReleaseControls(true)")
+        page.locator("#buildPackageButton").click()
+        page.wait_for_function("window.sentBuildPayload !== null")
+        assert page.evaluate("window.sentBuildPayload.package_scope") == "nameless"
+        assert page.evaluate("window.sentBuildPayload.game_strref_toggle") is True
+        page.fill("#packageVersion", "7.8.9")
+        page.select_option("#packageScope", "characters")
+        assert page.locator("#packageVersion").input_value() == "7.8.9"
+        assert page.locator("#packageNamelessPreview").is_disabled()
+        assert not page.locator("#packageGameStrrefToggle").is_disabled()
         browser.close()
 
 

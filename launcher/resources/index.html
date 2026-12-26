@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>Instalator polskiego audio — Planescape: Torment EE</title>
+    <link rel="icon" href="./assets/sigil-voices-mark.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./js/neutralino.js" defer></script>
+    <script src="./install-progress.js" defer></script>
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="titlebar" id="titlebar">
+        <div class="titlebar-brand">
+          <img src="./assets/sigil-voices-mark.svg" alt="" width="24" height="24">
+          <span>INSTALATOR <i>·</i> PLANESCAPE: TORMENT EE</span>
+        </div>
+        <div class="titlebar-actions">
+          <div class="language-switch" role="group" aria-label="Wybór języka" data-i18n-aria-label="languageLabel">
+            <button type="button" data-language="pl" aria-pressed="true">PL</button>
+            <button type="button" data-language="en" aria-pressed="false">EN</button>
+          </div>
+          <button type="button" class="window-button" id="minimizeButton" aria-label="Minimalizuj" data-i18n-aria-label="minimizeLabel">—</button>
+          <button type="button" class="window-button window-close" id="closeButton" aria-label="Zamknij" data-i18n-aria-label="closeLabel">×</button>
+        </div>
+      </header>
+
+      <div class="layout">
+        <aside class="sidebar">
+          <img class="sidebar-art" src="./assets/torment-inspired-backdrop.webp" alt="">
+          <div class="sidebar-shade" aria-hidden="true"></div>
+          <div class="sidebar-inner">
+            <p class="eyebrow"><span class="eyebrow-rule"></span><span data-i18n="eyebrow">NIEKOŃCZĄCA SIĘ OPOWIEŚĆ · POLSKI PROJEKT FANOWSKI</span></p>
+            <h1 data-i18n-html="heroTitle">Każdy głos<br>ma <em>swoją historię.</em></h1>
+            <p class="sidebar-lede" data-i18n="heroLede">Polskie nagrania do Planescape: Torment Enhanced Edition. Wybierz folder gry i zainstaluj mod w kilku krokach.</p>
+
+            <div class="release-plaque">
+              <span class="status-dot" aria-hidden="true"></span>
+              <div>
+                <small data-i18n="releaseLabel">WYDANIE MODA</small>
+                <strong id="sidebarVersion">—</strong>
+              </div>
+              <span id="sidebarScope" class="release-scope">PL</span>
+            </div>
+
+            <ol class="steps" aria-label="Etapy instalacji" data-i18n-aria-label="stepsLabel">
+              <li data-step="location" class="is-active">
+                <span class="step-mark">01</span>
+                <div><small data-i18n="stepOneLabel">LOKALIZACJA</small><strong data-i18n="stepOneTitle">Folder gry</strong></div>
+              </li>
+              <li data-step="components">
+                <span class="step-mark">02</span>
+                <div><small data-i18n="stepTwoLabel">ZAWARTOŚĆ</small><strong data-i18n="stepTwoTitle">Komponenty</strong></div>
+              </li>
+              <li data-step="install">
+                <span class="step-mark">03</span>
+                <div><small data-i18n="stepThreeLabel">INSTALACJA</small><strong data-i18n="stepThreeTitle">WeiDU</strong></div>
+              </li>
+            </ol>
+
+            <div class="sidebar-foot">
+              <button type="button" class="text-link" id="siteLink"><span data-i18n="siteLink">Strona projektu</span> <span aria-hidden="true">↗</span></button>
+              <button type="button" class="text-link" id="issuesLink"><span data-i18n="issuesLink">Zgłoś błąd audio</span> <span aria-hidden="true">↗</span></button>
+            </div>
+          </div>
+        </aside>
+
+        <main class="content">
+          <header class="page-head">
+            <div>
+              <span class="section-kicker" data-i18n="installerKicker">INSTALATOR MODA · WEIDU</span>
+              <h2 data-i18n-html="installerTitle">Polskie audio<br>do <em>Sigil.</em></h2>
+              <p id="manifestSummary">—</p>
+            </div>
+            <div class="version-seal" aria-hidden="true">
+              <small>VERSION</small>
+              <strong id="versionBadge">—</strong>
+            </div>
+          </header>
+
+          <section class="panel" id="locationPanel" aria-labelledby="locationHeading">
+            <div class="panel-heading">
+              <div>
+                <span class="label">01 · <span data-i18n="locationLabel">LOKALIZACJA GRY</span></span>
+                <h3 id="locationHeading" data-i18n="locationTitle">Wskaż folder Planescape: Torment EE</h3>
+              </div>
+              <span class="status-chip" id="installedBadge" hidden></span>
+            </div>
+            <p class="panel-copy" data-i18n="locationCopy">Launcher sprawdzi pliki gry oraz nagrania i przygotuje instalację w wybranym katalogu. Kopia zapasowa folderu gry jest zalecana.</p>
+            <div class="path-row">
+              <label class="path-field">
+                <span class="sr-only" data-i18n="gamePathLabel">Ścieżka do folderu gry</span>
+                <input id="gamePath" type="text" spellcheck="false" autocomplete="off" placeholder="np. C:\GOG Games\Planescape Torment Enhanced Edition">
+              </label>
+              <button type="button" class="button button-outline" id="browseButton" data-i18n="browseButton">Wybierz folder</button>
+            </div>
+            <div class="check-grid" aria-live="polite">
+              <div class="check-row" data-check="key"><span class="check-mark" aria-hidden="true">·</span><span>chitin.key</span><small id="keyStatus">—</small></div>
+              <div class="check-row" data-check="tlk"><span class="check-mark" aria-hidden="true">·</span><span>lang/pl_PL/dialog.tlk</span><small id="tlkStatus">—</small></div>
+              <div class="check-row" data-check="payload"><span class="check-mark" aria-hidden="true">·</span><span data-i18n="payloadCheck">Pliki moda</span><small id="payloadStatus">—</small></div>
+            </div>
+            <p class="field-note" id="validationNote" role="status"></p>
+          </section>
+
+          <section class="panel" id="componentsPanel" aria-labelledby="componentsHeading">
+            <div class="panel-heading">
+              <div>
+                <span class="label">02 · <span data-i18n="componentsLabel">ZAWARTOŚĆ</span></span>
+                <h3 id="componentsHeading" data-i18n="componentsTitle">Wybierz komponenty do zainstalowania</h3>
+              </div>
+              <span class="count-badge" id="componentCount">—</span>
+            </div>
+            <p class="panel-copy" data-i18n="componentsCopy">Główne grupy postaci są częścią moda. Narzędzia dialogu oznaczone jako eksperymentalne wymagają zgodnego pliku UI.MENU.</p>
+            <div class="component-grid" id="componentList" role="group" aria-label="Komponenty moda" data-i18n-aria-label="componentListLabel"></div>
+            <p class="field-note" id="componentNote" role="status"></p>
+          </section>
+
+          <section class="panel panel-action" id="installPanel" aria-labelledby="installHeading">
+            <div class="action-row">
+              <div class="action-copy">
+                <span class="label">03 · <span data-i18n="installLabel">INSTALACJA</span></span>
+                <h3 id="installHeading" data-i18n="installTitle">Gotowe do instalacji</h3>
+                <p id="actionHint" data-i18n="installCopy">Po wybraniu folderu gry i komponentów uruchom instalator.</p>
+              </div>
+              <div class="action-buttons">
+                <button type="button" class="button button-quiet" id="uninstallButton" hidden data-i18n="uninstallButton">Odinstaluj mod</button>
+                <button type="button" class="button button-gold" id="installButton" disabled data-i18n="installButton">Zainstaluj mod</button>
+              </div>
+            </div>
+
+            <div class="progress-box" id="progressBox" hidden>
+              <div class="progress-head">
+                <strong id="progressTitle" data-i18n="progressPreparing">Przygotowuję instalację…</strong>
+                <div class="progress-status"><span id="progressState">—</span><strong class="progress-percent" id="progressPercent">0%</strong></div>
+              </div>
+              <div class="progress-track" id="progressTrack" role="progressbar" aria-label="Postęp instalacji" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span id="progressFill"></span>
+              </div>
+              <div class="log-heading">
+                <span class="label" data-i18n="logLabel">LOG INSTALATORA</span>
+                <span id="logCount">0</span>
+              </div>
+              <ol class="log-list" id="logList" role="log" aria-live="polite" aria-relevant="additions text"></ol>
+            </div>
+          </section>
+
+          <p class="footer-note" id="footerNote" data-i18n="footerNote">Fanowski projekt polskiego audio. Niepowiązany z właścicielami praw do Planescape: Torment. Instalator korzysta z silnika WeiDU.</p>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

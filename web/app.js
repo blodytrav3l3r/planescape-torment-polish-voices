@@ -40,6 +40,17 @@ const ui = {
   hybridModelTimer: 0,
   hybridLoaded: false,
   hybridSearchTimer: 0,
+  revoicedCoverageLoaded: false,
+  revoicedCoverageLoading: false,
+  revoicedCoverageItems: [],
+  revoicedCoverageSummary: {},
+  revoicedCoveragePage: 1,
+  revoicedCoveragePages: 1,
+  revoicedCoverageTotal: 0,
+  revoicedCoverageRequestId: 0,
+  revoicedCoverageSearchTimer: 0,
+  revoicedSelectedSpeakerId: "narrator",
+  revoicedSelectedItem: null,
   profileSpeakerId: "narrator",
   summary: null,
   modelAudioCounts: null,
@@ -839,13 +850,22 @@ async function pollAudioConversion(jobId) {
 
 async function startAudioConversion(scope) {
   if (ui.audioConversionJobId || ui.audioVersionDeletionInProgress || ui.audioVersionDeletionJobId) return;
-  const payload = { scope, profile: audioOutputProfileFromForm(), mode: byId("audioConversionMode").value };
-  if (scope === "selected") payload.ids = [...ui.audioLibrarySelected];
-  if (scope === "speaker") payload.speaker_id = byId("audioLibrarySpeaker").value;
-  if (scope === "group") payload.group_id = byId("audioLibraryGroup").value;
-  if (scope !== "selected" && scope !== "project" && !payload[scope === "speaker" ? "speaker_id" : "group_id"]) {
+  const missingOgg = scope === "missing_ogg";
+  const profile = audioOutputProfileFromForm();
+  const payload = {
+    scope,
+    profile: missingOgg ? { ...profile, format: "ogg" } : profile,
+    mode: missingOgg ? "variant" : byId("audioConversionMode").value,
+    ...(scope === "selected" ? { ids: [...ui.audioLibrarySelected] } : {}),
+    ...(scope === "speaker" ? { speaker_id: byId("audioLibrarySpeaker").value } : {}),
+    ...(scope === "group" ? { group_id: byId("audioLibraryGroup").value } : {}),
+  };
+  if ((scope === "speaker" && !payload.speaker_id) || (scope === "group" && !payload.group_id)) {
     showToast(scope === "speaker" ? "Wybierz postać na liście." : "Wybierz grupę na liście.", true);
     return;
+  }
+  if (missingOgg) {
+    if (!window.confirm("Znalezione pliki bez OGG zostaną przekonwertowane do OGG. Oryginały pozostaną dostępne jako warianty. Kontynuować?")) return;
   }
   if (payload.mode === "replace" && !window.confirm("Aktywny plik zostanie podmieniony. Poprzednie nagranie pozostanie dostępne jako wariant do przywrócenia. Kontynuować?")) return;
   if (scope === "project" && !window.confirm("Konwertować wszystkie dostępne wygenerowane pliki audio w całym projekcie?")) return;
@@ -1375,7 +1395,7 @@ function namelessRowHtml(r) {
     : '<div class="nameless-voice-route"><label>Głos wypowiedzi w cudzysłowie<select data-nameless-voice="' + r.strref + '" ' + voiceControlsDisabled + '>' + voiceOptions + '</select></label><label>Inna postać z obsady<input type="search" list="namelessCharacterOptions" data-nameless-character-voice="' + r.strref + '" value="' + escapeHtml(selectedCharacter?.speaker_name || "") + '" placeholder="Wpisz nazwę postaci" ' + voiceControlsDisabled + '></label><small>' + (r.text_structure === "mixed" ? "Tekst bez cudzysłowu czyta Narrator. Część w cudzysłowie domyślnie czyta Bezimienny albo wybrana postać." : "Wypowiedź w cudzysłowie domyślnie czyta Bezimienny albo wybrana postać.") + '</small></div>';
   const acting = '<details><summary>Kierunek wykonania</summary><form class="nameless-direction" data-nameless-direction="' + r.strref + '"><label>Emocja<select name="intent">' + options({neutral:"Neutralna",happy:"Radość",sad:"Smutek",angry:"Gniew",afraid:"Strach",ironic:"Ironia",tender:"Czułość",curious:"Ciekawość",reluctant:"Niechęć",disgusted:"Wstręt",determined:"Determinacja"}, direction.intent) + '</select></label><label>Sposób mówienia<select name="delivery">' + options({neutral:"Naturalnie",whisper:"Szept",hiss:"Syk",raised:"Podniesiony głos",calm:"Spokojnie",firm:"Stanowczo",trembling:"Drżąco",breathy:"Oddechowo",crying:"Płacz",laughing:"Śmiech",slow:"Powoli",quick:"Szybko"}, direction.delivery) + '</select></label><label>Własna instrukcja<input name="custom_instruction" maxlength="300" value="' + escapeHtml(direction.custom_instruction || "") + '"></label><button class="button button-quiet" type="submit">Zapisz kierunek</button></form></details>';
   return '<article class="nameless-row dialogue-card card-surface">' +
-    '<div class="nameless-row-head"><label><input type="checkbox" class="row-check" data-nameless-check="' + r.strref + '" data-nameless-blocked="' + blocked + '" ' + (blocked ? 'disabled' : '') + '> <span class="strref">STRREF ' + r.strref + '</span></label>' +
+    '<div class="nameless-row-head"><label><input type="checkbox" class="row-check" data-nameless-check="' + r.strref + '" data-nameless-blocked="' + blocked + '" ' + (blocked ? 'disabled' : '') + '> <span class="strref">STRREF ' + r.strref + '</span><span class="strref">ResRef ' + escapeHtml(r.resref || ('PN' + Number(r.strref).toString(16).toUpperCase().padStart(6, '0'))) + '</span></label>' +
     '<span class="speaker-tag">Bezimienny</span><span class="status-tag">' + escapeHtml(statuses[r.status] || r.status) + '</span>' +
     '<button class="button button-quiet nameless-generate" data-nameless-generate="' + r.strref + '" data-nameless-blocked="' + blocked + '" ' + (blocked || ui.jobId ? 'disabled' : '') + '>Generuj</button></div>' +
     '<p class="nameless-line-text">' + escapeHtml(r.polish) + '</p>' +
@@ -3120,17 +3140,18 @@ async function loadModelAudio(details) {
 async function refreshPackageReadiness(onProgress) {
   const source = byId("packageAudioSource").value;
   const includeWeiduExe = byId("packageIncludeWeiduExe").checked;
-  const query = "?audio_source=" + encodeURIComponent(source) + "&include_weidu_exe=" + includeWeiduExe;
+  const packageScope = byId("packageScope").value;
+  const query = "?audio_source=" + encodeURIComponent(source) + "&include_weidu_exe=" + includeWeiduExe + "&package_scope=" + encodeURIComponent(packageScope);
   const data = onProgress
     ? await apiWithProgressStream("/api/package/readiness/progress" + query, onProgress)
     : await api("/api/package/readiness" + query);
-  if (source !== byId("packageAudioSource").value || includeWeiduExe !== byId("packageIncludeWeiduExe").checked) return;
+  if (source !== byId("packageAudioSource").value || includeWeiduExe !== byId("packageIncludeWeiduExe").checked || packageScope !== byId("packageScope").value) return;
   ui.packageReady = Boolean(data.ready);
   byId("protectedOriginals").textContent = formatNumber(data.protected_originals);
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
   byId("packageReadiness").textContent = data.ready
-    ? formatNumber(data.included) + " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded) + ". " + (includeWeiduExe ? "Można zbudować instalator." : "Można zbudować paczkę bez EXE; README zawiera kroki instalacji.")
-    : "Do paczki: " + formatNumber(data.included) + " · cisza: " + formatNumber(data.silent) + " · brak tekstu: " + formatNumber(data.missing_text) + " · brak audio: " + formatNumber(data.missing_audio) + " · wykluczone: " + formatNumber(data.excluded) + ". " + blockerText;
+    ? formatNumber(data.included) + (packageScope === "nameless" ? " zatwierdzonych odpowiedzi Bezimiennego gotowych" : " kwestii gotowych · cisza: " + formatNumber(data.silent) + " · wykluczone: " + formatNumber(data.excluded)) + ". " + (includeWeiduExe ? "Można zbudować paczkę z graficznym instalatorem." : "Można zbudować paczkę bez EXE; README zawiera kroki instalacji.")
+    : (packageScope === "nameless" ? "Odpowiedzi Bezimiennego gotowe: " : "Do paczki: ") + formatNumber(data.included) + " · brak audio: " + formatNumber(data.missing_audio) + ". " + blockerText;
   if (source !== "active" && data.missing_audio_strrefs?.length) {
     byId("packageReadiness").textContent += " STRREF: " + data.missing_audio_strrefs.join(", ") + (data.missing_audio > 50 ? "…" : "");
   }
@@ -3140,20 +3161,32 @@ async function refreshPackageReadiness(onProgress) {
 
 function updatePackageReleaseControls(ready = ui.packageReady) {
   const releaseType = byId("packageReleaseType").value;
+  const packageScope = byId("packageScope").value;
   const version = byId("packageVersion").value.trim();
   const baseReleaseId = byId("packageBaseRelease").value;
   const needsBaseRelease = releaseType === "update";
   const includeWeiduExe = byId("packageIncludeWeiduExe").checked;
+  byId("packageNamelessPreview").disabled = packageScope === "characters";
+  if (packageScope === "characters") byId("packageNamelessPreview").checked = false;
+  byId("packageReleaseType").disabled = false;
   byId("packageBaseReleaseField").hidden = !needsBaseRelease;
-  const scopeHint = needsBaseRelease
+  const scopeHint = packageScope === "nameless"
+    ? (needsBaseRelease ? "Aktualizacja Bezimiennego to pełny, samodzielny instalator oparty na innym wydaniu Bezimiennego." : "Osobny mod zawiera tylko aktualne, zatwierdzone odpowiedzi Bezimiennego.") + " Może dodać opcjonalny przycisk odsłuchu w menu wyboru (wymaga zgodnego UI.MENU); nie zawiera komponentów NPC."
+    : packageScope === "characters"
+      ? "To osobny instalator zawierający wyłącznie kwestie postaci. Odpowiedzi Bezimiennego i ich głośniczki nie zostaną dołączone."
+    : needsBaseRelease
     ? "Aktualizacja jest pełną, samodzielną paczką. Możesz przejść bezpośrednio z wybranej wersji; wszystkie cztery komponenty i ich identyfikatory pozostają stałe."
-    : "Pełne wydanie zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech komponentów, dzięki czemu WeiDU może je aktualizować.";
+    : "Pełne wydanie zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech głównych komponentów; narzędzia dialogu są dopisywane na końcu.";
   byId("packageReleaseTypeHint").textContent = scopeHint + (includeWeiduExe
-    ? " Do ZIP-a zostanie dołączony instalator EXE."
+    ? " Do ZIP-a zostanie dołączony graficzny instalator (launcher) z silnikiem WeiDU."
     : " ZIP nie zawiera EXE; README opisze pobranie WeiDU i instalację.");
-  byId("buildPackageButton").textContent = !includeWeiduExe
-    ? (needsBaseRelease ? "Buduj aktualizację bez EXE" : "Buduj paczkę bez EXE")
-    : (needsBaseRelease ? "Buduj pełną aktualizację" : "Buduj pełny instalator");
+  byId("buildPackageButton").textContent = packageScope === "nameless"
+    ? (needsBaseRelease ? (includeWeiduExe ? "Buduj aktualizację Bezimiennego" : "Buduj aktualizację Bezimiennego bez EXE") : (includeWeiduExe ? "Buduj mod Bezimiennego" : "Buduj mod Bezimiennego bez EXE"))
+    : packageScope === "characters"
+      ? (includeWeiduExe ? "Buduj mod postaci" : "Buduj mod postaci bez EXE")
+    : !includeWeiduExe
+      ? (needsBaseRelease ? "Buduj aktualizację bez EXE" : "Buduj paczkę bez EXE")
+      : (needsBaseRelease ? "Buduj pełną aktualizację" : "Buduj pełny instalator");
   byId("buildPackageButton").disabled = !ready || Boolean(ui.packageJobId) || !/^\d+\.\d+\.\d+$/.test(version) || (needsBaseRelease && !baseReleaseId);
 }
 
@@ -3176,22 +3209,30 @@ function renderPackageReleaseHistory() {
   byId("packageReleaseCount").textContent = formatNumber(ui.packageReleases.length) + " wydań";
   const baseSelect = byId("packageBaseRelease");
   const currentBase = baseSelect.value;
-  baseSelect.innerHTML = '<option value="">Wybierz zapisane wydanie</option>' + ui.packageReleases.map((release) => '<option value="' + escapeHtml(release.id) + '">' + escapeHtml(release.version) + ' · ' + (release.release_type === "update" ? "aktualizacja" : "pełne") + '</option>').join("");
-  if (ui.packageReleases.some((release) => release.id === currentBase)) baseSelect.value = currentBase;
-  if (!byId("packageVersion").dataset.touched && !byId("packageVersion").value) byId("packageVersion").value = nextPackageVersion(ui.packageReleases);
+  const scopedReleases = ui.packageReleases.filter((release) => (release.package_scope || "full") === byId("packageScope").value);
+  baseSelect.innerHTML = '<option value="">Wybierz zapisane wydanie</option>' + scopedReleases.map((release) => '<option value="' + escapeHtml(release.id) + '">' + escapeHtml(release.version) + ' · ' + (release.release_type === "update" ? "aktualizacja" : "pełne") + '</option>').join("");
+  if (scopedReleases.some((release) => release.id === currentBase)) baseSelect.value = currentBase;
+  if (!byId("packageVersion").dataset.touched) byId("packageVersion").value = nextPackageVersion(ui.packageReleases.filter((release) => (release.package_scope || "full") === byId("packageScope").value));
   if (!releases.length) {
     byId("packageReleaseHistory").innerHTML = '<div class="audio-library-empty">Brak zapisanych wydań w tym widoku.</div>';
     updatePackageReleaseControls();
     return;
   }
   byId("packageReleaseHistory").innerHTML = releases.map((release) => {
-    const typeLabel = release.release_type === "update" ? "AKTUALIZACJA" : "PEŁNE WYDANIE";
+    const typeLabel = release.package_scope === "nameless" ? "SAM BEZIMIENNY" : release.package_scope === "characters" ? "SAME POSTACIE" : (release.release_type === "update" ? "AKTUALIZACJA · POSTACIE + BEZIMIENNY" : "POSTACIE + BEZIMIENNY");
     const date = release.created_at ? new Date(release.created_at).toLocaleString(currentLocale()) : "Data nieznana";
     const downloadUrl = "/api/package/download/" + encodeURIComponent(release.archive || "");
+    const archiveCheck = release.archive_check || { status: "invalid", message: "Nie sprawdzono ZIP-a." };
+    const archiveIsReady = archiveCheck.status === "ok";
+    const archiveStatusLabel = archiveCheck.status === "ok" ? localizedText("Pliki z manifestu obecne") : archiveCheck.message || localizedText("Nie można potwierdzić plików ZIP.");
+    const downloadButton = archiveIsReady
+      ? '<a class="button button-quiet" href="' + downloadUrl + '">Pobierz ZIP</a>'
+      : '<button type="button" class="button button-quiet" disabled title="' + escapeHtml(archiveStatusLabel) + '">Pobierz ZIP</button>';
     const updateButton = '<button type="button" class="button button-quiet" data-package-update-from="' + escapeHtml(release.id) + '">Utwórz aktualizację</button>';
     const openFolderButton = '<button type="button" class="button button-quiet" data-package-open-folder>' + escapeHtml(localizedText("Otwórz folder moda")) + '</button>';
-    const installerLabel = release.include_weidu_exe === false ? "Paczka bez EXE" : "Z instalatorem EXE";
-    return '<article class="mod-release-card"><div class="mod-release-card-heading"><div><span class="label">' + typeLabel + ' · ' + installerLabel + '</span><h4>v' + escapeHtml(release.version) + '</h4></div><span class="mod-release-size">' + formatAudioSize(release.bytes || 0) + '</span></div><div class="mod-release-metadata"><span>' + escapeHtml(date) + '</span><span>' + formatNumber(release.line_count || 0) + ' kwestii</span>' + (release.base_version ? '<span>Baza: v' + escapeHtml(release.base_version) + '</span>' : '') + '</div>' + (release.notes ? '<p>' + escapeHtml(release.notes) + '</p>' : '') + '<div class="mod-release-checksum">SHA-256 · ' + escapeHtml(String(release.sha256 || "").slice(0, 16)) + '…</div><div class="mod-release-actions"><a class="button button-quiet" href="' + downloadUrl + '">Pobierz ZIP</a>' + updateButton + openFolderButton + '</div></article>';
+    const installerLabel = release.include_weidu_exe === false ? "Paczka bez EXE" : "Z graficznym instalatorem";
+    const deleteButton = '<button type="button" class="button button-danger" data-package-delete-release="' + escapeHtml(release.id) + '">' + escapeHtml(localizedText("Usuń wydanie")) + '</button>';
+    return '<article class="mod-release-card"><div class="mod-release-card-heading"><div><span class="label">' + typeLabel + ' · ' + installerLabel + '</span><h4>v' + escapeHtml(release.version) + '</h4></div><span class="mod-release-size">' + formatAudioSize(release.bytes || 0) + '</span></div><div class="mod-release-metadata"><span>' + escapeHtml(date) + '</span><span>' + formatNumber(release.line_count || 0) + ' kwestii</span>' + (release.base_version ? '<span>Baza: v' + escapeHtml(release.base_version) + '</span>' : '') + '</div>' + (release.notes ? '<p>' + escapeHtml(release.notes) + '</p>' : '') + '<div class="mod-release-checksum">SHA-256 · ' + escapeHtml(String(release.sha256 || "").slice(0, 16)) + '…</div><p class="mod-release-integrity" data-status="' + escapeHtml(archiveCheck.status) + '" role="status">' + escapeHtml(archiveStatusLabel) + '</p><div class="mod-release-actions">' + downloadButton + updateButton + openFolderButton + deleteButton + '</div></article>';
   }).join("");
   byId("packageReleaseHistory").querySelectorAll("[data-package-open-folder]").forEach((button) => button.addEventListener("click", async () => {
     button.disabled = true;
@@ -3201,14 +3242,31 @@ function renderPackageReleaseHistory() {
     } catch (error) { showToast(error.message, true); }
     finally { button.disabled = false; }
   }));
+  byId("packageReleaseHistory").querySelectorAll("[data-package-delete-release]").forEach((button) => button.addEventListener("click", async () => {
+    const releaseId = button.dataset.packageDeleteRelease;
+    const release = ui.packageReleases.find((item) => item.id === releaseId);
+    if (!release || !window.confirm(localizedText("Usunąć wydanie v") + release.version + localizedText(" wraz z archiwum ZIP?"))) return;
+    button.disabled = true;
+    try {
+      await api("/api/package/releases/" + encodeURIComponent(releaseId), { method: "DELETE" });
+      ui.packageReleases = ui.packageReleases.filter((item) => item.id !== releaseId);
+      renderPackageReleaseHistory();
+      showToast(localizedText("Usunięto wydanie v") + release.version + ".");
+    } catch (error) {
+      button.disabled = false;
+      showToast(error.message, true);
+    }
+  }));
   byId("packageReleaseHistory").querySelectorAll("[data-package-update-from]").forEach((button) => button.addEventListener("click", () => {
     const releaseId = button.dataset.packageUpdateFrom;
     const release = ui.packageReleases.find((item) => item.id === releaseId);
     if (!release) return;
+    byId("packageScope").value = release.package_scope || "full";
     byId("packageReleaseType").value = "update";
     byId("packageBaseRelease").value = releaseId;
     byId("packageIncludeWeiduExe").checked = release.include_weidu_exe !== false;
-    byId("packageVersion").value = nextPackageVersion(ui.packageReleases);
+    byId("packageGameStrrefToggle").checked = release.game_strref_toggle !== false;
+    byId("packageVersion").value = nextPackageVersion(ui.packageReleases.filter((item) => (item.package_scope || "full") === byId("packageScope").value));
     byId("packageVersion").dataset.touched = "";
     updatePackageReleaseControls();
     void refreshPackageReadiness().catch((error) => showToast(error.message, true));
@@ -3238,8 +3296,8 @@ async function refreshPackageReleasesData() {
 
 function renderPackageBuildJobs() {
   const jobs = ui.packageBuildJobs;
-  byId("packageBuildJobCount").textContent = formatNumber(jobs.length) + " " + localizedText("nieukończonych zadań");
   const openLogJobs = new Set(Array.from(byId("packageBuildJobs").querySelectorAll("details[data-package-task-log][open]"), (details) => details.dataset.packageTaskLog));
+  byId("packageBuildJobCount").textContent = formatNumber(jobs.length) + " " + localizedText("nieukończonych zadań");
   if (!jobs.length) {
     byId("packageBuildJobs").innerHTML = '<div class="audio-library-empty">' + escapeHtml(localizedText("Brak aktywnych lub przerwanych kompilacji.")) + "</div>";
     return;
@@ -3248,13 +3306,20 @@ function renderPackageBuildJobs() {
   const stageLabels = { queued: "Oczekuje na uruchomienie", starting: "Uruchamianie workera i wczytywanie danych", preparing: "Sprawdzanie gotowości", building: "Przygotowywanie plików", manifest: "Weryfikacja manifestu", archiving: "Archiwizowanie", verifying: "Weryfikacja paczki", publishing: "Publikowanie wydania", cancelled: "Anulowano", failed: "Błąd kompilacji" };
   byId("packageBuildJobs").innerHTML = jobs.map((job) => {
     const active = ["queued", "running", "cancelling"].includes(job.state);
-    const progress = job.state === "completed" ? 100 : Math.min(99, Math.max(0, Math.round((Number(job.completed || 0) / Math.max(1, Number(job.total || 0))) * 90)));
+    const mainProgress = Math.min(90, Math.max(0, Math.round((Number(job.completed || 0) / Math.max(1, Number(job.total || 0))) * 90)));
+    const namelessProgress = Number(job.nameless_total || 0) > 0
+      ? 90 + Math.round((Number(job.nameless_completed || 0) / Number(job.nameless_total)) * 2)
+      : 90;
+    const progress = job.state === "completed" ? 100 : job.stage === "nameless" ? Math.min(92, namelessProgress) : mainProgress;
     const date = job.queued_at ? new Date(Number(job.queued_at) * 1000).toLocaleString(currentLocale()) : localizedText("Data nieznana");
-    const stage = job.state === "cancelling" ? "Anulowanie…" : stageLabels[job.stage] || stageLabels[job.state] || job.stage || "—";
+    const stage = job.state === "cancelling" ? "Anulowanie…" : job.stage === "nameless" ? "Dodaję audio Bezimiennego…" : stageLabels[job.stage] || stageLabels[job.state] || job.stage || "—";
+    const namelessCount = Number(job.nameless_total || 0) > 0
+      ? ` · ${escapeHtml(localizedText("Odpowiedzi Bezimiennego audio"))} ${formatNumber(job.nameless_completed || 0)} / ${formatNumber(job.nameless_total)}`
+      : "";
     const detail = job.error
       ? `<p class="package-task-error">${escapeHtml(job.error)}</p>`
       : job.current?.strref
-        ? `<p>${escapeHtml(localizedText("Aktualnie:"))} STRREF ${escapeHtml(job.current.strref)} · ${escapeHtml(job.current.speaker || "")}</p>`
+        ? `<p>${escapeHtml(localizedText("Aktualnie:"))} ${escapeHtml(job.current.group || "")} · STRREF ${escapeHtml(job.current.strref)} · ${escapeHtml(job.current.speaker || "")}</p>`
         : "";
     const events = Array.isArray(job.events) ? job.events.slice(-12) : [];
     const log = events.length
@@ -3263,8 +3328,8 @@ function renderPackageBuildJobs() {
     const cancelButton = active
       ? `<button type="button" class="button button-quiet" data-package-cancel="${escapeHtml(job.id)}" ${job.state === "cancelling" || job.stage === "publishing" ? "disabled" : ""}>${escapeHtml(localizedText(job.stage === "publishing" ? "Publikowanie · nie można anulować" : "Anuluj kompilację"))}</button>`
       : `<button type="button" class="button button-danger" data-package-delete="${escapeHtml(job.id)}">${escapeHtml(localizedText("Usuń zadanie i pliki robocze"))}</button>`;
-    const installerLabel = job.include_weidu_exe === false ? "Paczka bez EXE" : "Z instalatorem EXE";
-    return `<article class="package-task-card" data-state="${escapeHtml(job.state)}"><div class="package-task-heading"><div><strong>v${escapeHtml(job.version || "—")}</strong><span>${escapeHtml(job.release_type === "update" ? localizedText("Aktualizacja") : localizedText("Pełne wydanie"))} · ${escapeHtml(localizedText(installerLabel))}</span></div><span class="package-task-state">${escapeHtml(localizedText(stateLabels[job.state] || job.state))}</span></div><div class="package-task-meta"><span>${escapeHtml(date)}</span><span>${escapeHtml(localizedText(stage))}</span><span>${formatNumber(job.completed || 0)} / ${formatNumber(job.total || 0)} ${escapeHtml(localizedText("kwestii"))}</span></div><div class="package-task-progress"><span style="width:${progress}%"></span></div>${detail}${log}<div class="package-task-actions">${cancelButton}</div></article>`;
+    const installerLabel = job.include_weidu_exe === false ? "Paczka bez EXE" : "Z graficznym instalatorem";
+    return `<article class="package-task-card" data-state="${escapeHtml(job.state)}"><div class="package-task-heading"><div><strong>v${escapeHtml(job.version || "—")}</strong><span>${escapeHtml(job.release_type === "update" ? localizedText("Aktualizacja") : localizedText("Pełne wydanie"))} · ${escapeHtml(localizedText(installerLabel))}</span></div><span class="package-task-state">${escapeHtml(localizedText(stateLabels[job.state] || job.state))}</span></div><div class="package-task-meta"><span>${escapeHtml(date)}</span><span>${escapeHtml(localizedText(stage))}</span><span>${formatNumber(job.completed || 0)} / ${formatNumber(job.total || 0)} ${escapeHtml(localizedText("kwestii"))}${namelessCount}</span></div><div class="package-task-progress"><span style="width:${progress}%"></span></div>${detail}${log}<div class="package-task-actions">${cancelButton}</div></article>`;
   }).join("");
   byId("packageBuildJobs").querySelectorAll("[data-package-cancel]").forEach((button) => button.addEventListener("click", () => cancelPackageBuild(button.dataset.packageCancel)));
   byId("packageBuildJobs").querySelectorAll("[data-package-delete]").forEach((button) => button.addEventListener("click", () => deletePackageBuild(button.dataset.packageDelete)));
@@ -5366,6 +5431,210 @@ const asrModelStateLabels = {
   cancelled: "Pobieranie anulowane", error: "Błąd",
 };
 
+function renderRevoicedCoverageItem(item) {
+  const categories = {
+    dialogue: localizedText("Dialogi z DLG"), restored_dialogue: localizedText("Dialog przywrócony / poza DLG"),
+    examine: localizedText("Examine i opisy obiektów"), journal: localizedText("Dziennik"), quest: localizedText("Zadania"),
+    biography: localizedText("Biografie"), bestiary: localizedText("Bestiariusz"), item: localizedText("Przedmioty"), spell: localizedText("Zaklęcia"),
+    other: localizedText("Pozostałe"), unclassified: localizedText("Do sklasyfikowania"),
+  };
+  const scopeLabel = item.scope === "dialogue"
+    ? localizedText("DLG · dialog")
+    : item.scope === "read_aloud_candidate" ? localizedText("Poza DLG · do klasyfikacji") : localizedText("Zakres nieustalony");
+  const statusLabels = {
+    matched: localizedText("Tekst pasuje"),
+    mixed: localizedText("Część wariantów pasuje"),
+    text_differs: localizedText("STRREF jest, tekst różni się"),
+    missing: localizedText("Brak w naszym manifeście"),
+    project_only: localizedText("Tylko w naszym manifeście"),
+  };
+  const compatibilityLabels = {
+    matches_game_and_project: localizedText("EN2, gra i nasz tekst są zgodne"),
+    matches_game_text_differs_project: localizedText("EN2 zgadza się z grą, nasz tekst różni się"),
+    source_matches_project_game_differs: localizedText("EN2 i nasz tekst są zgodne, gra ma inny tekst"),
+    game_and_source_differ: localizedText("Tekst EN2 i TLK gry są różne"),
+    matches_game_missing_project_entry: localizedText("EN2 zgadza się z grą, brakuje u nas"),
+    source_and_game_differ_missing_project_entry: localizedText("EN2 i gra różnią się; brakuje wpisu projektu"),
+    missing_project_entry_game_unknown: localizedText("Brak wpisu projektu i tekstu EN TLK"),
+    project_matches_game_unknown: localizedText("Manifest pasuje do EN2; brak tekstu EN TLK do porównania"),
+    mixed_project_game_unknown: localizedText("Warianty projektu mieszane; brak tekstu EN TLK"),
+    project_differs_game_unknown: localizedText("Tekst projektu różni się od EN2; brak tekstu EN TLK"),
+    matches_game_mixed_project_variants: localizedText("Gra i EN2 pasują; warianty naszego manifestu są mieszane"),
+    source_matches_mixed_project_game_differs: localizedText("EN2 pasuje do gry; warianty projektu są mieszane"),
+    game_text_unknown: localizedText("Brak tekstu EN TLK do porównania"),
+    project_only: localizedText("Tylko w naszym manifeście"),
+  };
+  const sourceText = item.source === "revoiced" ? item.source_english_text : "";
+  const sourceLabel = item.source === "revoiced" ? "PST REVOICED · EN2" : localizedText("Źródło: tylko nasz manifest");
+  const projectVariants = (item.project_variants || []).map((variant) => `<article class="revoiced-coverage-variant"><small>${escapeHtml(variant.speaker_id || localizedText("Mówca nieustalony"))} · ${escapeHtml(variant.id || "")}</small><p>${escapeHtml(variant.english_text || "")}</p><p class="revoiced-coverage-polish">${escapeHtml(variant.polish_text || "")}</p></article>`).join("");
+  const dlgRefs = (item.dialog_resources || []).length ? item.dialog_resources.join(", ") : localizedText("brak w indeksie DLG");
+  const polishAudio = (item.polish_audio || []).map((sample) => `<div class="revoiced-polish-player"><small>${escapeHtml(sample.speaker_id || "")}${sample.engine_id ? ` · ${escapeHtml(sample.engine_id)}` : ""}</small><audio controls preload="none" src="${escapeHtml(sample.audio_url)}"></audio></div>`).join("");
+  const categorySelect = item.scope === "dialogue" ? `<span class="revoiced-coverage-category">${escapeHtml(categories.dialogue)}</span>` : `<label class="revoiced-category-select"><span class="label">${localizedText("KATEGORIA EN2")}</span><select data-revoiced-category="${item.strref}">${Object.entries(categories).filter(([key]) => key !== "dialogue").map(([key, label]) => `<option value="${key}"${item.category === key ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label>`;
+  const englishAudio = item.source === "revoiced" ? `<audio controls preload="none" src="/api/revoiced/${item.strref}/audio" aria-label="${localizedText("Odsłuch angielskiego audio EN2")}"></audio>` : "";
+  const polishEditor = item.source === "revoiced" ? `<section class="revoiced-polish-work"><label><span class="label">${localizedText("TEKST DO POLSKIEGO AUDIO")}</span><textarea rows="2" data-revoiced-text="${item.strref}">${escapeHtml(item.polish_text || "")}</textarea></label><div class="revoiced-polish-result">${polishAudio || `<small>${localizedText("Brak wygenerowanego polskiego audio")}</small>`}<button type="button" class="button button-primary" data-generate-revoiced="${item.strref}">${localizedText("Generuj polskie audio")}</button><span data-revoiced-generation-status="${item.strref}" role="status"></span></div></section>` : "";
+  return `<article class="revoiced-coverage-card" data-revoiced-card="${item.strref}"><header><div class="revoiced-coverage-card-title"><strong>STRREF ${formatNumber(item.strref)}</strong><span class="revoiced-coverage-scope">${scopeLabel}</span><span class="revoiced-coverage-status" data-status="${escapeHtml(item.project_coverage)}">${statusLabels[item.project_coverage] || localizedText("Nieustalony")}</span></div><small>${escapeHtml(item.resref || "")}${item.polish_text_status === "missing" ? ` · ${localizedText("brak polskiego tekstu")}` : ""}</small></header><div class="revoiced-coverage-columns"><section><span class="label">${sourceLabel}</span><p>${escapeHtml(sourceText || localizedText("Brak wpisu PST Revoiced"))}</p>${englishAudio}</section><section><span class="label">${localizedText("ANGIELSKI TLK GRY")}</span><p>${escapeHtml(item.game_english_text || localizedText("Brak tekstu w EN TLK"))}</p></section><section><span class="label">${localizedText("POLSKI TLK GRY")}</span><p class="revoiced-coverage-polish">${escapeHtml(item.polish_text || localizedText("Brak tekstu w PL TLK"))}</p></section></div><div class="revoiced-coverage-category-row">${categorySelect}<span class="revoiced-coverage-dlg">${localizedText("DLG")}: ${escapeHtml(dlgRefs)}</span></div>${polishEditor}${projectVariants ? `<details class="revoiced-coverage-project"><summary>${localizedText("Wpisy naszego manifestu")} · ${item.project_variants.length}</summary>${projectVariants}</details>` : ""}<footer><span>${localizedText("EN2 ↔ gra")}: ${escapeHtml(compatibilityLabels[item.english_compatibility] || localizedText("nieustalone"))}</span></footer></article>`;
+}
+
+function renderRevoicedVoiceProfiles() {
+  const select = byId("revoicedSpeaker");
+  const profiles = [{ speaker_id: "narrator", speaker_name: localizedText("Narrator") }, ...ui.characters.map((item) => ({ speaker_id: item.speaker_id, speaker_name: item.speaker_name }))];
+  select.innerHTML = profiles.map((profile) => `<option value="${escapeHtml(profile.speaker_id)}"${profile.speaker_id === ui.revoicedSelectedSpeakerId ? " selected" : ""}>${escapeHtml(profile.speaker_name)}</option>`).join("");
+  if (!profiles.some((profile) => profile.speaker_id === ui.revoicedSelectedSpeakerId)) ui.revoicedSelectedSpeakerId = profiles[0]?.speaker_id || "narrator";
+  select.value = ui.revoicedSelectedSpeakerId;
+  refreshRevoicedVoiceStatus();
+}
+
+async function refreshRevoicedVoiceStatus() {
+  const status = byId("revoicedVoiceStatus");
+  try {
+    const profile = await api(`/api/voices/${encodeURIComponent(ui.revoicedSelectedSpeakerId)}`);
+    const reference = profile.voice_reference;
+    status.textContent = reference ? `${localizedText("Aktywne źródło")}: ${reference.kind === "upload" ? localizedText("własna próbka") : reference.kind === "mod" ? localizedText("angielska próbka z gry") : reference.kind === "game_pl" ? localizedText("polska próbka z gry") : localizedText("próbka profilu")}. ${localizedText("Generowanie użyje tego głosu.")}` : localizedText("Ten profil nie ma aktywnej próbki. Wybierz audio EN2 albo wgraj własną próbkę.");
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+function selectRevoicedItem(strref) {
+  const item = ui.revoicedCoverageItems.find((entry) => entry.source === "revoiced" && entry.strref === Number(strref));
+  ui.revoicedSelectedItem = item || null;
+  const referenceButton = byId("revoicedUseEnglishReference");
+  referenceButton.disabled = !ui.revoicedSelectedItem;
+  referenceButton.textContent = ui.revoicedSelectedItem
+    ? `${localizedText("Użyj audio EN2 dla STRREF")} ${formatNumber(ui.revoicedSelectedItem.strref)} ${localizedText("jako próbki głosu")}`
+    : localizedText("Wybierz wpis, aby użyć jego audio EN2 jako próbki głosu");
+  document.querySelectorAll("[data-revoiced-card]").forEach((card) => card.classList.toggle("is-selected", Number(card.dataset.revoicedCard) === Number(strref)));
+}
+
+async function useRevoicedEnglishReference() {
+  const item = ui.revoicedSelectedItem;
+  if (!item) return;
+  const speakerId = ui.revoicedSelectedSpeakerId;
+  const message = localizedText("Ta operacja zastąpi aktywną próbkę głosu wybranego profilu. Kontynuować?");
+  if (!window.confirm(message)) return;
+  const status = byId("revoicedVoiceStatus");
+  status.textContent = localizedText("Przygotowuję angielską próbkę EN2…");
+  try {
+    const response = await fetch(`/api/revoiced/${item.strref}/audio`);
+    if (!response.ok) throw new Error(localizedText("Nie udało się odczytać audio EN2."));
+    const file = new File([await response.blob()], `${item.resref || `VV${item.strref}`}.wav`, { type: "audio/wav" });
+    const form = new FormData();
+    form.append("file", file);
+    form.append("transcript", item.source_english_text || "");
+    form.append("reference_language", "en");
+    await api(`/api/voices/${encodeURIComponent(speakerId)}/upload`, { method: "POST", body: form });
+    if (ui.revoicedSelectedSpeakerId === speakerId) await refreshRevoicedVoiceStatus();
+    showToast(localizedText("Ustawiono audio EN2 jako aktywną próbkę wybranego profilu."));
+  } catch (error) {
+    status.textContent = error.message;
+    showToast(error.message, true);
+  }
+}
+
+async function uploadRevoicedOwnReference(file) {
+  const status = byId("revoicedVoiceStatus");
+  const form = new FormData();
+  form.append("file", file);
+  form.append("transcript", byId("revoicedOwnReferenceTranscript").value.trim());
+  form.append("reference_language", byId("revoicedReferenceLanguage").value);
+  status.textContent = localizedText("Zapisuję własną próbkę głosu…");
+  try {
+    await api(`/api/voices/${encodeURIComponent(ui.revoicedSelectedSpeakerId)}/upload`, { method: "POST", body: form });
+    await refreshRevoicedVoiceStatus();
+    showToast(localizedText("Ustawiono własną próbkę jako aktywne źródło profilu."));
+  } catch (error) {
+    status.textContent = error.message;
+    showToast(error.message, true);
+  }
+}
+
+async function generateRevoicedPolishAudio(strref, button) {
+  const card = button.closest("[data-revoiced-card]");
+  const text = card?.querySelector(`[data-revoiced-text="${strref}"]`)?.value.trim() || "";
+  const status = card?.querySelector(`[data-revoiced-generation-status="${strref}"]`);
+  if (!text) {
+    showToast(localizedText("Wpisz polski tekst przed generowaniem."), true);
+    return;
+  }
+  button.disabled = true;
+  if (status) status.textContent = localizedText("Generuję…");
+  try {
+    await api(`/api/revoiced/${strref}/polish-audio`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ speaker_id: ui.revoicedSelectedSpeakerId, text }),
+    });
+    if (status) status.textContent = localizedText("Zapisano polskie audio.");
+    await loadRevoicedCoverage({ force: true });
+  } catch (error) {
+    if (status) status.textContent = error.message;
+    showToast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderRevoicedCoverage(result) {
+  const summary = result.summary || {};
+  const summaryValues = [
+    [localizedText("Wpisy EN2"), summary.revoiced_lines],
+    [localizedText("Wspólne STRREF-y"), summary.shared_strrefs],
+    [localizedText("Tylko EN2"), summary.revoiced_only_strrefs],
+    [localizedText("Tylko nasz manifest"), summary.project_only_strrefs],
+    [localizedText("Zgodny tekst EN"), summary.english_text_matches],
+    [localizedText("Tekst EN różny"), summary.english_text_differs],
+  ];
+  byId("revoicedCoverageSummary").innerHTML = summaryValues.map(([label, value]) => `<article><span class="label">${escapeHtml(label)}</span><strong>${formatNumber(Number(value) || 0)}</strong></article>`).join("");
+  byId("revoicedCoverageAdditionalSummary").textContent = `${localizedText("Tylko w EN2: DLG")}: ${formatNumber(summary.source_only_dialogue_strrefs || 0)} · ${localizedText("poza DLG")}: ${formatNumber(summary.source_only_read_aloud_candidates || 0)} · ${localizedText("kandydaci poza DLG z polskim tekstem")}: ${formatNumber(summary.source_only_read_aloud_with_polish_text || 0)} · ${localizedText("dodatkowe DLG z polskim tekstem")}: ${formatNumber(summary.source_only_dialogue_with_polish_text || 0)}.`;
+  byId("revoicedCoverageCount").textContent = `${formatNumber(result.total || 0)} ${localizedText("wpisów")}`;
+  byId("revoicedCoveragePage").textContent = `${localizedText("Strona")} ${result.page || 1} / ${result.pages || 1}`;
+  byId("revoicedCoveragePrevious").disabled = (result.page || 1) <= 1;
+  byId("revoicedCoverageNext").disabled = (result.page || 1) >= (result.pages || 1);
+  const list = byId("revoicedCoverageList");
+  if (result.error) {
+    list.innerHTML = `<div class="revoiced-coverage-empty" role="status">${escapeHtml(result.error)}</div>`;
+    return;
+  }
+  if (!result.dialogue_index_complete) {
+    list.innerHTML = `<div class="revoiced-coverage-warning" role="status">${localizedText("Manifest nie zawiera pełnego indeksu DLG. Uruchom ponownie Voice Studio, aby przebudować manifest i uzyskać pełne dopasowanie DLG.")}</div>` + (result.items || []).map(renderRevoicedCoverageItem).join("");
+  } else {
+    list.innerHTML = (result.items || []).map(renderRevoicedCoverageItem).join("");
+  }
+  if (!result.items?.length) list.innerHTML += `<div class="revoiced-coverage-empty">${localizedText("Brak wpisów dla tych filtrów.")}</div>`;
+}
+
+async function loadRevoicedCoverage({ force = false } = {}) {
+  if ((!force && ui.revoicedCoverageLoading) || (ui.revoicedCoverageLoaded && !force)) return;
+  ui.revoicedCoverageLoading = true;
+  const requestId = ++ui.revoicedCoverageRequestId;
+  byId("revoicedCoverageList").innerHTML = `<div class="loading-state">${localizedText("Wczytuję porównanie EN2…")}</div>`;
+  const params = new URLSearchParams({
+    page: String(ui.revoicedCoveragePage),
+    page_size: "50",
+    group: byId("revoicedCoverageGroup").value,
+    scope: byId("revoicedCoverageScope").value,
+    compatibility: byId("revoicedCoverageStatus").value,
+    q: byId("revoicedCoverageSearch").value.trim(),
+  });
+  try {
+    const result = await api("/api/revoiced/coverage?" + params.toString());
+    if (requestId !== ui.revoicedCoverageRequestId) return;
+    ui.revoicedCoverageLoaded = true;
+    ui.revoicedCoverageSummary = result.summary || {};
+    ui.revoicedCoverageItems = result.items || [];
+    ui.revoicedCoveragePages = result.pages || 1;
+    ui.revoicedCoverageTotal = result.total || 0;
+    renderRevoicedVoiceProfiles();
+    renderRevoicedCoverage(result);
+  } catch (error) {
+    if (requestId === ui.revoicedCoverageRequestId) {
+      byId("revoicedCoverageList").innerHTML = `<div class="revoiced-coverage-empty" role="alert">${escapeHtml(error.message)}</div>`;
+    }
+  } finally {
+    if (requestId === ui.revoicedCoverageRequestId) ui.revoicedCoverageLoading = false;
+  }
+}
+
 function renderAsrModel(model) {
   const state = model.state || (model.ready ? "downloaded" : "missing");
   const stateElement = byId("hybridModelState");
@@ -6853,9 +7122,11 @@ async function buildPackage() {
     const payload = {
       client_request_id: createPackageRequestId(),
       version: byId("packageVersion").value.trim(),
+      package_scope: byId("packageScope").value,
       release_type: releaseType,
       audio_source: byId("packageAudioSource").value,
       nameless_preview: byId("packageNamelessPreview").checked,
+      game_strref_toggle: byId("packageGameStrrefToggle").checked,
       include_weidu_exe: byId("packageIncludeWeiduExe").checked,
       base_release_id: releaseType === "update" ? byId("packageBaseRelease").value : null,
       notes: byId("packageReleaseNotes").value.trim(),
@@ -6880,7 +7151,8 @@ async function buildPackage() {
     byId("packageProgress").hidden = false;
     byId("packageStage").textContent = "Przygotowuję wydanie…";
     byId("packagePercent").textContent = "0%";
-    byId("packageStatus").textContent = "Wersja " + payload.version + " · pełny zakres projektu";
+    const scopeLabel = { full: "postacie + Bezimienny", characters: "same postacie", nameless: "sam Bezimienny" }[payload.package_scope] || "pełny zakres projektu";
+    byId("packageStatus").textContent = "Wersja " + payload.version + " · " + scopeLabel;
     byId("packageDownload").hidden = true;
     updatePackageReleaseControls();
     void refreshPackageBuildJobs();
@@ -6947,7 +7219,11 @@ async function pollPackageBuild() {
   try {
     const job = await api("/api/package/build/" + encodeURIComponent(ui.packageJobId));
     const buildPercent = job.total ? Math.round((job.completed / job.total) * 90) : 0;
-    const stageProgress = { queued: 0, preparing: 0, building: buildPercent, manifest: 92, archiving: 96, verifying: 99, verified: 100 };
+    const namelessTotal = Number(job.nameless_total || 0);
+    const namelessProgress = namelessTotal > 0
+      ? 90 + Math.round((Number(job.nameless_completed || 0) / namelessTotal) * 2)
+      : 90;
+    const stageProgress = { queued: 0, preparing: 0, building: buildPercent, nameless: Math.min(92, namelessProgress), manifest: 92, archiving: 96, verifying: 99, verified: 100 };
     const percent = job.state === "completed" ? 100 : stageProgress[job.stage] ?? 0;
     byId("packageProgress").dataset.state = job.state;
     byId("packageProgress").dataset.stage = job.stage || job.state;
@@ -6955,9 +7231,12 @@ async function pollPackageBuild() {
     byId("packagePercent").textContent = percent + "%";
     const stageLabels = { queued: "Oczekuję na kompilację…", starting: "Uruchamiam worker i wczytuję dane projektu…", preparing: "Sprawdzam snapshot wydania…", building: "Przygotowuję audio i pliki WeiDU…", manifest: "Weryfikuję manifest wydania…", archiving: "Archiwizuję pliki…", verifying: "Weryfikuję archiwum…", verified: "Wydanie gotowe" };
     const stageLabel = localizedText(job.state === "cancelling" ? "Anulowanie kompilacji…" : stageLabels[job.stage] || stageLabels[job.state] || "Kompiluję paczkę…");
-    byId("packageStage").textContent = stageLabel;
+    byId("packageStage").textContent = localizedText(job.stage === "nameless" ? "Dodaję audio Bezimiennego…" : stageLabel);
     if (Number.isInteger(job.protected_originals)) byId("protectedOriginals").textContent = formatNumber(job.protected_originals);
-    byId("packageStatus").textContent = formatNumber(job.completed || 0) + " / " + formatNumber(job.total || 0) + " kwestii · v" + escapeHtml(job.version || "");
+    const namelessStatus = namelessTotal > 0
+      ? ` · ${localizedText("Odpowiedzi Bezimiennego audio")} ${formatNumber(job.nameless_completed || 0)} / ${formatNumber(namelessTotal)}`
+      : "";
+    byId("packageStatus").textContent = formatNumber(job.completed || 0) + " / " + formatNumber(job.total || 0) + " kwestii" + namelessStatus + " · v" + escapeHtml(job.version || "");
     const current = job.current;
     byId("packageCurrent").textContent = current?.strref
       ? `${localizedText("Aktualnie przetwarzam:")} ${localizedText(String(current.group || ""))} · ${current.speaker} · STRREF ${current.strref} · ${current.resref}`
@@ -7211,6 +7490,20 @@ byId("packageVersion").addEventListener("input", () => {
   updatePackageReleaseControls();
 });
 byId("packageReleaseType").addEventListener("change", updatePackageReleaseControls);
+byId("packageScope").addEventListener("change", () => {
+  if (byId("packageScope").value === "nameless") {
+    if (!byId("packageNamelessPreview").dataset.touched) byId("packageNamelessPreview").checked = true;
+  }
+  if (!byId("packageVersion").dataset.touched) {
+    byId("packageVersion").value = nextPackageVersion(ui.packageReleases.filter((release) => (release.package_scope || "full") === byId("packageScope").value));
+  }
+  updatePackageReleaseControls(false);
+  void refreshPackageReadiness().catch((error) => showToast(error.message, true));
+});
+byId("packageNamelessPreview").addEventListener("change", () => { byId("packageNamelessPreview").dataset.touched = "true"; });
+byId("packageGameStrrefToggle").addEventListener("change", () => {
+  updatePackageReleaseControls(false);
+});
 byId("packageIncludeWeiduExe").addEventListener("change", () => {
   updatePackageReleaseControls(false);
   void refreshPackageReadiness().catch((error) => showToast(error.message, true));
@@ -7512,15 +7805,17 @@ function activateStudioView(view) {
     const hybridActive = ui.activeTab === "hybrid-dubbing";
     const modBuildActive = ui.activeTab === "mod-build";
     const localModelsActive = ui.activeTab === "local-models";
+    const revoicedCoverageActive = ui.activeTab === "revoiced-coverage";
     const namelessActive = ui.activeTab === "nameless";
     byId("namelessView").hidden = !namelessActive;
     byId("namelessOverviewMetrics").hidden = !namelessActive;
-    byId("rosterPanel").hidden = localModelsActive;
-    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || hybridActive || modBuildActive || localModelsActive || namelessActive;
+    byId("rosterPanel").hidden = localModelsActive || revoicedCoverageActive;
+    byId("dialogueArea").hidden = voicesActive || libraryActive || audioToolsActive || hybridActive || modBuildActive || localModelsActive || revoicedCoverageActive || namelessActive;
     byId("voiceSettingsView").hidden = !voicesActive;
     byId("voiceLibraryView").hidden = !libraryActive;
     byId("audioToolsView").hidden = !audioToolsActive;
     byId("localModelsView").hidden = !localModelsActive;
+    byId("revoicedCoverageView").hidden = !revoicedCoverageActive;
     byId("hybridDubbingView").hidden = !hybridActive;
     byId("modBuildView").hidden = !modBuildActive;
     document.querySelectorAll("[data-studio-tab]").forEach((tab) => {
@@ -7546,11 +7841,59 @@ function activateStudioView(view) {
       refreshLocalModels().catch((error) => showToast(error.message, true));
       if (ui.localModelId === "whisper") refreshAsrModel().catch((error) => showToast(error.message, true));
     }
+    if (revoicedCoverageActive) loadRevoicedCoverage().catch((error) => showToast(error.message, true));
 }
 document.querySelectorAll("[data-studio-tab]").forEach((button) => {
   button.addEventListener("click", () => activateStudioView(button.dataset.studioTab));
 });
 byId("localModelsRefresh").addEventListener("click", () => refreshLocalModels().catch((error) => showToast(error.message, true)));
+byId("revoicedCoverageRefresh").addEventListener("click", () => loadRevoicedCoverage({ force: true }));
+byId("revoicedCoverageGroup").addEventListener("change", () => { ui.revoicedCoveragePage = 1; loadRevoicedCoverage({ force: true }); });
+byId("revoicedCoverageScope").addEventListener("change", () => { ui.revoicedCoveragePage = 1; loadRevoicedCoverage({ force: true }); });
+byId("revoicedCoverageStatus").addEventListener("change", () => { ui.revoicedCoveragePage = 1; loadRevoicedCoverage({ force: true }); });
+byId("revoicedSpeaker").addEventListener("change", () => {
+  ui.revoicedSelectedSpeakerId = byId("revoicedSpeaker").value;
+  refreshRevoicedVoiceStatus();
+});
+byId("revoicedUseEnglishReference").addEventListener("click", useRevoicedEnglishReference);
+byId("revoicedOwnReferenceFile").addEventListener("change", (event) => {
+  const file = event.currentTarget.files?.[0];
+  if (file) uploadRevoicedOwnReference(file).finally(() => { event.currentTarget.value = ""; });
+});
+byId("revoicedOpenVoiceLibrary").addEventListener("click", () => document.querySelector('[data-studio-tab="voice-library"]').click());
+byId("revoicedCoverageList").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-revoiced-card]");
+  if (card && !event.target.closest("button,select,textarea,audio")) selectRevoicedItem(card.dataset.revoicedCard);
+  const generateButton = event.target.closest("[data-generate-revoiced]");
+  if (generateButton) generateRevoicedPolishAudio(generateButton.dataset.generateRevoiced, generateButton);
+});
+byId("revoicedCoverageList").addEventListener("change", async (event) => {
+  const select = event.target.closest("[data-revoiced-category]");
+  if (!select) return;
+  try {
+    await api(`/api/revoiced/${select.dataset.revoicedCategory}/category`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ category: select.value }),
+    });
+    await loadRevoicedCoverage({ force: true });
+  } catch (error) {
+    showToast(error.message, true);
+  }
+});
+byId("revoicedCoverageSearch").addEventListener("input", () => {
+  window.clearTimeout(ui.revoicedCoverageSearchTimer);
+  ui.revoicedCoveragePage = 1;
+  ui.revoicedCoverageSearchTimer = window.setTimeout(() => loadRevoicedCoverage({ force: true }), 250);
+});
+byId("revoicedCoveragePrevious").addEventListener("click", () => {
+  ui.revoicedCoveragePage = Math.max(1, ui.revoicedCoveragePage - 1);
+  loadRevoicedCoverage({ force: true });
+});
+byId("revoicedCoverageNext").addEventListener("click", () => {
+  ui.revoicedCoveragePage = Math.min(ui.revoicedCoveragePages, ui.revoicedCoveragePage + 1);
+  loadRevoicedCoverage({ force: true });
+});
 byId("localModelRootCopy").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(byId("localModelRootPath").textContent);

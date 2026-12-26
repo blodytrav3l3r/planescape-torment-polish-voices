@@ -53,6 +53,8 @@ jobs:
       - name: Check application JavaScript syntax
         run: |
           for file in web/*.js; do node --check "$file"; done
+          node --check launcher/resources/app.js
+          node --check launcher/scripts/prepare-assets.mjs
 
       - name: Run frontend behavior tests
         run: node --test tests/*.cjs

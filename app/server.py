@@ -31,7 +31,7 @@ import ctypes
 from collections import deque
 from datetime import datetime
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
 from time import perf_counter, sleep, time
 from typing import Any, Callable, Collection, Iterator
@@ -53,6 +53,7 @@ from app import model_audio_storage
 from app.dialogue_query import DialogueQueryDependencies, query_dialogues
 from app.original_dubbing import original_sounds
 from app import hybrid_dubbing
+from app import revoiced_coverage
 from app.asr_runtime import AsrModelRuntime
 from app.audio_quality import analyze_audio, compare_transcripts
 from app.acting_cues import acting_cues_for_segments
@@ -93,6 +94,7 @@ from app.drama3_reference import effective_reference_tuning, normalize_reference
 TEST_CONFIG_PATH = os.environ.get("PST_TEST_CONFIG_PATH")
 CONFIG_PATH = Path(TEST_CONFIG_PATH).expanduser().resolve() if TEST_CONFIG_PATH else CONFIG_PATHS[0]
 MANIFEST_PATH = configured_path(CONFIG, "paths", "manifest", CONFIG_DIR, "../manifests/generated/dialogues.json")
+REVOICED_ROOT = configured_path(CONFIG, "source_mod", "revoiced_root", CONFIG_DIR, "../EN2/PST_Revoiced")
 STATE_PATH = Path(os.environ.get("PST_TEST_STATE_PATH", ROOT / "manifests" / "generated" / "studio-state.json")).expanduser().resolve()
 PROJECT_TRANSLATIONS_PATH = Path(os.environ.get("PST_TEST_TRANSLATIONS_PATH", ROOT / "translations" / "pl_PL" / "dialogue-overrides.json")).expanduser().resolve()
 VOICE_DIR = MODEL_ROOT / "voices"
@@ -131,6 +133,8 @@ PACKAGE_JOB_LOG_LIMIT = 80
 RUNTIME_STATS_PATH = Path(os.environ.get("PST_TEST_RUNTIME_STATS_PATH", ROOT / "manifests" / "generated" / "runtime-stats.json")).expanduser().resolve()
 VERSION_PATH = ROOT / "VERSION"
 WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
+MOD_LAUNCHER_EXE = ROOT / ".tools" / "mod-launcher" / "PST_Voices_Launcher.exe"
+MOD_LAUNCHER_NAME = "PST_Voices_Launcher.exe"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_LOCAL_VOICE_IMPORT_BYTES = 500 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
@@ -392,6 +396,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "local_voice_names": dict,
         "acting_directions": dict,
         "polish_text_overrides": dict,
+        "revoiced_categories": dict,
         "pronunciation_rules": list,
         "excluded_strrefs": list,
         "included_strrefs": list,
@@ -432,6 +437,10 @@ def valid_persisted_state_shape(state: Any) -> bool:
     for key in ("excluded_strrefs", "included_strrefs", "replace_original_strrefs"):
         if not all(isinstance(value, (int, str)) and not isinstance(value, bool) and str(value).isdigit() for value in state.get(key, [])):
             return False
+    categories = state.get("revoiced_categories", {})
+    allowed_revoiced_categories = {"restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
+    if any(not isinstance(key, str) or not key.isdigit() or not isinstance(value, str) or value not in allowed_revoiced_categories for key, value in categories.items()):
+        return False
     for rule in state.get("pronunciation_rules", []):
         if (
             not isinstance(rule, dict)
@@ -714,7 +723,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "nameless_response_overrides": {}, "nameless_voice_assignments": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE, "w4a8_resource_settings": normalize_w4a8_resource_settings({})}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "revoiced_categories": {}, "nameless_response_overrides": {}, "nameless_voice_assignments": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE, "w4a8_resource_settings": normalize_w4a8_resource_settings({})}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -741,6 +750,7 @@ def read_state() -> dict[str, Any]:
         "local_voice_names": state.get("local_voice_names", {}),
         "acting_directions": state.get("acting_directions", {}),
         "polish_text_overrides": state.get("polish_text_overrides", {}),
+        "revoiced_categories": state.get("revoiced_categories", {}),
         "pronunciation_rules": state.get("pronunciation_rules", []),
         "excluded_strrefs": state.get("excluded_strrefs", []),
         "included_strrefs": state.get("included_strrefs", []),
@@ -3622,33 +3632,41 @@ def save_package_release(release: dict[str, Any]) -> None:
     PACKAGE_DIR.mkdir(parents=True, exist_ok=True)
     with PACKAGE_RELEASE_LOCK, package_release_process_lock():
         releases = package_release_history()
-        if any(item.get("version") == release["version"] for item in releases):
+        if any(item.get("version") == release["version"] and item.get("package_scope", "full") == release.get("package_scope", "full") for item in releases):
             raise RuntimeError("To wydanie moda o tym numerze już istnieje.")
-        payload = json.dumps({"schema_version": 1, "releases": [*releases, release]}, ensure_ascii=False, indent=2)
-        temporary_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=PACKAGE_DIR, prefix=".releases-", suffix=".json.tmp", delete=False) as handle:
-                temporary_path = Path(handle.name)
-                handle.write(payload + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary_path, PACKAGE_DIR / "releases.json")
-        except OSError as error:
-            raise RuntimeError("Nie udało się bezpiecznie zapisać historii wydań moda.") from error
-        finally:
-            if temporary_path is not None and temporary_path.exists():
-                temporary_path.unlink()
+        write_package_release_history([*releases, release])
+
+
+def write_package_release_history(releases: list[dict[str, Any]]) -> None:
+    PACKAGE_DIR.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"schema_version": 1, "releases": releases}, ensure_ascii=False, indent=2)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=PACKAGE_DIR, prefix=".releases-", suffix=".json.tmp", delete=False) as handle:
+            temporary_path = Path(handle.name)
+            handle.write(payload + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, PACKAGE_DIR / "releases.json")
+    except OSError as error:
+        raise RuntimeError("Nie udało się bezpiecznie zapisać historii wydań moda.") from error
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
 
 
 def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
     package_audio_source(payload.get("audio_source", "active"))
-    if not isinstance(payload.get("nameless_preview", False), bool):
+    if not isinstance(payload.get("nameless_preview", True), bool):
         raise HTTPException(400, "Opcja głośniczka musi być wartością logiczną.")
+    if not isinstance(payload.get("game_strref_toggle", True), bool):
+        raise HTTPException(400, "Opcja przełącznika STRREF musi być wartością logiczną.")
     if not isinstance(payload.get("include_weidu_exe", True), bool):
-        raise HTTPException(400, "Opcja dołączania instalatora WeiDU musi być wartością logiczną.")
+        raise HTTPException(400, "Opcja dołączania instalatora musi być wartością logiczną.")
     version = payload.get("version", "0.1.0")
     notes = payload.get("notes", "")
     release_type = payload.get("release_type", "full")
+    package_scope = payload.get("package_scope", "full")
     base_release_id = payload.get("base_release_id")
     semver_pattern = r"(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})"
     if not isinstance(version, str) or not re.fullmatch(semver_pattern, version):
@@ -3657,9 +3675,11 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Opis wydania może mieć maksymalnie 4000 znaków.")
     if not isinstance(release_type, str) or release_type not in {"full", "update"}:
         raise HTTPException(status_code=400, detail="Nieobsługiwany typ wydania.")
+    if not isinstance(package_scope, str) or package_scope not in {"full", "characters", "nameless"}:
+        raise HTTPException(status_code=400, detail="Nieobsługiwany zakres paczki.")
     with PACKAGE_RELEASE_LOCK, package_release_process_lock():
         releases = package_release_history()
-    if any(item.get("version") == version for item in releases):
+    if any(item.get("version") == version and item.get("package_scope", "full") == package_scope for item in releases):
         raise HTTPException(status_code=409, detail="To wydanie moda o tym numerze już istnieje.")
     base_release = None
     if release_type == "update":
@@ -3668,6 +3688,8 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
         base_release = next((item for item in releases if item.get("id") == base_release_id), None)
         if base_release is None:
             raise HTTPException(status_code=404, detail="Nie znaleziono wydania bazowego.")
+        if base_release.get("package_scope", "full") != package_scope:
+            raise HTTPException(status_code=400, detail="Wydanie bazowe musi należeć do tego samego zakresu moda.")
         base_version = base_release.get("version")
         if not isinstance(base_version, str) or not re.fullmatch(semver_pattern, base_version):
             raise HTTPException(status_code=409, detail="Wydanie bazowe ma nieprawidłowy numer wersji.")
@@ -3675,11 +3697,51 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="Wersja aktualizacji musi być wyższa od wersji bazowej.")
     include_weidu_exe = payload.get("include_weidu_exe", True)
     if include_weidu_exe and not WEIDU_EXE.is_file():
-        raise HTTPException(status_code=409, detail="Nie znaleziono lokalnego WeiDU w .tools/weidu-v250. Pobierz WeiDU albo wybierz paczkę bez EXE.")
-    return {"version": version, "notes": notes.strip(), "release_type": release_type, "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None, "audio_source": package_audio_source(payload.get("audio_source", "active")), "nameless_preview": payload.get("nameless_preview", False), "include_weidu_exe": include_weidu_exe}
+        raise HTTPException(status_code=409, detail="Nie znaleziono lokalnego WeiDU w .tools/weidu-v250. Pobierz WeiDU albo wybierz paczkę bez instalatora.")
+    if include_weidu_exe and not MOD_LAUNCHER_EXE.is_file():
+        raise HTTPException(status_code=409, detail="Nie znaleziono zbudowanego launchera w .tools/mod-launcher. Uruchom scripts/build_mod_launcher.ps1 albo wybierz paczkę bez instalatora.")
+    return {"version": version, "notes": notes.strip(), "release_type": release_type, "package_scope": package_scope, "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None, "audio_source": package_audio_source(payload.get("audio_source", "active")), "nameless_preview": payload.get("nameless_preview", True) if package_scope != "characters" else False, "game_strref_toggle": payload.get("game_strref_toggle", True), "include_weidu_exe": include_weidu_exe, "installer_type": "launcher" if include_weidu_exe else "none"}
 
 
-def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list[dict[str, Any]], state: dict[str, Any], job_id: str | None = None) -> dict[str, Any]:
+def package_component_keys(release: dict[str, Any], nameless_refs: list[int] | None = None) -> list[str]:
+    scope = release.get("package_scope")
+    has_nameless_component = scope == "nameless" or bool(nameless_refs)
+    core = ["nameless"] if scope == "nameless" else ["companions", "key_npcs", "side_npcs", "minor_npcs"] + (["nameless"] if nameless_refs else [])
+    return core + (["nameless_preview"] if release.get("nameless_preview") and has_nameless_component else []) + (["game_strref_toggle"] if release.get("game_strref_toggle", True) else [])
+
+
+def package_installer_blockers(include_weidu_exe: bool) -> list[dict[str, Any]]:
+    blockers = []
+    if include_weidu_exe and not WEIDU_EXE.is_file():
+        blockers.append({"code": "missing_weidu", "count": 1, "message": "Nie znaleziono lokalnego WeiDU w .tools/weidu-v250."})
+    if include_weidu_exe and not MOD_LAUNCHER_EXE.is_file():
+        blockers.append({"code": "missing_mod_launcher", "count": 1, "message": "Nie znaleziono zbudowanego launchera w .tools/mod-launcher. Uruchom scripts/build_mod_launcher.ps1."})
+    return blockers
+
+
+def launcher_manifest_payload(release: dict[str, Any], components: list[str], line_count: int) -> dict[str, Any]:
+    scope = release.get("package_scope", "full")
+    mod_root = "PST_Nameless" if scope == "nameless" else ("PST_PL_Characters" if scope == "characters" else "PST_PL_Voices")
+    return {
+        "schema_version": 1,
+        "mod_id": mod_root,
+        "mod_root": mod_root,
+        "tp2_file": f"setup-{mod_root}.tp2",
+        "mod_folder": mod_root,
+        "version": release["version"],
+        "release_type": release.get("release_type", "full"),
+        "package_scope": scope,
+        "line_count": line_count,
+        "components": components,
+        "payload": [f"setup-{mod_root}.tp2", mod_root],
+        "site_url": "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/",
+        "issues_url": "https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml",
+        "github_url": "https://github.com/blodytrav3l3r/planescape-torment-polish-voices",
+        "installer_type": "launcher",
+    }
+
+
+def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list[dict[str, Any]], state: dict[str, Any], job_id: str | None = None, nameless_refs: list[int] | None = None) -> dict[str, Any]:
     files = []
     for path in sorted(work_dir.rglob("*")):
         if job_id is not None:
@@ -3697,14 +3759,30 @@ def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list
         "group_id": line["group_id"],
         "text_sha256": hashlib.sha256(package_polish_text(line, state).encode("utf-8")).hexdigest(),
     } for line in rows]
+    if release.get("package_scope") == "nameless":
+        nameless = nameless_rows()
+        lines = [{
+            "strref": ref,
+            "resref": f"PN{ref:06X}",
+            "group_id": "nameless",
+            "text_sha256": hashlib.sha256(str(nameless[ref]["polish"]).encode("utf-8")).hexdigest(),
+        } for ref in sorted(nameless_refs or [])]
+    elif release.get("package_scope") == "full" and nameless_refs:
+        nameless = nameless_rows()
+        lines.extend({
+            "strref": ref,
+            "resref": f"PN{ref:06X}",
+            "group_id": "nameless",
+            "text_sha256": hashlib.sha256(str(nameless[ref]["polish"]).encode("utf-8")).hexdigest(),
+        } for ref in sorted(nameless_refs))
     return {
         "schema_version": 1,
-        "mod_id": "PST_PL_Voices",
+        "mod_id": "PST_Nameless" if release.get("package_scope") == "nameless" else ("PST_PL_Characters" if release.get("package_scope") == "characters" else "PST_PL_Voices"),
         **release,
         "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "components": ["companions", "key_npcs", "side_npcs", "minor_npcs"],
+        "components": package_component_keys(release, nameless_refs),
         "audio_output": {"format": "OGG Vorbis", "sample_rate": 22050, "channels": 1, "extension": ".WAV"},
-        "line_count": len(rows),
+        "line_count": len(lines),
         "lines": lines,
         "files": files,
     }
@@ -3718,6 +3796,8 @@ def record_package_job_event(
     stage: str | None = None,
     current: dict[str, Any] | None = None,
     completed: int | None = None,
+    nameless_completed: int | None = None,
+    nameless_total: int | None = None,
 ) -> None:
     with JOB_LOCK:
         job = PACKAGE_JOBS[job_id]
@@ -3733,6 +3813,10 @@ def record_package_job_event(
             update["current"] = current
         if completed is not None:
             update["completed"] = completed
+        if nameless_completed is not None:
+            update["nameless_completed"] = nameless_completed
+        if nameless_total is not None:
+            update["nameless_total"] = nameless_total
         PACKAGE_JOBS[job_id] = update
         persist_package_job(update)
 
@@ -3792,10 +3876,19 @@ def persist_package_job(job: dict[str, Any]) -> None:
 
 
 def read_package_job(job_id: str) -> dict[str, Any] | None:
-    try:
-        return json.loads(package_job_file_path(job_id).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
+    path = package_job_file_path(job_id)
+    retry_delays = (0.05, 0.1, 0.2, 0.4)
+    for delay in (*retry_delays, None):
+        try:
+            with package_process_file_lock(path.with_suffix(".lock")):
+                return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if delay is None:
+                raise
+            sleep(delay)
+    return None
 
 
 def package_process_is_running(process_id: Any) -> bool:
@@ -3959,31 +4052,45 @@ def package_readiness(
         blockers.append({"code": "resref_collision", "count": colliding_resrefs, "message": "Skrócenie długich nazw ResRef powoduje kolizję nazw zasobów."})
     if unsupported_resrefs:
         blockers.append({"code": "unsupported_resref", "count": len(unsupported_resrefs), "message": "Długie źródłowe ResRefy nie mają zatwierdzonego mapowania do ośmiu znaków."})
-    if include_weidu_exe and not WEIDU_EXE.is_file():
-        blockers.append({"code": "missing_weidu", "count": 1, "message": "Nie znaleziono lokalnego WeiDU w .tools/weidu-v250."})
+    blockers.extend(package_installer_blockers(include_weidu_exe))
     protected_originals = sum(line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in state.get("replace_original_strrefs", [])} for line in rows)
     return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "missing_audio_strrefs": [line["strref"] for line in missing_audio[:50]], "ready": not blockers, "blockers": blockers}
 
 
-def write_package_scaffold(work_dir: Path, version: str = "0.1", include_weidu_exe: bool = True) -> tuple[Path, Path, Path, list[str]]:
-    root = work_dir / "PST_PL_Voices"
+def write_package_scaffold(work_dir: Path, version: str = "0.1", include_weidu_exe: bool = True, mod_root: str = "PST_PL_Voices") -> tuple[Path, Path, Path, list[str]]:
+    root = work_dir / mod_root
     audio_root = root / "audio"
     tra_root = root / "tra" / "pl_PL"
     tra_root.mkdir(parents=True)
     readme = ["Polski dubbing do Planescape: Torment: Enhanced Edition", ""]
-    if not include_weidu_exe:
+    if include_weidu_exe:
         readme.extend([
-            "INSTALACJA BEZ DOŁĄCZONEGO INSTALATORA EXE",
+            "INSTALACJA MODA",
+            "1. Rozpakuj całą zawartość ZIP do głównego katalogu Planescape: Torment: Enhanced Edition.",
+            f"2. Uruchom {MOD_LAUNCHER_NAME}.",
+            "3. Wskaż folder gry, jeśli launcher nie wykryje go automatycznie, wybierz komponenty i kliknij Zainstaluj mod.",
+            f"4. Launcher zawiera silnik WeiDU i zapisuje log instalacji. Nie uruchamiaj ręcznie pliku setup-{mod_root}.exe.",
+            "",
+            "MOD INSTALLATION",
+            "1. Extract the entire ZIP into the main Planescape: Torment: Enhanced Edition folder.",
+            f"2. Run {MOD_LAUNCHER_NAME}.",
+            "3. Select the game folder if it is not detected automatically, choose components and click Install mod.",
+            f"4. The launcher bundles the WeiDU engine and shows the installation log. Do not run setup-{mod_root}.exe manually.",
+            "",
+        ])
+    else:
+        readme.extend([
+            "INSTALACJA BEZ DOŁĄCZONEGO INSTALATORA",
             "1. Rozpakuj zawartość ZIP do głównego katalogu Planescape: Torment: Enhanced Edition.",
             "2. Pobierz oficjalne WeiDU dla Windows ze strony https://weidu.org/ (sekcja latest WeiDU); kod źródłowy: https://github.com/WeiDUorg/weidu.",
-            "3. Skopiuj weidu.exe obok setup-PST_PL_Voices.tp2 i zmień nazwę na setup-PST_PL_Voices.exe.",
-            "4. Uruchom setup-PST_PL_Voices.exe i wybierz język oraz komponenty. Uruchom go ponownie, aby zmienić lub odinstalować komponenty.",
+            f"3. Skopiuj weidu.exe obok setup-{mod_root}.tp2 i zmień nazwę na setup-{mod_root}.exe.",
+            f"4. Uruchom setup-{mod_root}.exe i wybierz język oraz komponenty. Uruchom go ponownie, aby zmienić lub odinstalować komponenty.",
             "",
-            "INSTALLATION WITHOUT THE BUNDLED EXE",
+            "INSTALLATION WITHOUT THE BUNDLED INSTALLER",
             "1. Extract the ZIP contents into the main Planescape: Torment: Enhanced Edition folder.",
             "2. Download the official Windows WeiDU from https://weidu.org/ (latest WeiDU section); source code: https://github.com/WeiDUorg/weidu.",
-            "3. Copy weidu.exe beside setup-PST_PL_Voices.tp2 and rename it to setup-PST_PL_Voices.exe.",
-            "4. Run setup-PST_PL_Voices.exe and choose the language and components. Run it again to change or uninstall components.",
+            f"3. Copy weidu.exe beside setup-{mod_root}.tp2 and rename it to setup-{mod_root}.exe.",
+            f"4. Run setup-{mod_root}.exe and choose the language and components. Run it again to change or uninstall components.",
             "",
         ])
     readme.extend([
@@ -3997,19 +4104,19 @@ def write_package_scaffold(work_dir: Path, version: str = "0.1", include_weidu_e
     ])
     (work_dir / "README.txt").write_text("\n".join(readme) + "\n", encoding="utf-8-sig")
     if include_weidu_exe:
-        (work_dir / "setup-PST_PL_Voices.exe").write_bytes(WEIDU_EXE.read_bytes())
+        (work_dir / MOD_LAUNCHER_NAME).write_bytes(MOD_LAUNCHER_EXE.read_bytes())
     (tra_root / "setup.tra").write_text("@1 = ~Towarzysze~\n@2 = ~Ważni NPC~\n@3 = ~NPC poboczni~\n@4 = ~NPC pomniejsi~\n", encoding="utf-8")
-    tp2 = ["BACKUP ~PST_PL_Voices/backup~", "AUTHOR ~Polski dubbing fanowski~", f"VERSION ~v{version}~", "LANGUAGE ~Polski~ ~pl_PL~ ~PST_PL_Voices/tra/pl_PL/setup.tra~", ""]
+    tp2 = [f"BACKUP ~{mod_root}/backup~", "AUTHOR ~Polski dubbing fanowski~", f"VERSION ~v{version}~", f"LANGUAGE ~Polski~ ~pl_PL~ ~{mod_root}/tra/pl_PL/setup.tra~", ""]
     return audio_root, tra_root, work_dir, tp2
 
 
-def write_package_component(group_id: str, component: int, rows: list[dict[str, Any]], state: dict[str, Any], roots: tuple[Path, Path, Path, list[str]], job_id: str) -> None:
+def write_package_component(group_id: str, component: int, rows: list[dict[str, Any]], state: dict[str, Any], roots: tuple[Path, Path, Path, list[str]], job_id: str, mod_root: str = "PST_PL_Voices") -> None:
     audio_root, tra_root, work_dir, tp2 = roots
     group_rows = sorted((line for line in rows if line["group_id"] == group_id), key=lambda item: item["strref"])
     group_names = {"companions": "Towarzysze", "key_npcs": "Ważni NPC", "side_npcs": "NPC poboczni", "minor_npcs": "NPC pomniejsi"}
     group_name = group_names[group_id]
     record_package_job_event(job_id, f"Rozpoczynam komponent: {group_name} ({len(group_rows)} kwestii).", stage="building", current={})
-    tp2.extend([f"BEGIN @{component}", f"COPY ~PST_PL_Voices/audio/{group_id}~ ~override~", f"LOAD_TRA ~PST_PL_Voices/tra/pl_PL/{group_id}.tra~"])
+    tp2.extend([f"BEGIN @{component}", f"COPY ~{mod_root}/audio/{group_id}~ ~override~", f"LOAD_TRA ~{mod_root}/tra/pl_PL/{group_id}.tra~"])
     tra_lines = []
     copied_resrefs: set[str] = set()
     group_audio = audio_root / group_id
@@ -4086,18 +4193,23 @@ def write_silent_game_audio(destination: Path) -> None:
     sf.write(destination, numpy.zeros(2205, dtype=numpy.float32), 22050, format="OGG", subtype="VORBIS")
 
 
-def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1", include_weidu_exe: bool = True) -> None:
-    roots = write_package_scaffold(work_dir, version, include_weidu_exe)
+def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1", include_weidu_exe: bool = True, package_scope: str = "full") -> None:
+    mod_root = "PST_PL_Characters" if package_scope == "characters" else "PST_PL_Voices"
+    roots = write_package_scaffold(work_dir, version, include_weidu_exe, mod_root)
     for group_id, component in (("companions", 1), ("key_npcs", 2), ("side_npcs", 3), ("minor_npcs", 4)):
-        write_package_component(group_id, component, rows, state, roots, job_id)
+        write_package_component(group_id, component, rows, state, roots, job_id, mod_root)
     _, _, _, tp2 = roots
-    write_nameless_component(roots, state)
-    (work_dir / "setup-PST_PL_Voices.tp2").write_text("\n".join(tp2), encoding="utf-8")
+    if package_scope == "full":
+        write_nameless_component(roots, state)
+    if state.get("package_game_strref_toggle", True):
+        tp2.extend(nameless_preview.strref_toggle_component_lines())
+    (work_dir / f"setup-{mod_root}.tp2").write_text("\n".join(tp2), encoding="utf-8")
 
 
-def archive_package(work_dir: Path, job_id: str | None = None) -> Path:
+def archive_package(work_dir: Path, job_id: str | None = None, package_scope: str = "full") -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    archive = PACKAGE_DIR / f"PST_PL_Voices_{stamp}.zip"
+    mod_name = "PST_Nameless" if package_scope == "nameless" else ("PST_PL_Characters" if package_scope == "characters" else "PST_PL_Voices")
+    archive = PACKAGE_DIR / f"{mod_name}_{stamp}.zip"
     try:
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as output:
             for path in sorted(work_dir.rglob("*")):
@@ -4303,6 +4415,81 @@ def package_audio_snapshot_matches(rows: list[dict[str, Any]], snapshot: list[tu
     return package_audio_snapshot(rows, state) == snapshot
 
 
+def package_nameless_selection(state: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], list[tuple[int, Path]]]:
+    rows = nameless_rows()
+    source = state.get("package_audio_source", "active")
+    engine, version = split_model_source(source)
+    if engine == "active":
+        engine = state.get("tts_engine", "voxcpm2")
+    return rows, selected_nameless_audio(rows, state, engine, version)
+
+
+def nameless_audio_snapshot(selected: list[tuple[int, Path]]) -> list[tuple[int, str, int, int, int]]:
+    snapshot = []
+    for ref, path in selected:
+        try:
+            stat = path.stat()
+        except OSError:
+            snapshot.append((ref, str(path.resolve()), -1, -1, -1))
+            continue
+        snapshot.append((ref, str(path.resolve()), stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ino", 0)))
+    return snapshot
+
+
+def write_nameless_package(work_dir: Path, release: dict[str, Any], rows: dict[int, dict[str, Any]], selected: list[tuple[int, Path]], job_id: str) -> None:
+    root = work_dir / "PST_Nameless"
+    root.mkdir(parents=True)
+    readme = ["Polski dubbing odpowiedzi Bezimiennego do Planescape: Torment: Enhanced Edition", ""]
+    if release["include_weidu_exe"]:
+        readme.extend([
+            "INSTALACJA MODA",
+            "1. Rozpakuj całą zawartość ZIP do głównego katalogu gry.",
+            f"2. Uruchom {MOD_LAUNCHER_NAME}.",
+            "3. Wskaż folder gry, jeśli launcher nie wykryje go automatycznie, wybierz komponent Odpowiedzi Bezimiennego i kliknij Zainstaluj mod.",
+            "4. Launcher zawiera silnik WeiDU i zapisuje log instalacji. Nie uruchamiaj ręcznie pliku setup-PST_Nameless.exe.",
+            "",
+            "MOD INSTALLATION",
+            "1. Extract the entire ZIP into the main game folder.",
+            f"2. Run {MOD_LAUNCHER_NAME}.",
+            "3. Select the game folder if it is not detected automatically, choose the Nameless One responses component and click Install mod.",
+            "4. The launcher bundles the WeiDU engine and shows the installation log. Do not run setup-PST_Nameless.exe manually.",
+            "",
+        ])
+    else:
+        readme.extend([
+            "INSTALACJA BEZ DOŁĄCZONEGO INSTALATORA",
+            "1. Rozpakuj zawartość ZIP do głównego katalogu gry.",
+            "2. Pobierz oficjalne WeiDU dla Windows ze strony https://weidu.org/.",
+            "3. Skopiuj weidu.exe obok setup-PST_Nameless.tp2 i zmień nazwę na setup-PST_Nameless.exe.",
+            "4. Uruchom setup-PST_Nameless.exe i wybierz komponent Odpowiedzi Bezimiennego.",
+            "",
+            "INSTALLATION WITHOUT THE BUNDLED INSTALLER",
+            "1. Extract the ZIP contents into the main game folder.",
+            "2. Download the official Windows WeiDU from https://weidu.org/.",
+            "3. Copy weidu.exe beside setup-PST_Nameless.tp2 and rename it to setup-PST_Nameless.exe.",
+            "4. Run setup-PST_Nameless.exe and choose the Nameless One responses component.",
+            "",
+        ])
+    (work_dir / "README.txt").write_text("\n".join(readme), encoding="utf-8-sig")
+    if release["include_weidu_exe"]:
+        (work_dir / MOD_LAUNCHER_NAME).write_bytes(MOD_LAUNCHER_EXE.read_bytes())
+    tp2 = [
+        "BACKUP ~PST_Nameless/backup~", "AUTHOR ~Polski dubbing fanowski~",
+        f"VERSION ~v{release['version']}~", "LANGUAGE ~Polski~ ~pl_PL~ ~PST_Nameless/tra/choices.tra~",
+        "BEGIN ~Odpowiedzi Bezimiennego~", "COPY ~PST_Nameless/audio~ ~override~",
+        "LOAD_TRA ~PST_Nameless/tra/choices.tra~",
+    ]
+    record_package_job_event(job_id, f"Przygotowuję osobny mod Bezimiennego: {len(selected)} kwestii.", stage="nameless", current={}, nameless_completed=0, nameless_total=len(selected))
+    write_nameless_assets(root, rows, selected, job_id=job_id)
+    tp2.extend(f"STRING_SET {ref} @{ref}" for ref, _ in sorted(selected))
+    tp2.extend(nameless_preview.click_playback_patch_lines("PST_Nameless"))
+    if release.get("nameless_preview"):
+        tp2.extend(nameless_preview.preview_component_lines("setup-PST_Nameless.tp2", 0))
+    if release.get("game_strref_toggle", True):
+        tp2.extend(nameless_preview.strref_toggle_component_lines())
+    (work_dir / "setup-PST_Nameless.tp2").write_text("\n".join(tp2) + "\n", encoding="utf-8")
+
+
 def build_package_archive(job_id: str) -> None:
     work_dir = PACKAGE_DIR / f".build-{job_id}"
     archive: Path | None = None
@@ -4322,29 +4509,57 @@ def build_package_archive(job_id: str) -> None:
             check_package_build_cancelled(job_id)
             state = {**state_snapshot(), "package_audio_source": package_audio_source(job.get("audio_source", "active"))}
             state["package_nameless_preview"] = bool(job.get("nameless_preview", False))
+            state["package_game_strref_toggle"] = bool(job.get("game_strref_toggle", True))
+            state["package_job_id"] = job_id
             rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
-            readiness = package_readiness(state, include_weidu_exe=bool(job.get("include_weidu_exe", True)))
+            package_scope = job.get("package_scope", "full")
+            nameless_data = package_nameless_selection(state) if package_scope == "nameless" else None
+            if package_scope == "nameless":
+                nameless_rows_data, nameless_selected = nameless_data
+                readiness = nameless_package_readiness(state, nameless_selected, bool(job.get("include_weidu_exe", True)))
+            else:
+                nameless_rows_data, nameless_selected = package_nameless_selection(state) if package_scope == "full" else ({}, [])
+                readiness = package_readiness(state, include_weidu_exe=bool(job.get("include_weidu_exe", True)))
             if not readiness["ready"]:
                 raise RuntimeError("Paczka nie jest gotowa: " + "; ".join(blocker["message"] for blocker in readiness["blockers"]))
-            audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)], state)
-            record_package_job_event(job_id, f"Dane gotowe: {len(rows)} kwestii, {len(audio_snapshot)} plików audio do sprawdzenia.", current={})
+            audio_snapshot = nameless_audio_snapshot(nameless_selected) if package_scope in {"full", "nameless"} else []
+            npc_audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)], state) if package_scope != "nameless" else []
+            line_count = len(nameless_selected) if package_scope == "nameless" else len(rows)
+            record_package_job_event(job_id, f"Dane gotowe: {line_count} kwestii, {len(audio_snapshot)} plików audio do sprawdzenia.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
-            release = {key: job[key] for key in ("version", "release_type", "base_release_id", "base_version", "notes")}
+            release = {key: job[key] for key in ("version", "release_type", "package_scope", "base_release_id", "base_version", "notes") if key in job}
             release["include_weidu_exe"] = bool(job.get("include_weidu_exe", True))
+            release["installer_type"] = "launcher" if release["include_weidu_exe"] else "none"
             release["nameless_preview"] = state["package_nameless_preview"]
+            release["game_strref_toggle"] = state["package_game_strref_toggle"]
             release["audio_source"] = state["package_audio_source"]
             record_package_job_event(job_id, "Przygotowuję pliki instalatora WeiDU.", stage="building", current={}, completed=0)
-            write_package_sources(work_dir, rows, state, job_id, release["version"], release["include_weidu_exe"])
-            if not package_text_state_matches(state) or not package_audio_snapshot_matches([line for line in rows if not is_silent_strref(line, state)], audio_snapshot, state):
+            if package_scope == "nameless":
+                write_nameless_package(work_dir, release, nameless_rows_data, nameless_selected, job_id)
+            else:
+                write_package_sources(work_dir, rows, state, job_id, release["version"], release["include_weidu_exe"], package_scope=package_scope)
+            current_state = state_snapshot()
+            current_nameless_selected = package_nameless_selection({**current_state, "package_audio_source": state["package_audio_source"]})[1] if package_scope in {"full", "nameless"} else []
+            audio_matches = (
+                (package_scope == "nameless" or package_audio_snapshot_matches([line for line in rows if not is_silent_strref(line, state)], npc_audio_snapshot, state))
+                and (package_scope == "characters" or nameless_audio_snapshot(current_nameless_selected) == audio_snapshot)
+            )
+            if (package_scope == "full" and not package_text_state_matches(state)) or not audio_matches:
                 raise RuntimeError("Teksty, wykluczenia lub pliki audio zmieniły się podczas kompilacji. Uruchom ją ponownie.")
             check_package_build_cancelled(job_id)
             record_package_job_event(job_id, "Tworzę manifest wydania i weryfikuję sumy plików.", stage="manifest", current={})
-            manifest = package_release_manifest(work_dir, release, rows, state, job_id)
-            manifest_path = work_dir / "PST_PL_Voices" / "release-manifest.json"
+            nameless_refs = [ref for ref, _ in nameless_selected] if package_scope in {"full", "nameless"} else None
+            if release["include_weidu_exe"]:
+                manifest_line_count = len(nameless_selected) if package_scope == "nameless" else len(rows) + (len(nameless_selected) if package_scope == "full" else 0)
+                launcher_manifest = launcher_manifest_payload(release, package_component_keys(release, nameless_refs), manifest_line_count)
+                (work_dir / "launcher-manifest.json").write_text(json.dumps(launcher_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            manifest = package_release_manifest(work_dir, release, rows, state, job_id, nameless_refs)
+            manifest_root = "PST_Nameless" if package_scope == "nameless" else ("PST_PL_Characters" if package_scope == "characters" else "PST_PL_Voices")
+            manifest_path = work_dir / manifest_root / "release-manifest.json"
             manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             check_package_build_cancelled(job_id)
             record_package_job_event(job_id, "Archiwizuję instalator ZIP.", stage="archiving", current={})
-            archive = archive_package(work_dir, job_id)
+            archive = archive_package(work_dir, job_id, package_scope)
         record_package_job_event(job_id, "Obliczam sumę SHA-256 archiwum.", stage="verifying", current={})
         digest = hashlib.sha256()
         with archive.open("rb") as handle:
@@ -4356,7 +4571,7 @@ def build_package_archive(job_id: str) -> None:
             "id": job_id,
             **release,
             "created_at": manifest["created_at"],
-            "line_count": len(rows),
+            "line_count": manifest["line_count"],
             "bytes": archive.stat().st_size,
             "sha256": digest.hexdigest(),
             "archive": archive.name,
@@ -4373,7 +4588,7 @@ def build_package_archive(job_id: str) -> None:
                     **PACKAGE_JOBS[job_id],
                     "state": "completed",
                     "stage": "verified",
-                    "completed": len(rows),
+                    "completed": len(nameless_selected) if package_scope == "nameless" else len(rows),
                     "archive": archive.name,
                     "download_url": download_url,
                     "sha256": digest.hexdigest(),
@@ -5062,6 +5277,7 @@ def set_active_audio_variant(line_id: str, payload: dict[str, Any] = Body(...)) 
 
 def resolve_audio_conversion_lines(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     scope = payload.get("scope")
+    skipped = 0
     if scope == "selected":
         requested = payload.get("ids")
         if not isinstance(requested, list) or not requested or len(requested) > 20000 or any(not isinstance(item, str) or item not in LINE_BY_ID for item in requested):
@@ -5079,12 +5295,23 @@ def resolve_audio_conversion_lines(payload: dict[str, Any]) -> tuple[list[dict[s
         candidates = LINES_BY_GROUP[group_id]
     elif scope == "project":
         candidates = LINES
+    elif scope == "missing_ogg":
+        audio_index = audio_library_audio_index()
+        indexed_lines = [(line, marker, active_audio) for line, marker, active_audio in audio_index]
+        format_indexes = audio_library_format_indexes([line for line, _marker, _active_audio in indexed_lines])
+        candidates = [
+            line for line, marker, active_audio in indexed_lines
+            if not audio_library_has_format(
+                line, active_audio, marker, "ogg", format_indexes.get(active_audio.parent, {}),
+            )
+        ]
+        skipped = len(LINES) - len(candidates)
     else:
         raise HTTPException(status_code=400, detail="Nieobsługiwany zakres konwersji.")
     state = state_snapshot()
     # File existence checks run in the background worker so a whole-project request returns immediately and reports skipped files through live progress.
     eligible = [line for line in candidates if not is_silent_strref(line, state)]
-    return eligible, len(candidates) - len(eligible)
+    return eligible, skipped + len(candidates) - len(eligible)
 
 
 def converted_variant_filename(line: dict[str, Any], audio_format: str) -> str:
@@ -5199,9 +5426,17 @@ def start_audio_conversion(payload: dict[str, Any] = Body(...)) -> dict[str, Any
     mode = payload.get("mode", "variant")
     if not isinstance(mode, str) or mode not in {"variant", "replace"}:
         raise HTTPException(status_code=400, detail="Wybierz zapis nowej wersji albo podmianę aktywnego pliku.")
+    if payload.get("scope") == "missing_ogg":
+        profile = {**profile, "format": "ogg"}
+        mode = "variant"
     lines, skipped = resolve_audio_conversion_lines(payload)
     if not lines:
-        raise HTTPException(status_code=409, detail="W wybranym zakresie nie ma wygenerowanych plików do konwersji.")
+        detail = (
+            "Wszystkie wygenerowane pliki mają już odpowiednik OGG."
+            if payload.get("scope") == "missing_ogg"
+            else "W wybranym zakresie nie ma wygenerowanych plików do konwersji."
+        )
+        raise HTTPException(status_code=409, detail=detail)
     with JOB_LOCK:
         if project_jobs_active():
             raise HTTPException(status_code=409, detail="Zakończ generowanie, konwersję lub kompilację przed rozpoczęciem nowej operacji.")
@@ -5468,20 +5703,196 @@ def report() -> dict[str, Any]:
     return json.loads(report_path.read_text(encoding="utf-8"))
 
 
+@lru_cache(maxsize=1)
+def _cached_revoiced_coverage(signature: tuple[tuple[str, int, int], ...]) -> dict[str, Any]:
+    del signature
+    source_path = REVOICED_ROOT / "tra" / "voices.tra"
+    if not source_path.is_file():
+        return {"summary": {}, "items": [], "error": f"Nie znaleziono źródła PST Revoiced EE: {source_path}"}
+    english_path = GAME_ROOT_AT_START / "lang" / "en_US" / "dialog.tlk"
+    polish_path = GAME_ROOT_AT_START / "lang" / CONFIG.get("game", {}).get("language", "pl_PL") / "dialog.tlk"
+    if not english_path.is_file() or not polish_path.is_file():
+        missing = [str(path) for path in (english_path, polish_path) if not path.is_file()]
+        return {"summary": {}, "items": [], "error": "Brak plików TLK: " + ", ".join(missing)}
+    from scripts.build_dialogue_manifest import parse_tra
+
+    dialogue_index = MANIFEST.get("dialogue_reference_index")
+    if isinstance(dialogue_index, dict):
+        normalized_dialogue_index = {int(key): value for key, value in dialogue_index.items()}
+    else:
+        normalized_dialogue_index = {}
+        for line in MANIFEST.get("lines", []):
+            if line.get("game_dialog_resources"):
+                normalized_dialogue_index.setdefault(int(line["strref"]), line["game_dialog_resources"])
+    result = revoiced_coverage.build_coverage_report(
+        parse_tra(source_path),
+        MANIFEST.get("lines", []),
+        read_tlk(english_path, "cp1252"),
+        read_tlk(polish_path),
+        normalized_dialogue_index,
+    )
+    result["dialogue_index_complete"] = isinstance(dialogue_index, dict)
+    return result
+
+
+def get_revoiced_coverage_report() -> dict[str, Any]:
+    source_path = REVOICED_ROOT / "tra" / "voices.tra"
+    english_path = GAME_ROOT_AT_START / "lang" / "en_US" / "dialog.tlk"
+    polish_path = GAME_ROOT_AT_START / "lang" / CONFIG.get("game", {}).get("language", "pl_PL") / "dialog.tlk"
+    fingerprint_paths = (source_path, english_path, polish_path, MANIFEST_PATH, GAME_ROOT_AT_START / "chitin.key")
+    fingerprint = []
+    for path in fingerprint_paths:
+        try:
+            stat_result = path.stat()
+            fingerprint.append((str(path.resolve()), stat_result.st_mtime_ns, stat_result.st_size))
+        except OSError:
+            fingerprint.append((str(path.resolve()), -1, -1))
+    return _cached_revoiced_coverage(tuple(fingerprint))
+
+
+@app.get("/api/revoiced/coverage")
+def revoiced_coverage_report(
+    scope: str = "all",
+    compatibility: str = "all",
+    group: str = "all",
+    q: str = "",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+) -> dict[str, Any]:
+    if scope not in {"all", "dialogue", "read_aloud_candidate", "unclassified"}:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy zakres wpisów.")
+    if compatibility not in {"all", "matched", "mixed", "text_differs", "missing", "project_only"}:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy filtr zgodności.")
+    valid_groups = {"all", "dialogue", "restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
+    if group not in valid_groups:
+        raise HTTPException(status_code=400, detail="Nieprawidłowa grupa EN2.")
+    report_data = get_revoiced_coverage_report()
+    if report_data.get("error"):
+        return {**report_data, "items": [], "total": 0, "page": page, "pages": 1}
+    query = q.strip().casefold()
+    categories = state_snapshot().get("revoiced_categories", {})
+    voice_samples = state_snapshot().get("voice_samples", {})
+    items = []
+    for item in report_data.get("items", []):
+        if item.get("source") == "revoiced":
+            strref = str(item.get("strref"))
+            item = {**item, "category": "dialogue" if item.get("dialog_resources") else categories.get(strref, item.get("category", "unclassified"))}
+            item["polish_audio"] = [
+                {**sample, "speaker_id": speaker_id, "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio"}
+                for speaker_id, samples in voice_samples.items()
+                for sample in samples
+                if sample.get("purpose") == "revoiced-polish" and sample.get("revoiced_strref") == item.get("strref")
+            ]
+        items.append(item)
+    if scope != "all":
+        items = [item for item in items if item.get("scope") == scope]
+    if group != "all":
+        items = [item for item in items if item.get("category") == group]
+    if compatibility != "all":
+        items = [item for item in items if item.get("project_coverage") == compatibility]
+    if query:
+        items = [
+            item for item in items
+            if query in str(item.get("strref", "")).casefold()
+            or query in str(item.get("source_english_text", "")).casefold()
+            or query in str(item.get("game_english_text", "")).casefold()
+            or query in str(item.get("polish_text", "")).casefold()
+        ]
+    total = len(items)
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    start = (page - 1) * page_size
+    return {
+        "summary": report_data.get("summary", {}),
+        "dialogue_index_complete": report_data.get("dialogue_index_complete", False),
+        "items": items[start : start + page_size],
+        "total": total,
+        "page": page,
+        "pages": pages,
+    }
+
+
+REVOICED_CATEGORIES = {"restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
+
+
+@app.post("/api/revoiced/{strref}/category")
+def set_revoiced_category(strref: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    category = payload.get("category")
+    report_data = get_revoiced_coverage_report()
+    item = next((entry for entry in report_data.get("items", []) if entry.get("source") == "revoiced" and entry.get("strref") == strref), None)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono wpisu PST Revoiced EE.")
+    if item.get("dialog_resources"):
+        raise HTTPException(status_code=409, detail="Wpisy z DLG należą do grupy dialogów.")
+    if not isinstance(category, str) or category not in REVOICED_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Nieprawidłowa kategoria EN2.")
+    update_state(lambda current: {
+        **current,
+        "revoiced_categories": {**current.get("revoiced_categories", {}), str(strref): category},
+    })
+    return {"strref": strref, "category": category}
+
+
+@app.get("/api/revoiced/{strref}/audio")
+def revoiced_english_audio(strref: int) -> Response:
+    report_data = get_revoiced_coverage_report()
+    item = next((entry for entry in report_data.get("items", []) if entry.get("source") == "revoiced" and entry.get("strref") == strref), None)
+    if item is None or not isinstance(item.get("resref"), str) or not re.fullmatch(r"[A-Za-z0-9_]{1,8}", item["resref"]):
+        raise HTTPException(status_code=404, detail="Nie znaleziono angielskiego audio EN2.")
+    audio_root = (REVOICED_ROOT / "audio").resolve()
+    audio_path = (audio_root / f"{item['resref']}.WAV").resolve()
+    if audio_path.parent != audio_root or not audio_path.is_file():
+        raise HTTPException(status_code=404, detail="Brak pliku audio EN2.")
+    return FileResponse(audio_path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/revoiced/{strref}/polish-audio")
+def generate_revoiced_polish_audio(strref: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    report_data = get_revoiced_coverage_report()
+    item = next((entry for entry in report_data.get("items", []) if entry.get("source") == "revoiced" and entry.get("strref") == strref), None)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono wpisu PST Revoiced EE.")
+    speaker_id = payload.get("speaker_id")
+    text = str(payload.get("text", "")).strip()
+    if not isinstance(speaker_id, str) or not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=400, detail="Wybierz postać z aktywnym profilem głosu.")
+    if not text:
+        raise HTTPException(status_code=400, detail="Wpisz polski tekst do wygenerowania.")
+    result = generate_voice_sample(speaker_id, {"text": text, "revoiced_strref": strref})
+    return {**result, "revoiced_strref": strref}
+
+
+def nameless_package_readiness(state: dict[str, Any], selected: list[tuple[int, Path]] | None = None, include_weidu_exe: bool = True) -> dict[str, Any]:
+    _, available = package_nameless_selection(state) if selected is None else ({}, selected)
+    blockers = []
+    if not available:
+        blockers.append({"code": "missing_nameless_audio", "count": 1, "message": "Brak aktualnych, zatwierdzonych nagrań Bezimiennego dla wybranego źródła."})
+    blockers.extend(package_installer_blockers(include_weidu_exe))
+    return {"total": len(available), "included": len(available), "excluded": 0, "silent": 0, "protected_originals": 0, "missing_text": 0, "missing_audio": 0 if available else 1, "missing_audio_strrefs": [], "ready": not blockers, "blockers": blockers}
+
+
+def package_scope_readiness(package_scope: str, audio_source: str, include_weidu_exe: bool) -> dict[str, Any]:
+    state = {**state_snapshot(), "package_audio_source": package_audio_source(audio_source)}
+    if package_scope == "nameless":
+        return nameless_package_readiness(state, include_weidu_exe=include_weidu_exe)
+    return package_readiness(state, include_weidu_exe=include_weidu_exe)
+
+
 @app.get("/api/package/readiness")
-def get_package_readiness(audio_source: str = "active", include_weidu_exe: bool = True) -> dict[str, Any]:
-    return package_readiness({**state_snapshot(), "package_audio_source": package_audio_source(audio_source)}, include_weidu_exe=include_weidu_exe)
+def get_package_readiness(audio_source: str = "active", include_weidu_exe: bool = True, package_scope: str = "full") -> dict[str, Any]:
+    if package_scope not in {"full", "characters", "nameless"}:
+        raise HTTPException(400, "Nieobsługiwany zakres paczki.")
+    return package_scope_readiness(package_scope, audio_source, include_weidu_exe)
 
 
 @app.get("/api/package/readiness/progress")
 async def package_readiness_with_progress(request: Request, include_weidu_exe: bool = True) -> StreamingResponse:
+    package_scope = request.query_params.get("package_scope", "full")
+    if package_scope not in {"full", "characters", "nameless"}:
+        raise HTTPException(400, "Nieobsługiwany zakres paczki.")
     return _stream_progress_response(
         request,
-            lambda progress: package_readiness(
-                {**state_snapshot(), "package_audio_source": package_audio_source(request.query_params.get("audio_source", "active"))},
-                progress_callback=progress,
-                include_weidu_exe=include_weidu_exe,
-            ),
+            lambda progress: package_scope_readiness(package_scope, request.query_params.get("audio_source", "active"), include_weidu_exe),
         "startup-package-readiness",
     )
 
@@ -5490,7 +5901,116 @@ async def package_readiness_with_progress(request: Request, include_weidu_exe: b
 def get_package_releases() -> dict[str, Any]:
     with PACKAGE_RELEASE_LOCK, package_release_process_lock():
         releases = package_release_history()
-    return {"releases": sorted(releases, key=lambda item: str(item.get("created_at") or ""), reverse=True)}
+    checked_releases = [{**release, "archive_check": package_release_archive_check(release)} for release in releases]
+    return {"releases": sorted(checked_releases, key=lambda item: str(item.get("created_at") or ""), reverse=True)}
+
+
+def package_release_archive_check(release: dict[str, Any]) -> dict[str, Any]:
+    package_scope = release.get("package_scope", "full")
+    archive_roots = {"full": "PST_PL_Voices", "characters": "PST_PL_Characters", "nameless": "PST_Nameless"}
+    root_name = archive_roots.get(package_scope)
+    archive_name = release.get("archive")
+    archive_pattern = rf"{re.escape(root_name)}_\d{{8}}_\d{{6}}_\d{{6}}\.zip" if root_name else None
+    if not isinstance(archive_name, str) or not archive_pattern or not re.fullmatch(archive_pattern, archive_name):
+        return {"status": "invalid", "archive_exists": False, "missing_files": 0, "size_mismatches": 0, "message": "Nieprawidłowa nazwa archiwum."}
+    package_root = PACKAGE_DIR.resolve()
+    archive_path = (package_root / archive_name).resolve()
+    if archive_path.parent != package_root:
+        return {"status": "invalid", "archive_exists": False, "missing_files": 0, "size_mismatches": 0, "message": "Archiwum wskazuje poza folder paczek."}
+    if not archive_path.is_file():
+        return {"status": "missing", "archive_exists": False, "missing_files": 0, "size_mismatches": 0, "message": "Brak ZIP-a w folderze paczek."}
+    try:
+        archive_size = archive_path.stat().st_size
+        with zipfile.ZipFile(archive_path) as archive:
+            infos = archive.infolist()
+            info_by_name = {item.filename: item for item in infos}
+            manifest_name = f"{root_name}/release-manifest.json"
+            manifest_info = info_by_name.get(manifest_name)
+            if manifest_info is None or manifest_info.file_size > 32 * 1024 * 1024:
+                return {"status": "invalid", "archive_exists": True, "archive_size": archive_size, "missing_files": 0, "size_mismatches": 0, "message": "Brak manifestu lub przekracza dozwolony rozmiar."}
+            manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
+            if not isinstance(manifest, dict) or manifest.get("version") != release.get("version") or manifest.get("package_scope", "full") != package_scope or not isinstance(manifest.get("files"), list):
+                return {"status": "invalid", "archive_exists": True, "archive_size": archive_size, "missing_files": 0, "size_mismatches": 0, "message": "Manifest nie odpowiada danym wydania."}
+            missing_files = 0
+            size_mismatches = 0
+            for entry in manifest["files"]:
+                if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or type(entry.get("bytes")) is not int or entry["bytes"] < 0:
+                    return {"status": "invalid", "archive_exists": True, "archive_size": archive_size, "missing_files": 0, "size_mismatches": 0, "message": "Manifest zawiera nieprawidłową listę plików."}
+                member_path = PurePosixPath(entry["path"])
+                if member_path.is_absolute() or ".." in member_path.parts or not member_path.parts:
+                    return {"status": "invalid", "archive_exists": True, "archive_size": archive_size, "missing_files": 0, "size_mismatches": 0, "message": "Manifest zawiera nieprawidłową ścieżkę pliku."}
+                member = info_by_name.get(member_path.as_posix())
+                if member is None:
+                    missing_files += 1
+                elif member.file_size != entry["bytes"]:
+                    size_mismatches += 1
+    except (OSError, zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, RuntimeError):
+        return {"status": "invalid", "archive_exists": True, "missing_files": 0, "size_mismatches": 0, "message": "ZIP lub manifest jest uszkodzony."}
+    if "bytes" in release and type(release["bytes"]) is int and archive_size != release["bytes"]:
+        return {"status": "invalid", "archive_exists": True, "archive_size": archive_size, "missing_files": missing_files, "size_mismatches": size_mismatches, "message": "Rozmiar ZIP-a różni się od zapisanego wydania."}
+    if missing_files or size_mismatches:
+        parts = []
+        if missing_files:
+            parts.append(f"Brak {missing_files} pliku w ZIP-ie." if missing_files == 1 else f"Brak {missing_files} plików w ZIP-ie.")
+        if size_mismatches:
+            parts.append(f"Niezgodny rozmiar {size_mismatches} pliku." if size_mismatches == 1 else f"Niezgodny rozmiar {size_mismatches} plików.")
+        return {"status": "incomplete", "archive_exists": True, "archive_size": archive_size, "missing_files": missing_files, "size_mismatches": size_mismatches, "message": " ".join(parts)}
+    return {"status": "ok", "archive_exists": True, "archive_size": archive_size, "missing_files": 0, "size_mismatches": 0, "message": "ZIP i wszystkie pliki z manifestu są obecne."}
+
+
+@app.delete("/api/package/releases/{release_id}")
+def delete_package_release(release_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", release_id):
+        raise HTTPException(status_code=404, detail="Nie znaleziono wydania moda.")
+    try:
+        publish_lock = package_build_publish_lock(release_id)
+        with publish_lock:
+            with PACKAGE_RELEASE_LOCK, package_release_process_lock():
+                releases = package_release_history()
+                release = next((item for item in releases if item.get("id") == release_id), None)
+                if release is None:
+                    raise HTTPException(status_code=404, detail="Nie znaleziono wydania moda.")
+                package_scope = release.get("package_scope", "full")
+                archive_name = release.get("archive")
+                archive_pattern = {
+                    "full": r"PST_PL_Voices_\d{8}_\d{6}_\d{6}\.zip",
+                    "characters": r"PST_PL_Characters_\d{8}_\d{6}_\d{6}\.zip",
+                    "nameless": r"PST_Nameless_\d{8}_\d{6}_\d{6}\.zip",
+                }.get(package_scope)
+                if not isinstance(archive_name, str) or not archive_pattern or not re.fullmatch(archive_pattern, archive_name):
+                    raise HTTPException(status_code=409, detail="Nieprawidłowa nazwa archiwum w historii wydania.")
+                PACKAGE_DIR.mkdir(parents=True, exist_ok=True)
+                package_root = PACKAGE_DIR.resolve()
+                archive_path = (package_root / archive_name).resolve()
+                if archive_path.parent != package_root:
+                    raise HTTPException(status_code=409, detail="Archiwum wydania znajduje się poza folderem paczek.")
+                if archive_path.exists() and not archive_path.is_file():
+                    raise HTTPException(status_code=409, detail="Plik archiwum wydania nie jest zwykłym plikiem.")
+                quarantined_path = package_root / f".deleting-{release_id}-{archive_name}"
+                if quarantined_path.exists():
+                    raise HTTPException(status_code=409, detail="Archiwum tego wydania jest już usuwane.")
+                archive_moved = False
+                try:
+                    if archive_path.is_file():
+                        os.replace(archive_path, quarantined_path)
+                        archive_moved = True
+                    write_package_release_history([item for item in releases if item.get("id") != release_id])
+                except Exception as error:
+                    if archive_moved and quarantined_path.exists():
+                        os.replace(quarantined_path, archive_path)
+                    if isinstance(error, HTTPException):
+                        raise
+                    raise HTTPException(status_code=500, detail="Nie udało się bezpiecznie usunąć wydania moda.") from error
+                if archive_moved:
+                    try:
+                        quarantined_path.unlink()
+                    except OSError:
+                        LOGGER.warning("Nie udało się usunąć archiwum tymczasowego wydania %s", release_id, exc_info=True)
+                return {"deleted": True, "release_id": release_id, "archive_deleted": archive_moved}
+    except HTTPException:
+        raise
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="Nie udało się usunąć wydania moda.") from error
 
 
 @app.post("/api/package/open-folder")
@@ -5540,6 +6060,14 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
     package_lines = canonical_package_lines()
     excluded = excluded_strrefs(startup_state)
     included_total = sum(line["strref"] not in excluded for line in package_lines)
+    package_scope = release["package_scope"]
+    if package_scope == "nameless":
+        protected_total = 0
+        scoped_state = {**startup_state, "package_audio_source": release["audio_source"]}
+        scoped_total = len(package_nameless_selection(scoped_state)[1])
+        if scoped_total == 0:
+            raise HTTPException(409, "Brak aktualnych, zatwierdzonych nagrań Bezimiennego dla wybranego źródła.")
+        included_total = scoped_total
     protected_total = sum(line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in startup_state.get("replace_original_strrefs", [])} for line in package_lines)
     with JOB_LOCK:
         if project_jobs_active():
@@ -5554,6 +6082,8 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
             "total": included_total,
             "protected_originals": protected_total,
             "completed": 0,
+            "nameless_completed": 0,
+            "nameless_total": 0,
             "event_count": 1,
             "events": [{
                 "id": 1,
@@ -8420,10 +8950,11 @@ def nameless_version_is_current(
     engine = version.get("engine", state.get("tts_engine", "voxcpm2"))
     current_state = state if engine == state.get("tts_engine", "voxcpm2") else {**state, "tts_engine": engine}
     signature_cache = profile_signatures if current_state is state else None
-    return (
-        version.get("text") == row.get("polish")
-        and version.get("speech_plan_signature") == nameless_speech_plan_signature(row, current_state, signature_cache)
-    )
+    if version.get("text") != row.get("polish"):
+        return False
+    if version.get("approved") is True:
+        return True
+    return version.get("speech_plan_signature") == nameless_speech_plan_signature(row, current_state, signature_cache)
 
 
 def nameless_profile_signatures(rows: dict[int, dict], state: dict, refs: Collection[int]) -> dict[str, dict[str, Any] | None]:
@@ -8606,7 +9137,7 @@ def filtered_nameless_responses(query: str, speaker: str, dialogue: str, status:
             continue
         if status in {"missing", "outdated", "review", "approved"} and state != status:
             continue
-        filtered.append({**row, "status": state, "text_structure": text_structure,
+        filtered.append({**row, "resref": f"PN{ref:06X}", "status": state, "text_structure": text_structure,
                          "voice_speaker_id": nameless_voice_speaker({**row, "strref": ref}, snapshot),
                          "voice_assignment": voice_assignment,
                          "voice_options": nameless_voice_options(row),
@@ -8990,6 +9521,7 @@ def export_nameless(audio_source: str = "voxcpm2"):
             if path.is_file():
                 archive.write(path, path.relative_to(directory).as_posix())
         tp2.extend(f"STRING_SET {ref} @{ref}" for ref, _ in sorted(selected))
+        tp2.extend(nameless_preview.click_playback_patch_lines("PST_Nameless"))
         archive.writestr("setup-PST_Nameless.tp2", "\n".join(tp2) + "\n")
         if WEIDU_EXE.is_file():
             archive.write(WEIDU_EXE, "setup-PST_Nameless.exe")
@@ -9016,36 +9548,51 @@ def selected_nameless_audio(rows: dict, state: dict, audio_source: str, version_
     return selected
 
 
-def write_nameless_assets(root: Path, rows: dict, selected: list) -> None:
+def write_nameless_assets(root: Path, rows: dict, selected: list, job_id: str | None = None) -> None:
     audio = root / "audio"
     tra_dir = root / "tra"
     audio.mkdir(parents=True, exist_ok=True)
     tra_dir.mkdir(parents=True, exist_ok=True)
     tra = []
-    key_path = GAME_ROOT_AT_START / "chitin.key"
-    key = key_path.read_bytes()
-    _, count, _, offset = struct.unpack_from("<IIII", key, 8)
-    existing = {name.rstrip(b"\0").decode("ascii").upper() for name, kind, _ in
-                game_voices._records(key, offset, count, "<8sHI") if kind == 4}
-    override = GAME_ROOT_AT_START / "override"
-    if override.is_dir():
-        existing.update(path.stem.upper() for path in override.iterdir() if path.suffix.casefold() == ".wav")
-    for ref, source in sorted(selected):
+    total = len(selected)
+    for index, (ref, source) in enumerate(sorted(selected), start=1):
         name = f"PN{ref:06X}"
         if len(name) != 8:
             raise HTTPException(409, "StrRef przekracza zakres nazwy zasobu.")
-        if name in existing:
-            raise HTTPException(409, f"Kolizja zasobu audio {name}.")
+        current = {"group": "Odpowiedzi Bezimiennego", "speaker": "Bezimienny", "strref": ref, "resref": name}
+        if job_id is not None:
+            check_package_build_cancelled(job_id)
+            record_package_job_event(
+                job_id, None, stage="nameless", current=current,
+                nameless_completed=index - 1, nameless_total=total,
+            )
         convert_game_audio(source, audio / (name + ".wav"))
         text = rows[ref]["polish"].replace("~", "~~")
-        tra.append(f"@{ref} = ~{text}~ [{name}]")
+        tra.append(f"@{ref} = ~{text}~")
+        if job_id is not None and (index % 25 == 0 or index == total):
+            record_package_job_event(
+                job_id, f"Bezimienny: przetworzono {index} / {total} plików audio; STRREF {ref}.",
+                stage="nameless", current=current,
+                nameless_completed=index, nameless_total=total,
+            )
     (tra_dir / "choices.tra").write_text("\n".join(tra) + "\n", encoding="utf-8")
+    (root / "M_PNCLK.lua").write_text(
+        nameless_preview.playback_lua([(ref, rows[ref]["polish"]) for ref, _ in selected]),
+        encoding="utf-8",
+    )
 
 
 def write_nameless_component(roots: tuple, state: dict) -> None:
+    job_id = state.get("package_job_id")
+    if job_id:
+        record_package_job_event(
+            job_id, "Odpowiedzi Bezimiennego: sprawdzam gotowe nagrania.",
+            stage="nameless", current={"group": "Odpowiedzi Bezimiennego", "speaker": "Bezimienny"},
+            nameless_completed=0, nameless_total=0,
+        )
     if not state.get("nameless_responses"):
-        if state.get("package_nameless_preview"):
-            raise RuntimeError("Głośniczki wymagają zatwierdzonych odpowiedzi Bezimiennego.")
+        if job_id:
+            record_package_job_event(job_id, "Bezimienny: brak zatwierdzonych nagrań do dodania.", stage="nameless")
         return
     _, tra_root, _, tp2 = roots
     rows = nameless_rows()
@@ -9055,21 +9602,26 @@ def write_nameless_component(roots: tuple, state: dict) -> None:
         engine = state.get("tts_engine", "voxcpm2")
     selected = selected_nameless_audio(rows, state, engine, version)
     if not selected:
-        if state.get("package_nameless_preview"):
-            raise RuntimeError("Brak aktualnych zatwierdzonych odpowiedzi Bezimiennego dla wybranego źródła.")
+        if job_id:
+            record_package_job_event(job_id, "Bezimienny: brak aktualnych nagrań dla wybranego modelu.", stage="nameless")
         return
+    if job_id:
+        record_package_job_event(
+            job_id, f"Bezimienny: dodaję {len(selected)} plików audio.",
+            stage="nameless", current={"group": "Odpowiedzi Bezimiennego", "speaker": "Bezimienny"},
+            nameless_completed=0, nameless_total=len(selected),
+        )
     _, _, work_dir, _ = roots
     npc_names = {path.stem.upper() for path in (work_dir / "PST_PL_Voices/audio").rglob("*") if path.is_file()}
     if any(f"PN{ref:06X}" in npc_names for ref, _ in selected):
         raise RuntimeError("Kolizja nazwy audio Bezimiennego z komponentem NPC.")
-    write_nameless_assets(tra_root.parent.parent / "nameless", rows, selected)
+    write_nameless_assets(tra_root.parent.parent / "nameless", rows, selected, job_id=job_id)
     tp2.extend(["BEGIN ~Odpowiedzi Bezimiennego~", "COPY ~PST_PL_Voices/nameless/audio~ ~override~",
                 "LOAD_TRA ~PST_PL_Voices/nameless/tra/choices.tra~",
-                *(f"STRING_SET {ref} @{ref}" for ref, _ in sorted(selected)), ""])
+                *(f"STRING_SET {ref} @{ref}" for ref, _ in sorted(selected)),
+                *nameless_preview.click_playback_patch_lines("PST_PL_Voices/nameless"), ""])
     if state.get("package_nameless_preview"):
-        preview_path = tra_root.parent.parent / "nameless" / "M_PNPRV.lua"
-        preview_path.write_text(nameless_preview.preview_lua([ref for ref, _ in selected]), encoding="utf-8")
-        tp2.extend([*nameless_preview.menu_patch_lines("PST_PL_Voices/nameless", [ref for ref, _ in selected]), ""])
+        tp2.extend([*nameless_preview.preview_component_lines("setup-PST_PL_Voices.tp2", 4), ""])
 
 
 def pronunciation_preview(line_id: str) -> dict[str, Any]:
@@ -9526,6 +10078,12 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
     text = str(payload.get("text", "")).strip()
+    revoiced_strref = payload.get("revoiced_strref")
+    if revoiced_strref is not None:
+        if isinstance(revoiced_strref, bool) or not isinstance(revoiced_strref, int):
+            raise HTTPException(status_code=400, detail="Nieprawidłowy STRREF wpisu EN2.")
+        if not any(item.get("source") == "revoiced" and item.get("strref") == revoiced_strref for item in get_revoiced_coverage_report().get("items", [])):
+            raise HTTPException(status_code=404, detail="Nie znaleziono wpisu PST Revoiced EE.")
     if not text or len(text) > MAX_SAMPLE_TEXT:
         raise HTTPException(status_code=400, detail=f"Wpisz tekst próbki o długości do {MAX_SAMPLE_TEXT} znaków.")
     preview = payload.get("preview") is True
@@ -9591,7 +10149,7 @@ def generate_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) 
         sf.write(temporary, audio, model.sample_rate, subtype="PCM_16", format="WAV")
         temporary.replace(destination)
         record_runtime_stats("sample", {"files": 1}, model.engine_id)
-        sample = {"id": sample_id, "text": text, "language": "pl", "engine_id": model.engine_id, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls, "preview": preview, "generation_seconds": round(perf_counter() - started_at, 1)}
+        sample = {"id": sample_id, "text": text, "language": "pl", "engine_id": model.engine_id, "created_at": datetime.now().astimezone().isoformat(timespec="seconds"), "controls": controls, "preview": preview, "generation_seconds": round(perf_counter() - started_at, 1), **({"purpose": "revoiced-polish", "revoiced_strref": revoiced_strref} if revoiced_strref is not None else {})}
         def append_sample(state: dict[str, Any]) -> dict[str, Any]:
             return {
                 **state,

@@ -33,7 +33,7 @@ DISPLAY_NAMES = {
     "r_kchsr": "Rkchsr",
 }
 ENTRY_START = re.compile(r"@(\d+)\s*=\s*")
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 RESREF_AFTER_TEXT = re.compile(r"\s*\[([A-Za-z0-9_]{1,16})\]")
 LOAD_TRA = re.compile(r"\bLOAD_TRA\s+~([^~]+)~", re.IGNORECASE)
 COPY_AUDIO = re.compile(r"\bCOPY\s+~[^~]*?/audio/([^~/]+)~", re.IGNORECASE)
@@ -581,8 +581,11 @@ def build_manifest(config_path: Path | None = None, output_path: Path | None = N
         speaker["total"] = int(speaker["total"]) + 1
 
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "source": {"game_language": language, "mod_root": str(mod_root), "tlk_path": str(tlk_path)},
+        "dialogue_reference_index": {
+            str(strref): resources for strref, resources in sorted(dialog_resources.items())
+        },
         "summary": {
             "total_lines": len(rows),
             "characters": len(speaker_counts),
