@@ -135,6 +135,8 @@ VERSION_PATH = ROOT / "VERSION"
 WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
 MOD_LAUNCHER_EXE = ROOT / ".tools" / "mod-launcher" / "PST_Voices_Launcher.exe"
 MOD_LAUNCHER_NAME = "PST_Voices_Launcher.exe"
+PST_FOREVER_RUNTIME_DIR = ROOT / ".tools" / "pst-ee-forever" / "runtime"
+PST_FOREVER_RUNTIME_SOURCE = "https://github.com/b5635/pst-ee-forever/tree/aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_LOCAL_VOICE_IMPORT_BYTES = 500 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
@@ -152,6 +154,8 @@ MAX_ACTING_INSTRUCTION = 240
 ACTING_INTENTS = {"neutral", "happy", "sad", "angry", "afraid", "ironic", "tender", "curious", "reluctant", "disgusted", "determined"}
 ACTING_DELIVERIES = {"neutral", "whisper", "hiss", "raised", "calm", "firm", "trembling", "breathy", "crying", "laughing", "slow", "quick"}
 OMNIVOICE_NONVERBAL_TAGS = {"laughter", "sigh", "confirmation-en", "question-en", "question-ah", "question-oh", "question-ei", "question-yi", "surprise-ah", "surprise-oh", "surprise-wa", "surprise-yo", "dissatisfaction-hnn"}
+REVOICED_READ_ALOUD_CATEGORIES = frozenset({"examine", "journal", "quest", "biography", "bestiary", "item", "spell"})
+REVOICED_DIALOGUE_CATEGORIES = frozenset({"dialogue", "restored_dialogue"})
 OMNIVOICE_TAG_PATTERN = re.compile(r"\[([^\]]+)\]")
 ACTING_INTENT_INSTRUCTIONS = {
     "happy": "Convey warm, restrained happiness while keeping the character's identity.",
@@ -397,6 +401,7 @@ def valid_persisted_state_shape(state: Any) -> bool:
         "acting_directions": dict,
         "polish_text_overrides": dict,
         "revoiced_categories": dict,
+        "revoiced_voice_routes": dict,
         "pronunciation_rules": list,
         "excluded_strrefs": list,
         "included_strrefs": list,
@@ -440,6 +445,10 @@ def valid_persisted_state_shape(state: Any) -> bool:
     categories = state.get("revoiced_categories", {})
     allowed_revoiced_categories = {"restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
     if any(not isinstance(key, str) or not key.isdigit() or not isinstance(value, str) or value not in allowed_revoiced_categories for key, value in categories.items()):
+        return False
+    voice_routes = state.get("revoiced_voice_routes", {})
+    known_voice_ids = {"narrator", "nameless", *CHARACTER_BY_ID.keys()}
+    if any(not isinstance(key, str) or not key.isdigit() or not isinstance(value, str) or value not in known_voice_ids for key, value in voice_routes.items()):
         return False
     for rule in state.get("pronunciation_rules", []):
         if (
@@ -724,7 +733,7 @@ def read_runtime_stats() -> dict[str, int | float]:
 
 
 def read_state() -> dict[str, Any]:
-    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "revoiced_categories": {}, "nameless_response_overrides": {}, "nameless_voice_assignments": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE, "w4a8_resource_settings": normalize_w4a8_resource_settings({})}
+    empty_state = {"selected_ids": [], "approved_ids": [], "voice_profiles": {}, "voice_samples": {}, "local_voice_names": {}, "acting_directions": {}, "polish_text_overrides": {}, "revoiced_categories": {}, "revoiced_voice_routes": {}, "nameless_response_overrides": {}, "nameless_voice_assignments": {}, "pronunciation_rules": [], "excluded_strrefs": [], "included_strrefs": [], "replace_original_strrefs": [], "tts_engine": "voxcpm2", "global_inference_steps": DEFAULT_GLOBAL_INFERENCE_STEPS, "voice_quality_version": VOICE_QUALITY_VERSION, "audio_output_profile": DEFAULT_AUDIO_OUTPUT_PROFILE, "w4a8_resource_settings": normalize_w4a8_resource_settings({})}
     if not STATE_PATH.is_file():
         return empty_state
     try:
@@ -752,6 +761,7 @@ def read_state() -> dict[str, Any]:
         "acting_directions": state.get("acting_directions", {}),
         "polish_text_overrides": state.get("polish_text_overrides", {}),
         "revoiced_categories": state.get("revoiced_categories", {}),
+        "revoiced_voice_routes": state.get("revoiced_voice_routes", {}),
         "pronunciation_rules": state.get("pronunciation_rules", []),
         "excluded_strrefs": state.get("excluded_strrefs", []),
         "included_strrefs": state.get("included_strrefs", []),
@@ -1619,11 +1629,60 @@ def review_model_audio(line: dict[str, Any], approved: bool, state: dict[str, An
 def package_source_audio_path(line: dict[str, Any], state: dict[str, Any]) -> Path:
     source = state.get("package_audio_source", "active")
     if source == "active":
-        return selected_audio_path(line, state) or generated_path(line).with_suffix(".missing")
+        selected = selected_audio_path(line, state)
+        if selected:
+            return current_package_ogg_variant(line, selected)
+        return generated_path(line).with_suffix(".missing")
     engine, version = split_model_source(source)
     _, path = read_model_audio(line, engine, version)
     legacy = legacy_model_audio(line, engine, state) if version is None else None
-    return path or legacy or model_audio_record_path(line, engine).with_suffix(".missing")
+    selected = path or legacy
+    return prefer_current_ogg(selected) if selected else model_audio_record_path(line, engine).with_suffix(".missing")
+
+
+def audio_is_ogg(path: Path) -> bool:
+    try:
+        with path.open("rb") as audio_file:
+            return audio_file.read(4) == b"OggS"
+    except OSError:
+        return False
+
+
+def prefer_current_ogg(source: Path) -> Path:
+    if source.suffix.lower() == ".ogg":
+        if audio_is_ogg(source):
+            return source
+        fallback = source.with_suffix(".wav")
+        return fallback if fallback.is_file() else source
+    candidate = source.with_suffix(".ogg")
+    try:
+        if candidate.is_file() and not candidate.is_symlink() and candidate.stat().st_mtime_ns >= source.stat().st_mtime_ns and audio_is_ogg(candidate):
+            return candidate
+    except OSError:
+        pass
+    return source
+
+
+def current_package_ogg_variant(line: dict[str, Any], source: Path) -> Path:
+    direct = prefer_current_ogg(source)
+    if direct != source:
+        return direct
+    if source.suffix.lower() == ".ogg":
+        return direct
+    marker = read_audio_marker(line)
+    candidates: list[tuple[str, Path]] = []
+    for variant in audio_storage_variants(line, marker, source):
+        if variant.get("format") != "ogg" or variant.get("active"):
+            continue
+        candidate = audio_artifact_path(line, variant.get("filename"))
+        if not candidate or candidate.is_symlink() or not candidate.is_file() or not audio_is_ogg(candidate):
+            continue
+        try:
+            if candidate.stat().st_mtime_ns >= source.stat().st_mtime_ns:
+                candidates.append((str(variant.get("created_at", "")), candidate))
+        except OSError:
+            continue
+    return max(candidates, key=lambda item: item[0])[1] if candidates else source
 
 
 def model_audio_ready(line: dict[str, Any], state: dict[str, Any]) -> bool:
@@ -3708,7 +3767,40 @@ def package_component_keys(release: dict[str, Any], nameless_refs: list[int] | N
     scope = release.get("package_scope")
     has_nameless_component = scope == "nameless" or bool(nameless_refs)
     core = ["nameless"] if scope == "nameless" else ["companions", "key_npcs", "side_npcs", "minor_npcs"] + (["nameless"] if nameless_refs else [])
-    return core + (["nameless_preview"] if release.get("nameless_preview") and has_nameless_component else []) + (["game_strref_toggle"] if release.get("game_strref_toggle", True) else []) + (["revoiced_dialogue"] if release.get("revoiced_dialogue_count", 0) else [])
+    components = core + (["nameless_preview"] if release.get("nameless_preview") and has_nameless_component else [])
+    if release.get("game_strref_toggle", True):
+        components.append("game_strref_toggle")
+    if release.get("revoiced_dialogue_count", 0):
+        components.append("revoiced_dialogue")
+    if release.get("revoiced_read_aloud_count", 0):
+        components.append("revoiced_read_aloud")
+    return components
+
+
+def stage_pst_forever_runtime(work_dir: Path) -> None:
+    if not PST_FOREVER_RUNTIME_DIR.is_dir():
+        raise HTTPException(status_code=409, detail="Brak zbudowanego runtime'u PST:EE Forever. Uruchom scripts/build_pst_forever_runtime.ps1.")
+    required = ("version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini")
+    missing = [name for name in required if not (PST_FOREVER_RUNTIME_DIR / name).is_file()]
+    if missing:
+        raise HTTPException(status_code=409, detail="Niekompletne pliki runtime'u PST:EE Forever: " + ", ".join(missing))
+    destination = work_dir / "PST_Voice_Runtime"
+    shutil.copytree(PST_FOREVER_RUNTIME_DIR, destination, dirs_exist_ok=True)
+    for notice in ("PST-EE-Forever-GPL-2.0-or-later.txt", "PST-EE-Forever-SOURCE.txt", "PST-EE-Forever-source.tar.gz", "NOTICE.txt"):
+        if not (destination / "THIRD_PARTY_LICENSES" / notice).is_file():
+            raise HTTPException(status_code=409, detail=f"W paczce runtime'u brakuje informacji licencyjnej {notice}.")
+
+
+def pst_forever_runtime_ready() -> bool:
+    return PST_FOREVER_RUNTIME_DIR.is_dir() and all(
+        (PST_FOREVER_RUNTIME_DIR / name).is_file()
+        for name in (
+            "version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini",
+            "THIRD_PARTY_LICENSES/PST-EE-Forever-GPL-2.0-or-later.txt",
+            "THIRD_PARTY_LICENSES/PST-EE-Forever-SOURCE.txt",
+            "THIRD_PARTY_LICENSES/PST-EE-Forever-source.tar.gz",
+        )
+    )
 
 
 def package_installer_blockers(include_weidu_exe: bool) -> list[dict[str, Any]]:
@@ -3735,6 +3827,14 @@ def launcher_manifest_payload(release: dict[str, Any], components: list[str], li
         "line_count": line_count,
         "components": components,
         "payload": [f"setup-{mod_root}.tp2", mod_root],
+        "source_notice": PST_FOREVER_RUNTIME_SOURCE if release.get("revoiced_read_aloud_count", 0) else None,
+        "native_runtime": {
+            "component": "revoiced_read_aloud",
+            "source_dir": "PST_Voice_Runtime",
+            "target_root": ".",
+            "source": "PST:EE Forever · GPL-2.0-or-later",
+            "supported_exe_sha256": "99ae15860cfdbcdaad0f48e005eee21444046b21de848c1deab9367e8246a3c5",
+        } if release.get("revoiced_read_aloud_count", 0) else None,
         "site_url": "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/",
         "issues_url": "https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml",
         "github_url": "https://github.com/blodytrav3l3r/planescape-torment-polish-voices",
@@ -3778,8 +3878,9 @@ def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list
         } for ref in sorted(nameless_refs))
     lines.extend({
         "strref": int(item["strref"]),
-        "resref": str(item["resref"]),
-        "group_id": "revoiced_dialogue",
+        "resref": f"VT{int(item['strref'])}" if item.get("category") in REVOICED_READ_ALOUD_CATEGORIES else str(item["resref"]),
+        "group_id": "revoiced_read_aloud" if item.get("category") in REVOICED_READ_ALOUD_CATEGORIES else "revoiced_dialogue",
+        "category": item.get("category", "dialogue"),
         "text_sha256": hashlib.sha256(str(item["text"]).encode("utf-8")).hexdigest(),
     } for item in revoiced_selected or [])
     return {
@@ -4065,7 +4166,10 @@ def package_readiness(
     revoiced_selected, revoiced_missing_audio = revoiced_package_audio_selection(state, included) if include_revoiced else ([], 0)
     if revoiced_missing_audio:
         blockers.append({"code": "revoiced_missing_audio", "count": revoiced_missing_audio, "message": "Jedna lub więcej zatwierdzonych próbek EN2 zniknęła z dysku; odśwież próbki przed budową."})
-    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "missing_audio_strrefs": [line["strref"] for line in missing_audio[:50]], "revoiced_included": len(revoiced_selected), "ready": not blockers, "blockers": blockers}
+    read_aloud_count = sum(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in revoiced_selected)
+    if read_aloud_count and not pst_forever_runtime_ready():
+        blockers.append({"code": "missing_pst_forever_runtime", "count": 1, "message": "Zbuduj i przygotuj wbudowany runtime odczytu PST:EE. Uruchom scripts/build_pst_forever_runtime.ps1."})
+    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "missing_audio_strrefs": [line["strref"] for line in missing_audio[:50]], "revoiced_included": len(revoiced_selected), "revoiced_read_aloud": read_aloud_count, "native_runtime_included": bool(read_aloud_count), "ready": not blockers, "blockers": blockers}
 
 
 def write_package_scaffold(work_dir: Path, version: str = "0.1", include_weidu_exe: bool = True, mod_root: str = "PST_PL_Voices") -> tuple[Path, Path, Path, list[str]]:
@@ -4215,37 +4319,63 @@ def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dic
     if state.get("package_game_strref_toggle", True):
         tp2.extend(nameless_preview.strref_toggle_component_lines())
     if package_scope == "full" and revoiced_selected:
-        write_revoiced_package_component(roots, revoiced_selected, job_id)
+        if any(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in revoiced_selected):
+            stage_pst_forever_runtime(work_dir)
+        write_revoiced_package_component(roots, revoiced_selected, job_id, mod_root)
     (work_dir / f"setup-{mod_root}.tp2").write_text("\n".join(tp2), encoding="utf-8")
 
 
-def write_revoiced_package_component(roots: tuple, selected: list[dict[str, Any]], job_id: str) -> None:
-    audio_root, tra_root, _, tp2 = roots
-    component_audio = audio_root / "revoiced-dialogue"
+def write_revoiced_package_component(roots: tuple, selected: list[dict[str, Any]], job_id: str, mod_root: str) -> None:
+    audio_root, tra_root, work_dir, tp2 = roots
+    dialogue = [item for item in selected if item.get("category") in REVOICED_DIALOGUE_CATEGORIES]
+    read_aloud = [item for item in selected if item.get("category") in REVOICED_READ_ALOUD_CATEGORIES]
+    if dialogue:
+        write_revoiced_component_group(audio_root, tra_root, tp2, dialogue, job_id, mod_root, "Dodatkowe dialogi EN2", "revoiced-dialogue")
+    if read_aloud:
+        write_revoiced_component_group(audio_root, tra_root, tp2, read_aloud, job_id, mod_root, "Dziennik, zadania i opisy", "read-aloud")
+        append_read_aloud_readme(work_dir)
+
+
+def write_revoiced_component_group(
+    audio_root: Path, tra_root: Path, tp2: list[str], selected: list[dict[str, Any]],
+    job_id: str, mod_root: str, group_name: str, folder: str,
+) -> None:
+    component_audio = audio_root / folder
     component_audio.mkdir(parents=True, exist_ok=True)
+    tra_name = "read-aloud" if folder == "read-aloud" else "revoiced-dialogue"
+    stage = "revoiced_read_aloud" if folder == "read-aloud" else "revoiced_dialogue"
     tra_lines = []
-    record_package_job_event(
-        job_id, f"Dodatkowe dialogi EN2: dodaję {len(selected)} zatwierdzonych nagrań.",
-        stage="revoiced_dialogue", current={"group": "Dodatkowe dialogi EN2"},
-    )
-    tp2.extend(["BEGIN ~Dodatkowe dialogi EN2~", "COPY ~PST_PL_Voices/audio/revoiced-dialogue~ ~override~", "LOAD_TRA ~PST_PL_Voices/tra/pl_PL/revoiced-dialogue.tra~"])
+    record_package_job_event(job_id, f"{group_name}: dodaję {len(selected)} zatwierdzonych nagrań.", stage=stage, current={"group": group_name})
+    tp2.extend([f"BEGIN ~{group_name}~", f"COPY ~{mod_root}/audio/{folder}~ ~override~", f"LOAD_TRA ~{mod_root}/tra/pl_PL/{tra_name}.tra~"])
     for index, item in enumerate(selected, start=1):
         check_package_build_cancelled(job_id)
         strref = int(item["strref"])
-        resref = str(item["resref"])
+        read_aloud_item = folder == "read-aloud"
+        resref = f"VT{strref}" if read_aloud_item else str(item["resref"])
         text = str(item["text"]).replace("~", "~~")
-        current = {"group": "Dodatkowe dialogi EN2", "speaker": item["speaker_id"], "strref": strref, "resref": resref}
+        current = {"group": group_name, "speaker": item["speaker_id"], "strref": strref, "resref": resref, "category": item["category"]}
         update_package_job_current(job_id, current)
         tra_lines.append(f"@{strref} = ~{text}~ [{resref}]")
-        tp2.append(f"STRING_SET {strref} @{strref}")
-        convert_game_audio(Path(item["source"]), component_audio / f"{resref}.WAV")
+        if not read_aloud_item:
+            tp2.append(f"STRING_SET {strref} @{strref}")
+        source = prefer_current_ogg(Path(item["source"]))
+        convert_game_audio(source, component_audio / f"{resref}.WAV")
         with JOB_LOCK:
             job = PACKAGE_JOBS[job_id]
             PACKAGE_JOBS[job_id] = {**job, "completed": job["completed"] + 1}
         if index % 25 == 0 or index == len(selected):
-            record_package_job_event(job_id, f"Dodatkowe dialogi EN2: przetworzono {index} / {len(selected)}; STRREF {strref}.")
-    (tra_root / "revoiced-dialogue.tra").write_text("\n".join(tra_lines) + "\n", encoding="utf-8")
+            record_package_job_event(job_id, f"{group_name}: przetworzono {index} / {len(selected)}; STRREF {strref}.", stage=stage)
+    (tra_root / f"{tra_name}.tra").write_text("\n".join(tra_lines) + "\n", encoding="utf-8")
     tp2.append("")
+
+
+def append_read_aloud_readme(work_dir: Path) -> None:
+    readme_path = work_dir / "README.txt"
+    readme = readme_path.read_text(encoding="utf-8-sig") if readme_path.is_file() else ""
+    manual = not (work_dir / MOD_LAUNCHER_NAME).is_file()
+    manual_install = "\nINSTALACJA RUNTIME'U BEZ LAUNCHERA\nPrzed kopiowaniem wykonaj kopię zapasową istniejących version.dll, pst_forever.dll i folderu pst_forever. Z PST_Voice_Runtime skopiuj version.dll oraz pst_forever.dll do katalogu gry, a folder pst_forever skopiuj do katalogu gry. Potem uruchom setup-*.exe przez WeiDU. Przed instalacją upewnij się, że nie używasz innego proxy version.dll; dwa proxy mogą się ze sobą konfliktować.\n" if manual else ""
+    readme += "\nODCZYT DZIENNIKA, ZADAŃ I OPISÓW\nPełna paczka zawiera runtime odczytu w grze, więc nie wymaga osobnej instalacji PST:EE Forever. Wybierz komponent „Dziennik, zadania i opisy”. Launcher zapisuje kopię istniejących plików version.dll, pst_forever.dll i ustawień PST:EE Forever, a przy odinstalowaniu przywraca je. Runtime obsługuje PST:EE 3.2.2.0 x64. Dołączone nagrania mają nazwy VT<dziesiętny STRREF>.WAV. Licencję GPL-2.0-or-later i dokładne źródło znajdziesz w PST_Voice_Runtime/THIRD_PARTY_LICENSES. Inne proxy version.dll mogą być niezgodne z wbudowanym loaderem.\n" + manual_install + "\nJOURNAL, QUEST AND DESCRIPTION READ-ALOUD\nThe full package includes its read-aloud runtime and does not require PST:EE Forever to be installed separately. Select “Journal, quests and descriptions”. The launcher backs up existing version.dll, pst_forever.dll and PST:EE Forever settings, then restores them when the mod is uninstalled. The runtime supports PST:EE 3.2.2.0 x64. Included recordings are named VT<decimal STRREF>.WAV. The GPL-2.0-or-later license and exact source are in PST_Voice_Runtime/THIRD_PARTY_LICENSES. Other version.dll proxy mods may conflict with the bundled loader.\n"
+    readme_path.write_text(readme, encoding="utf-8-sig")
 
 
 def archive_package(work_dir: Path, job_id: str | None = None, package_scope: str = "full") -> Path:
@@ -4569,7 +4699,8 @@ def build_package_archive(job_id: str) -> None:
             npc_audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)], state) if package_scope != "nameless" else []
             revoiced_snapshot = revoiced_audio_snapshot(revoiced_selected)
             line_count = len(nameless_selected) if package_scope == "nameless" else len(rows) + (len(nameless_selected) if package_scope == "full" else 0) + len(revoiced_selected)
-            record_package_job_event(job_id, f"Dane gotowe: {line_count} kwestii; dodatkowe dialogi EN2: {len(revoiced_selected)}; nagrania Bezimiennego do sprawdzenia: {len(audio_snapshot)}.", current={})
+            read_aloud_count = sum(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in revoiced_selected)
+            record_package_job_event(job_id, f"Dane gotowe: {line_count} kwestii; dodatkowe teksty EN2: {len(revoiced_selected)} (odczyt dziennika i opisów: {read_aloud_count}); nagrania Bezimiennego: {len(audio_snapshot)}.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
             release = {key: job[key] for key in ("version", "release_type", "package_scope", "base_release_id", "base_version", "notes") if key in job}
             release["include_weidu_exe"] = bool(job.get("include_weidu_exe", True))
@@ -4577,7 +4708,8 @@ def build_package_archive(job_id: str) -> None:
             release["nameless_preview"] = state["package_nameless_preview"]
             release["game_strref_toggle"] = state["package_game_strref_toggle"]
             release["audio_source"] = state["package_audio_source"]
-            release["revoiced_dialogue_count"] = len(revoiced_selected)
+            release["revoiced_dialogue_count"] = sum(item.get("category") in REVOICED_DIALOGUE_CATEGORIES for item in revoiced_selected)
+            release["revoiced_read_aloud_count"] = read_aloud_count
             record_package_job_event(job_id, "Przygotowuję pliki instalatora WeiDU.", stage="building", current={}, completed=0)
             if package_scope == "nameless":
                 write_nameless_package(work_dir, release, nameless_rows_data, nameless_selected, job_id)
@@ -5928,11 +6060,40 @@ def revoiced_source_strrefs(report_data: dict[str, Any]) -> frozenset[int]:
     )
 
 
+def revoiced_voice_audio_index(state: dict[str, Any]) -> dict[int, list[dict[str, Any]]]:
+    audio_by_strref: dict[int, list[dict[str, Any]]] = {}
+    for speaker_id, samples in state.get("voice_samples", {}).items():
+        if not valid_voice_profile_id(speaker_id):
+            continue
+        sample_root = (VOICE_SAMPLE_DIR / speaker_id).resolve()
+        for sample in samples:
+            strref = sample.get("revoiced_strref")
+            sample_id = sample.get("id")
+            if sample.get("purpose") != "revoiced-polish" or not isinstance(strref, int):
+                continue
+            if not isinstance(sample_id, str) or not re.fullmatch(r"[a-f0-9]{32}", sample_id):
+                continue
+            path = VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav"
+            if path.is_symlink() or path.resolve().parent != sample_root or not path.is_file():
+                continue
+            audio_by_strref.setdefault(strref, []).append({
+                **sample,
+                "speaker_id": speaker_id,
+                "source_kind": "voice_sample",
+                "source_label": "próbka EN2",
+                "audio_url": f"/api/voices/{speaker_id}/samples/{sample_id}/audio",
+            })
+    return audio_by_strref
+
+
 @app.get("/api/revoiced/coverage")
 def revoiced_coverage_report(
     scope: str = "all",
     compatibility: str = "all",
     group: str = "all",
+    voice_use: str = "all",
+    quote_structure: str = "all",
+    dialog_resource: str = "all",
     audio_status: str = "all",
     q: str = "",
     page: int = Query(1, ge=1),
@@ -5945,6 +6106,12 @@ def revoiced_coverage_report(
     valid_groups = {"all", "dialogue", "restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
     if group not in valid_groups:
         raise HTTPException(status_code=400, detail="Nieprawidłowa grupa EN2.")
+    if voice_use not in {"all", "dialogue", "read_aloud", "other", "unclassified"}:
+        raise HTTPException(status_code=400, detail="Nieprawidłowe przeznaczenie wpisu.")
+    if quote_structure not in {"all", "quoted", "no_quotes", "mixed"}:
+        raise HTTPException(status_code=400, detail="Nieprawidłowa struktura tekstu.")
+    if dialog_resource != "all" and not re.fullmatch(r"[A-Za-z0-9_]{1,16}", dialog_resource):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator DLG.")
     if audio_status not in {"all", "missing", "has_audio"}:
         raise HTTPException(status_code=400, detail="Nieprawidłowy filtr polskiego audio.")
     report_data = get_revoiced_coverage_report()
@@ -5953,29 +6120,62 @@ def revoiced_coverage_report(
     query = q.strip().casefold()
     state = state_snapshot()
     categories = state.get("revoiced_categories", {})
-    voice_samples = state.get("voice_samples", {})
-    audio_by_strref: dict[int, list[dict[str, Any]]] = {}
-    for speaker_id, samples in voice_samples.items():
-        for sample in samples:
-            strref = sample.get("revoiced_strref")
-            if sample.get("purpose") != "revoiced-polish" or not isinstance(strref, int):
-                continue
-            audio_by_strref.setdefault(strref, []).append({
-                **sample,
-                "speaker_id": speaker_id,
-                "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio",
-            })
+    voice_routes = state.get("revoiced_voice_routes", {})
+    approved_audio_ids = set(state.get("approved_ids", []))
+    audio_by_strref = revoiced_voice_audio_index(state)
+    project_audio_by_text: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for line, _marker, audio_path in audio_library_audio_index():
+        if not isinstance(line.get("strref"), int):
+            continue
+        english_key = revoiced_coverage.normalized_text(line.get("english_text"))
+        polish_key = revoiced_coverage.normalized_text(effective_polish_text(line, state))
+        if not english_key or not polish_key:
+            continue
+        project_audio_by_text.setdefault((english_key, polish_key), []).append({
+            "id": line["id"],
+            "speaker_id": line.get("speaker_id"),
+            "speaker_name": line.get("speaker_name"),
+            "engine_id": line.get("engine_id", ""),
+            "approved": line["id"] in approved_audio_ids,
+            "source_kind": "project_audio",
+            "source_label": "audio z biblioteki projektu",
+            "audio_url": f"/api/media/generated/{line['id']}",
+            "source_strref": line["strref"],
+            "source_resref": line.get("resref", ""),
+            "match_method": "english_polish_text",
+        })
     items = []
     for item in report_data.get("items", []):
         if item.get("source") == "revoiced":
             strref = str(item.get("strref"))
-            item = {**item, "category": "dialogue" if item.get("dialog_resources") else categories.get(strref, item.get("category", "unclassified"))}
-            item["polish_audio"] = audio_by_strref.get(item.get("strref"), [])
+            item = {
+                **item,
+                "category": "dialogue" if item.get("dialog_resources") else categories.get(strref, item.get("category", "unclassified")),
+                "voice_route": voice_routes.get(str(item.get("strref"))),
+            }
+            polish_key = revoiced_coverage.normalized_text(item.get("polish_text"))
+            source_audio = [
+                sample for sample in audio_by_strref.get(item.get("strref"), [])
+                if polish_key and revoiced_coverage.normalized_text(sample.get("text")) == polish_key
+            ]
+            english_text = item.get("game_english_text") or item.get("source_english_text")
+            text_key = (
+                revoiced_coverage.normalized_text(english_text),
+                polish_key,
+            )
+            project_audio = project_audio_by_text.get(text_key, []) if all(text_key) else []
+            item["polish_audio"] = [*source_audio, *project_audio]
         items.append(item)
     if scope != "all":
         items = [item for item in items if item.get("scope") == scope]
     if group != "all":
         items = [item for item in items if item.get("category") == group]
+    if voice_use != "all":
+        items = [item for item in items if revoiced_entry_voice_use(item.get("category")) == voice_use]
+    if quote_structure != "all":
+        items = [item for item in items if revoiced_text_structure(str(item.get("polish_text", ""))) == quote_structure]
+    if dialog_resource != "all":
+        items = [item for item in items if dialog_resource in item.get("dialog_resources", [])]
     if compatibility != "all":
         items = [item for item in items if item.get("project_coverage") == compatibility]
     if audio_status != "all":
@@ -5996,8 +6196,15 @@ def revoiced_coverage_report(
     pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
     start = (page - 1) * page_size
+    dialog_counts: dict[str, int] = {}
+    for entry in report_data.get("items", []):
+        if entry.get("source") != "revoiced":
+            continue
+        for resource in entry.get("dialog_resources", []):
+            dialog_counts[resource] = dialog_counts.get(resource, 0) + 1
     return {
         "summary": report_data.get("summary", {}),
+        "dialog_groups": [{"resource": resource, "count": count} for resource, count in sorted(dialog_counts.items())],
         "dialogue_index_complete": report_data.get("dialogue_index_complete", False),
         "items": items[start : start + page_size],
         "total": total,
@@ -6006,30 +6213,54 @@ def revoiced_coverage_report(
     }
 
 
+def revoiced_entry_voice_use(category: str | None) -> str:
+    if category in REVOICED_DIALOGUE_CATEGORIES:
+        return "dialogue"
+    if category in REVOICED_READ_ALOUD_CATEGORIES:
+        return "read_aloud"
+    if category == "other":
+        return "other"
+    return "unclassified"
+
+
 @app.get("/api/revoiced/coverage/selectable")
 def revoiced_coverage_selectable(
     scope: str = "all",
     compatibility: str = "all",
     group: str = "all",
+    voice_use: str = "all",
+    quote_structure: str = "all",
+    dialog_resource: str = "all",
     audio_status: str = "all",
     q: str = "",
 ) -> dict[str, Any]:
     valid_scopes = {"all", "dialogue", "read_aloud_candidate", "unclassified"}
     valid_compatibility = {"all", "matched", "mixed", "text_differs", "missing", "project_only"}
     valid_groups = {"all", "dialogue", "restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
-    if scope not in valid_scopes or compatibility not in valid_compatibility or group not in valid_groups or audio_status not in {"all", "missing", "has_audio"}:
+    if scope not in valid_scopes or compatibility not in valid_compatibility or group not in valid_groups or voice_use not in {"all", "dialogue", "read_aloud", "other", "unclassified"} or quote_structure not in {"all", "quoted", "no_quotes", "mixed"} or (dialog_resource != "all" and not re.fullmatch(r"[A-Za-z0-9_]{1,16}", dialog_resource)) or audio_status not in {"all", "missing", "has_audio"}:
         raise HTTPException(status_code=400, detail="Nieprawidłowe filtry wyboru EN2.")
     report_data = get_revoiced_coverage_report()
     if report_data.get("error"):
         return {"items": [], "total": 0, "skipped_missing_polish_text": 0, "skipped_unclassified": 0}
     state = state_snapshot()
     categories = state.get("revoiced_categories", {})
-    voice_samples = state.get("voice_samples", {})
-    audio_refs = {
-        sample.get("revoiced_strref")
-        for samples in voice_samples.values()
-        for sample in samples
-        if sample.get("purpose") == "revoiced-polish"
+    voice_routes = state.get("revoiced_voice_routes", {})
+    voice_audio_by_strref = {
+        strref: {
+            polish_key
+            for sample in samples
+            if (polish_key := revoiced_coverage.normalized_text(sample.get("text")))
+        }
+        for strref, samples in revoiced_voice_audio_index(state).items()
+    }
+    project_audio_text_keys = {
+        (
+            revoiced_coverage.normalized_text(line.get("english_text")),
+            revoiced_coverage.normalized_text(effective_polish_text(line, state)),
+        )
+        for line, _marker, _audio_path in audio_library_audio_index()
+        if revoiced_coverage.normalized_text(line.get("english_text"))
+        and revoiced_coverage.normalized_text(effective_polish_text(line, state))
     }
     query = q.strip().casefold()
     result = []
@@ -6045,9 +6276,13 @@ def revoiced_coverage_selectable(
             continue
         if group != "all" and category != group:
             continue
-        if compatibility != "all" and item.get("project_coverage") != compatibility:
+        if voice_use != "all" and revoiced_entry_voice_use(category) != voice_use:
             continue
-        if audio_status != "all" and (strref in audio_refs) != (audio_status == "has_audio"):
+        if quote_structure != "all" and revoiced_text_structure(str(source_item.get("polish_text", ""))) != quote_structure:
+            continue
+        if dialog_resource != "all" and dialog_resource not in source_item.get("dialog_resources", []):
+            continue
+        if compatibility != "all" and item.get("project_coverage") != compatibility:
             continue
         if query and not any(query in str(item.get(key, "")).casefold() for key in ("strref", "source_english_text", "game_english_text", "polish_text")):
             continue
@@ -6058,13 +6293,59 @@ def revoiced_coverage_selectable(
         if not text:
             skipped_missing_polish_text += 1
             continue
-        result.append({"strref": strref, "text": text})
+        polish_key = revoiced_coverage.normalized_text(text)
+        english_key = revoiced_coverage.normalized_text(item.get("game_english_text") or item.get("source_english_text"))
+        has_audio = polish_key in voice_audio_by_strref.get(strref, set()) or (english_key, polish_key) in project_audio_text_keys
+        if audio_status != "all" and has_audio != (audio_status == "has_audio"):
+            continue
+        result.append({"strref": strref, "text": text, "speaker_id": voice_routes.get(str(strref))})
     return {
         "items": result,
         "total": len(result),
         "skipped_missing_polish_text": skipped_missing_polish_text,
         "skipped_unclassified": skipped_unclassified,
     }
+
+
+@app.post("/api/revoiced/{strref}/voice-route")
+def set_revoiced_voice_route(strref: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if strref not in revoiced_source_strrefs(get_revoiced_coverage_report()):
+        raise HTTPException(status_code=404, detail="Nie znaleziono wpisu PST Revoiced EE.")
+    speaker_id = payload.get("speaker_id")
+    if not isinstance(speaker_id, str) or not valid_voice_profile_id(speaker_id):
+        raise HTTPException(status_code=400, detail="Wybierz prawidłowy profil głosu.")
+    update_state(lambda current: {
+        **current,
+        "revoiced_voice_routes": {**current.get("revoiced_voice_routes", {}), str(strref): speaker_id},
+    })
+    return {"strref": strref, "speaker_id": speaker_id}
+
+
+def revoiced_speech_segments(text: str, quoted_speaker_id: str) -> list[dict[str, str]]:
+    quote_pattern = re.compile(r"„([^”]*)”|“([^”]*)”|«([^»]*)»|\"([^\"]*)\"")
+    segments: list[dict[str, str]] = []
+    cursor = 0
+    for match in quote_pattern.finditer(text):
+        outside = text[cursor:match.start()].strip()
+        quoted = next((part for part in match.groups() if part is not None), "").strip()
+        if outside:
+            segments.append({"speaker_id": "narrator", "text": outside})
+        if quoted:
+            segments.append({"speaker_id": quoted_speaker_id, "text": quoted})
+        cursor = match.end()
+    trailing = text[cursor:].strip()
+    if trailing:
+        segments.append({"speaker_id": "narrator", "text": trailing})
+    return segments or [{"speaker_id": "narrator", "text": text.strip()}]
+
+
+def revoiced_text_structure(text: str) -> str:
+    segments = revoiced_speech_segments(text, "quoted-speaker")
+    has_quoted = any(segment["speaker_id"] == "quoted-speaker" for segment in segments)
+    has_narration = any(segment["speaker_id"] == "narrator" for segment in segments)
+    if has_quoted and has_narration:
+        return "mixed"
+    return "quoted" if has_quoted else "no_quotes"
 
 
 REVOICED_CATEGORIES = {"restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "item", "spell", "other", "unclassified"}
@@ -6112,8 +6393,90 @@ def generate_revoiced_polish_audio(strref: int, payload: dict[str, Any] = Body(.
         raise HTTPException(status_code=400, detail="Wybierz postać z aktywnym profilem głosu.")
     if not text:
         raise HTTPException(status_code=400, detail="Wpisz polski tekst do wygenerowania.")
-    result = generate_voice_sample(speaker_id, {"text": text, "revoiced_strref": strref})
-    return {**result, "revoiced_strref": strref}
+    segments = revoiced_speech_segments(text, speaker_id)
+    results = []
+    quote_speaker_id = speaker_id if any(segment["speaker_id"] != "narrator" for segment in segments) else "narrator"
+    try:
+        for segment in segments:
+            generated = generate_voice_sample(segment["speaker_id"], {"text": segment["text"], "revoiced_strref": strref})
+            results.append((segment, {**generated, "speaker_id": segment["speaker_id"]}))
+        update_state(lambda current: {
+            **current,
+            "revoiced_voice_routes": {**current.get("revoiced_voice_routes", {}), str(strref): quote_speaker_id},
+        })
+        if len(results) == 1:
+            return {**results[0][1], "revoiced_strref": strref, "speaker_segments": segments}
+        return combine_revoiced_voice_segments(strref, text, quote_speaker_id, results)
+    except Exception:
+        cleanup_revoiced_segment_samples(results)
+        raise
+
+
+def combine_revoiced_voice_segments(
+    strref: int, text: str, quoted_speaker_id: str,
+    results: list[tuple[dict[str, str], dict[str, Any]]],
+) -> dict[str, Any]:
+    import numpy as np
+
+    arrays = []
+    sample_rate = None
+    engine_id = ""
+    for _segment, result in results:
+        speaker_id = str(result["speaker_id"])
+        sample_path = VOICE_SAMPLE_DIR / speaker_id / f"{result['id']}.wav"
+        with sf.SoundFile(sample_path) as source:
+            if sample_rate is not None and source.samplerate != sample_rate:
+                raise HTTPException(status_code=409, detail="Części kwestii mają różną częstotliwość audio. Wybierz jeden silnik i spróbuj ponownie.")
+            sample_rate = source.samplerate
+            arrays.append(source.read(dtype="float32", always_2d=True))
+        engine_id = engine_id or str(result.get("engine_id", ""))
+    if not sample_rate or not arrays:
+        raise HTTPException(status_code=500, detail="Nie udało się połączyć części kwestii.")
+    silence = np.zeros((int(sample_rate * 0.12), arrays[0].shape[1]), dtype=np.float32)
+    combined = np.concatenate([part for index, audio in enumerate(arrays) for part in (([silence, audio] if index else [audio]))], axis=0)
+    final_speaker = quoted_speaker_id
+    state = state_snapshot()
+    profile = state.get("voice_profiles", {}).get(final_speaker) or default_reference(final_speaker, state) or {}
+    controls = voice_controls_for_speaker(final_speaker, profile.get("controls", project_default_voice_controls(final_speaker, state)))
+    sample_id = uuid.uuid4().hex
+    destination = VOICE_SAMPLE_DIR / final_speaker / f"{sample_id}.wav"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.stem + ".tmp.wav")
+    sf.write(temporary, combined, sample_rate, subtype="PCM_16", format="WAV")
+    temporary.replace(destination)
+    sample = {
+        "id": sample_id, "text": text, "language": "pl", "engine_id": engine_id,
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "controls": controls, "purpose": "revoiced-polish", "revoiced_strref": strref,
+        "speaker_segments": [dict(segment) for segment, _result in results],
+        "quote_speaker_id": quoted_speaker_id,
+    }
+    try:
+        update_state(lambda current: {
+            **current,
+            "voice_samples": {**current["voice_samples"], final_speaker: [*current["voice_samples"].get(final_speaker, []), sample]},
+        })
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    cleanup_revoiced_segment_samples(results)
+    return {**sample, "speaker_id": final_speaker, "audio_url": f"/api/voices/{final_speaker}/samples/{sample_id}/audio", "revoiced_strref": strref}
+
+
+def cleanup_revoiced_segment_samples(results: list[tuple[dict[str, str], dict[str, Any]]]) -> None:
+    sample_ids = {(str(result.get("speaker_id", "")), str(result.get("id", ""))) for _segment, result in results}
+    if not sample_ids:
+        return
+    update_state(lambda current: {
+        **current,
+        "voice_samples": {
+            speaker_id: [sample for sample in samples if (speaker_id, str(sample.get("id", ""))) not in sample_ids]
+            for speaker_id, samples in current.get("voice_samples", {}).items()
+        },
+    })
+    for speaker_id, sample_id in sample_ids:
+        if re.fullmatch(r"[a-f0-9]{32}", sample_id) and valid_voice_profile_id(speaker_id):
+            (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").unlink(missing_ok=True)
 
 
 @app.post("/api/revoiced/{strref}/polish-audio/{sample_id}/approval")
@@ -6164,9 +6527,12 @@ def revoiced_package_audio_selection(
     root = VOICE_SAMPLE_DIR.resolve()
     for item in report_data.get("items", []):
         strref = item.get("strref")
-        if (item.get("source") != "revoiced" or item.get("scope") != "dialogue"
-                or item.get("matches_game_tlk") is not True or not isinstance(strref, int)
-                or strref < 0 or strref > 0xFFFFFF or strref in occupied_refs or strref in excluded):
+        if (item.get("source") != "revoiced" or item.get("matches_game_tlk") is not True
+                or not isinstance(strref, int) or strref < 0 or strref > 0xFFFFFF
+                or strref in occupied_refs or strref in excluded):
+            continue
+        category = "dialogue" if item.get("dialog_resources") else state.get("revoiced_categories", {}).get(str(strref), item.get("category", "unclassified"))
+        if category not in REVOICED_DIALOGUE_CATEGORIES | REVOICED_READ_ALOUD_CATEGORIES:
             continue
         versions = approved_by_ref.get(strref, [])
         if not versions:
@@ -6189,9 +6555,14 @@ def revoiced_package_audio_selection(
         if path.is_symlink() or not speaker_root.is_relative_to(root) or resolved_path.parent != speaker_root or not resolved_path.is_file():
             missing_audio += 1
             continue
+        resref = f"VV{strref}"
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,8}", resref):
+            missing_audio += 1
+            continue
         selected.append({
             "strref": strref,
-            "resref": f"PN{strref:06X}",
+            "resref": resref,
+            "category": category,
             "speaker_id": speaker_id,
             "sample_id": sample_id,
             "text": str(sample.get("text", "")).strip(),
@@ -6207,9 +6578,11 @@ def revoiced_audio_snapshot(selected: list[dict[str, Any]]) -> list[tuple[int, s
         try:
             stat = path.stat()
         except OSError:
-            snapshot.append((item["strref"], str(path), -1, -1, -1, hashlib.sha256(str(item["text"]).encode("utf-8")).hexdigest()))
+            signature_text = f"{item.get('category', '')}\0{item['text']}"
+            snapshot.append((item["strref"], str(path), -1, -1, -1, hashlib.sha256(signature_text.encode("utf-8")).hexdigest()))
             continue
-        snapshot.append((item["strref"], str(path), stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ino", 0), hashlib.sha256(str(item["text"]).encode("utf-8")).hexdigest()))
+        signature_text = f"{item.get('category', '')}\0{item['text']}"
+        snapshot.append((item["strref"], str(path), stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ino", 0), hashlib.sha256(signature_text.encode("utf-8")).hexdigest()))
     return snapshot
 
 
@@ -7741,6 +8114,10 @@ def dialogues(
     background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     normalized_query = q.strip().casefold()
+    strref_match = re.fullmatch(r"(?:strref\s*[:#]?\s*)?(\d+)", normalized_query)
+    search_strref = int(strref_match.group(1)) if strref_match else None
+    if search_strref is not None:
+        normalized_query = ""
     state = dialogue_state_snapshot()
     replacement_strrefs = {int(value) for value in state.get("replace_original_strrefs", [])}
     excluded = excluded_strrefs(state, replacement_strrefs)
@@ -7755,6 +8132,7 @@ def dialogues(
         speaker_id=speaker_id,
         group_id=group_id,
         query=normalized_query,
+        strref=search_strref,
         missing_only=missing_only,
         dubbing=dubbing,
         hide_polish_audio=hide_polish_audio,
@@ -9018,14 +9396,25 @@ def trim_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -
     current = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id)
     profile, active_path, _ = profile_reference(speaker_id, state)
     source_line_id = payload.get("source_line_id")
-    if not source_line_id and profile and profile.get("kind") == "game_pl":
+    source_audio_id = payload.get("source_audio_id")
+    if not source_line_id and not source_audio_id and profile and profile.get("kind") == "game_pl":
         raise HTTPException(400, "Nagrania z gry służą wyłącznie jako wzorce do syntezy.")
-    if not current and speaker_id == NARRATOR_PROFILE_ID and source_line_id:
+    if not current and speaker_id == NARRATOR_PROFILE_ID and (source_line_id or source_audio_id):
         current = {"kind": "missing", "controls": project_default_voice_controls(speaker_id)}
-    if not current or (not source_line_id and (not profile or not active_path)):
+    if not current or (not source_line_id and not source_audio_id and (not profile or not active_path)):
         raise HTTPException(status_code=400, detail="Ta postać nie ma dostępnego audio, z którego można wyciąć fragment.")
     source_line = None
-    if source_line_id:
+    if source_audio_id:
+        match = next(((line, path) for line, _marker, path in audio_library_audio_index() if line.get("id") == str(source_audio_id)), None)
+        if not match:
+            raise HTTPException(status_code=404, detail="Nie znaleziono wybranego pliku w bibliotece audio.")
+        source_line, source_path = match
+        generated_root = GENERATED_DIR.resolve()
+        if speaker_id != NARRATOR_PROFILE_ID and source_line["speaker_id"] != speaker_id:
+            raise HTTPException(status_code=400, detail="Wybierz próbkę należącą do wybranego profilu głosu.")
+        if source_path.is_symlink() or not source_path.resolve().is_relative_to(generated_root) or not source_path.is_file():
+            raise HTTPException(status_code=404, detail="Nie znaleziono bezpiecznego pliku audio do wycięcia.")
+    elif source_line_id:
         source_line = LINE_BY_ID.get(str(source_line_id))
         if not source_line or (speaker_id != NARRATOR_PROFILE_ID and source_line["speaker_id"] != speaker_id) or not source_line.get("original_audio"):
             message = "Wybierz nagranie moda z oryginalnym audio." if speaker_id == NARRATOR_PROFILE_ID else "Wybrane nagranie musi należeć do tej postaci i mieć oryginalne audio."

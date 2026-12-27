@@ -102,6 +102,8 @@ const I18N = {
     componentStrrefToggleDesc: "Przyciski STRREF + / − w oknie dialogu. Wymaga zgodnego UI.MENU.",
     componentRevoicedDialogue: "Dodatkowe dialogi EN2",
     componentRevoicedDialogueDesc: "Zatwierdzone polskie nagrania EN2 dla kwestii z potwierdzonym DLG i zgodnym tekstem angielskim.",
+    componentReadAloud: "Dziennik, zadania i opisy",
+    componentReadAloudDesc: "Dołącza polskie nagrania EN2 oraz wbudowany runtime. Nie wymaga osobnego PST:EE Forever.",
     componentGeneric: "Komponent moda",
     componentGenericDesc: "Dodatkowy komponent instalatora WeiDU.",
     tagExperimental: "EKSPERYMENTALNE",
@@ -210,6 +212,8 @@ const I18N = {
     componentStrrefToggleDesc: "STRREF + / − buttons in the dialogue window. Requires a compatible UI.MENU.",
     componentRevoicedDialogue: "Additional EN2 dialogue",
     componentRevoicedDialogueDesc: "Approved Polish EN2 recordings for entries with a confirmed DLG and matching English text.",
+    componentReadAloud: "Journal, quests and descriptions",
+    componentReadAloudDesc: "Includes approved Polish EN2 recordings and the bundled runtime. No separate PST:EE Forever install is needed.",
     componentGeneric: "Mod component",
     componentGenericDesc: "Additional WeiDU installer component.",
     tagExperimental: "EXPERIMENTAL",
@@ -226,6 +230,7 @@ const COMPONENT_META = {
   nameless_preview: { name: "componentNamelessPreview", desc: "componentNamelessPreviewDesc", experimental: true },
   game_strref_toggle: { name: "componentStrrefToggle", desc: "componentStrrefToggleDesc", experimental: true },
   revoiced_dialogue: { name: "componentRevoicedDialogue", desc: "componentRevoicedDialogueDesc" },
+  revoiced_read_aloud: { name: "componentReadAloud", desc: "componentReadAloudDesc" },
 };
 
 const state = {
@@ -710,6 +715,201 @@ async function copyPayloadToGame(gameDir) {
   }
 }
 
+async function nativeRuntimeFiles(sourceRoot) {
+  async function visit(directory, relative) {
+    const entries = await Neutralino.filesystem.readDirectory(directory);
+    return (await Promise.all(entries.map(async (entry) => {
+      const childPath = joinPath(directory, entry.entry);
+      const childRelative = relative ? `${relative}/${entry.entry}` : entry.entry;
+      if (entry.type === "DIRECTORY") return visit(childPath, childRelative);
+      if (entry.type === "FILE" && !childRelative.startsWith("THIRD_PARTY_LICENSES/")) {
+        return [{ source: childPath, relative: childRelative }];
+      }
+      return [];
+    }))).flat();
+  }
+  return visit(sourceRoot, "");
+}
+
+async function verifyNativeRuntimeCompatibility(gameDir) {
+  const expected = state.manifest?.native_runtime?.supported_exe_sha256;
+  if (!expected) return;
+  const exePath = joinPath(gameDir, "Torment.exe");
+  let bytes;
+  try { bytes = await Neutralino.filesystem.readBinaryFile(exePath); }
+  catch { throw new Error("Nie można odczytać Torment.exe. Runtime odczytu wymaga PST:EE 3.2.2.0 x64."); }
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const actual = [...digest].map((value) => value.toString(16).padStart(2, "0")).join("");
+  if (actual !== expected.toLowerCase()) throw new Error("Runtime odczytu obsługuje PST:EE 3.2.2.0 x64. Wersja Torment.exe w tym folderze jest inna; nie instaluję loadera.");
+}
+
+async function prepareNativeRuntimeState(gameDir, backupRoot, statePath, files) {
+  let installState;
+  if (await exists(statePath)) {
+    try { installState = JSON.parse(await Neutralino.filesystem.readFile(statePath)); }
+    catch { throw new Error("Nie można odczytać kopii stanu runtime'u; pliki gry nie zostały zmienione."); }
+    if (!Array.isArray(installState.files)) throw new Error("Plik stanu runtime'u jest nieprawidłowy; pliki gry nie zostały zmienione.");
+    const tracked = new Set(installState.files.map((file) => file.relative));
+    const additional = await files.reduce(async (pending, file) => {
+      const collected = await pending;
+      if (tracked.has(file.relative)) return collected;
+      const target = joinPath(gameDir, ...file.relative.split("/"));
+      const existed = await exists(target);
+      if (existed) {
+        const backup = joinPath(backupRoot, ...file.relative.split("/"));
+        const parent = backup.slice(0, backup.lastIndexOf("\\"));
+        if (parent) await Neutralino.filesystem.createDirectory(parent);
+        await Neutralino.filesystem.copy(target, backup, { recursive: false, overwrite: true, skip: false });
+      }
+      return [...collected, { relative: file.relative, existed }];
+    }, Promise.resolve([]));
+    if (additional.length) {
+      installState = { ...installState, files: [...installState.files, ...additional] };
+      await Neutralino.filesystem.writeFile(statePath, JSON.stringify(installState, null, 2));
+    }
+  } else {
+    await Neutralino.filesystem.createDirectory(backupRoot);
+    const originals = await files.reduce(async (pending, file) => {
+      const collected = await pending;
+      const target = joinPath(gameDir, ...file.relative.split("/"));
+      const existed = await exists(target);
+      if (existed) {
+        const backup = joinPath(backupRoot, ...file.relative.split("/"));
+        const parent = backup.slice(0, backup.lastIndexOf("\\"));
+        if (parent) await Neutralino.filesystem.createDirectory(parent);
+        await Neutralino.filesystem.copy(target, backup, { recursive: false, overwrite: true, skip: false });
+      }
+      return [...collected, { relative: file.relative, existed }];
+    }, Promise.resolve([]));
+    installState = { schema_version: 1, files: originals };
+    await Neutralino.filesystem.writeFile(statePath, JSON.stringify(installState, null, 2));
+    appendLog("Zapisano kopie istniejących plików runtime'u.");
+  }
+  return installState;
+}
+
+async function snapshotNativeRuntimeFiles(gameDir, pendingRoot, files) {
+  await Neutralino.filesystem.createDirectory(pendingRoot);
+  const snapshot = await files.reduce(async (pending, file) => {
+    const collected = await pending;
+    const target = joinPath(gameDir, ...file.relative.split("/"));
+    const existed = await exists(target);
+    if (existed) {
+      const backup = joinPath(pendingRoot, ...file.relative.split("/"));
+      const parent = backup.slice(0, backup.lastIndexOf("\\"));
+      if (parent) await Neutralino.filesystem.createDirectory(parent);
+      await Neutralino.filesystem.copy(target, backup, { recursive: false, overwrite: true, skip: false });
+    }
+    return [...collected, { relative: file.relative, existed }];
+  }, Promise.resolve([]));
+  await Neutralino.filesystem.writeFile(joinPath(pendingRoot, "snapshot.json"), JSON.stringify(snapshot));
+  return snapshot;
+}
+
+async function rollbackNativeRuntimeFiles(gameDir, pendingRoot, snapshot) {
+  for (const file of snapshot) {
+    const target = joinPath(gameDir, ...file.relative.split("/"));
+    if (file.existed) {
+      const backup = joinPath(pendingRoot, ...file.relative.split("/"));
+      const parent = target.slice(0, target.lastIndexOf("\\"));
+      if (parent) await Neutralino.filesystem.createDirectory(parent);
+      await Neutralino.filesystem.copy(backup, target, { recursive: false, overwrite: true, skip: false });
+    } else if (await exists(target)) {
+      await Neutralino.filesystem.remove(target);
+    }
+  }
+}
+
+async function installNativeRuntime(gameDir) {
+  const runtime = state.manifest?.native_runtime;
+  if (!runtime || !state.validation.payloadSource) return;
+  const sourceRoot = joinPath(state.validation.payloadSource, runtime.source_dir);
+  if (!(await exists(sourceRoot))) throw new Error("Brak plików wbudowanego runtime'u PST:EE.");
+  const files = await nativeRuntimeFiles(sourceRoot);
+  if (!files.some((file) => file.relative === "version.dll") || !files.some((file) => file.relative === "pst_forever.dll")) {
+    throw new Error("Paczka runtime'u PST:EE jest niekompletna.");
+  }
+  const backupRoot = joinPath(gameDir, "PlanescapeVoiceStudio", "runtime-backup");
+  const statePath = joinPath(backupRoot, "install-state.json");
+  await prepareNativeRuntimeState(gameDir, backupRoot, statePath, files);
+  const pendingRoot = joinPath(backupRoot, "pending-install");
+  const snapshot = await snapshotNativeRuntimeFiles(gameDir, pendingRoot, files);
+  appendLog("Instaluję wbudowany runtime PST:EE…");
+  try {
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const target = joinPath(gameDir, ...file.relative.split("/"));
+      const parent = target.slice(0, target.lastIndexOf("\\"));
+      if (parent) await Neutralino.filesystem.createDirectory(parent);
+      await Neutralino.filesystem.copy(file.source, target, { recursive: false, overwrite: true, skip: false });
+      setProgress({ percent: Math.round(((index + 1) / files.length) * 100), title: "Instaluję runtime odczytu", status: `${index + 1} / ${files.length}` });
+    }
+  } catch (error) {
+    try { await rollbackNativeRuntimeFiles(gameDir, pendingRoot, snapshot); }
+    catch (rollbackError) {
+      throw new Error(`Instalacja runtime'u nie powiodła się, a cofnięcie zmian wymaga uwagi: ${String(rollbackError?.message || rollbackError)}`);
+    }
+    throw error;
+  } finally {
+    if (await exists(pendingRoot)) await Neutralino.filesystem.remove(pendingRoot);
+  }
+  appendLog(`Runtime PST:EE zainstalowany: ${files.length} plików.`, "ok");
+}
+
+function safeRuntimePathParts(relative) {
+  if (typeof relative !== "string" || !relative || /[\0:]/.test(relative) || /^[\\/]/.test(relative)) {
+    throw new Error("Nieprawidłowa ścieżka w kopii runtime'u; pliki nie zostały zmienione.");
+  }
+  const parts = relative.split(/[\\/]+/);
+  if (parts.some((part) => !part || part === "." || part === "..")) {
+    throw new Error("Nieprawidłowa ścieżka w kopii runtime'u; pliki nie zostały zmienione.");
+  }
+  return parts;
+}
+
+async function containedRuntimePath(root, parts) {
+  const rootPath = await Neutralino.filesystem.getAbsolutePath(root);
+  const targetPath = await Neutralino.filesystem.getAbsolutePath(joinPath(root, ...parts));
+  const normalizedRoot = normalizePath(rootPath).replace(/\//g, "\\").toLowerCase();
+  const normalizedTarget = normalizePath(targetPath).replace(/\//g, "\\").toLowerCase();
+  if (!normalizedTarget.startsWith(`${normalizedRoot}\\`)) {
+    throw new Error("Ścieżka kopii runtime'u wychodzi poza dozwolony katalog; pliki nie zostały zmienione.");
+  }
+  return targetPath;
+}
+
+async function restoreNativeRuntime(gameDir) {
+  const backupRoot = joinPath(gameDir, "PlanescapeVoiceStudio", "runtime-backup");
+  const statePath = joinPath(backupRoot, "install-state.json");
+  if (!(await exists(statePath))) return;
+  let installState;
+  try { installState = JSON.parse(await Neutralino.filesystem.readFile(statePath)); }
+  catch { throw new Error("Nie można odczytać kopii stanu runtime'u; nie usuwam jego plików."); }
+  if (!Array.isArray(installState.files)) throw new Error("Plik stanu runtime'u jest nieprawidłowy; nie usuwam plików.");
+  const validatedFiles = await Promise.all(installState.files.map(async (file) => {
+    if (!file || typeof file.existed !== "boolean") throw new Error("Plik stanu runtime'u jest nieprawidłowy; nie usuwam plików.");
+    const parts = safeRuntimePathParts(file.relative);
+    const target = await containedRuntimePath(gameDir, parts);
+    const backup = await containedRuntimePath(backupRoot, parts);
+    return { existed: file.existed, relative: parts.join("/"), target, backup };
+  }));
+  appendLog("Przywracam pliki runtime'u sprzed instalacji…");
+  for (let index = 0; index < validatedFiles.length; index += 1) {
+    const file = validatedFiles[index];
+    const { target, backup } = file;
+    if (file.existed) {
+      if (!(await exists(backup))) throw new Error(`Brakuje kopii zapasowej ${file.relative}; plików runtime'u nie usunięto.`);
+      await Neutralino.filesystem.createDirectory(target.slice(0, target.lastIndexOf("\\")));
+      await Neutralino.filesystem.copy(backup, target, { recursive: false, overwrite: true, skip: false });
+    } else if (await exists(target)) {
+      await Neutralino.filesystem.remove(target);
+    }
+    setProgress({ percent: Math.round(((index + 1) / validatedFiles.length) * 100), title: "Przywracam pliki runtime'u", status: `${index + 1} / ${validatedFiles.length}` });
+  }
+  await Neutralino.filesystem.remove(statePath);
+  appendLog("Przywrócono pliki runtime'u sprzed instalacji.", "ok");
+}
+
 async function ensureEngine(gameDir) {
   appendLog(t("engineReady"));
   setProgress({ indeterminate: true, title: t("progressPreparingEngine"), status: t("engineReady") });
@@ -820,6 +1020,11 @@ async function runAction(mode) {
   beginProgress(mode);
   let failed = false;
   try {
+    if (mode === "install" && selectedKeys.includes(state.manifest?.native_runtime?.component)) {
+      appendLog("Sprawdzam obsługiwaną wersję PST:EE…");
+      await verifyNativeRuntimeCompatibility(gameDir);
+      appendLog("PST:EE 3.2.2.0 x64 jest obsługiwane.", "ok");
+    }
     await copyPayloadToGame(gameDir);
     await ensureEngine(gameDir);
     const ids = selectedKeys.map((key) => state.manifest.components.indexOf(key)).filter((index) => index >= 0);
@@ -833,6 +1038,7 @@ async function runAction(mode) {
         const detail = (result.stdErr || result.stdOut || `WeiDU exit code ${result.exitCode}`).trim().split(/\r?\n/).slice(-3).join(" ");
         throw new Error(detail || `WeiDU exit code ${result.exitCode}`);
       }
+      await restoreNativeRuntime(gameDir);
       setProgress({ indeterminate: false, percent: 100, title: t("uninstallSuccess"), status: t("progressDone"), mode: "complete" });
       appendLog(t("uninstallSuccess"), "ok");
     } else {
@@ -844,13 +1050,26 @@ async function runAction(mode) {
           const detail = (removed.stdErr || removed.stdOut || `WeiDU exit code ${removed.exitCode}`).trim().split(/\r?\n/).slice(-3).join(" ");
           throw new Error(detail || `WeiDU exit code ${removed.exitCode}`);
         }
+        if (!selectedKeys.includes(state.manifest?.native_runtime?.component)) await restoreNativeRuntime(gameDir);
       }
+      const needsNativeRuntime = selectedKeys.includes(state.manifest?.native_runtime?.component);
+      if (needsNativeRuntime) await installNativeRuntime(gameDir);
       appendLog(t("startingWeiDU"));
       setText("progressTitle", t("progressInstalling"));
-      const result = await runWeiDU(gameDir, [...baseArgs, "--force-install-list", ...ids.map(String)]);
-      if (result.exitCode !== 0) {
-        const detail = (result.stdErr || result.stdOut || `WeiDU exit code ${result.exitCode}`).trim().split(/\r?\n/).slice(-3).join(" ");
-        throw new Error(detail || `WeiDU exit code ${result.exitCode}`);
+      try {
+        const result = await runWeiDU(gameDir, [...baseArgs, "--force-install-list", ...ids.map(String)]);
+        if (result.exitCode !== 0) {
+          const detail = (result.stdErr || result.stdOut || `WeiDU exit code ${result.exitCode}`).trim().split(/\r?\n/).slice(-3).join(" ");
+          throw new Error(detail || `WeiDU exit code ${result.exitCode}`);
+        }
+      } catch (error) {
+        if (needsNativeRuntime) {
+          try { await restoreNativeRuntime(gameDir); }
+          catch (rollbackError) {
+            throw new Error(`Instalacja WeiDU nie powiodła się, a cofnięcie runtime'u wymaga uwagi: ${String(rollbackError?.message || rollbackError)}`);
+          }
+        }
+        throw error;
       }
       setProgress({ indeterminate: false, percent: 100, title: t("installSuccess"), status: t("progressDone"), mode: "complete" });
       appendLog(t("installSuccess"), "ok");

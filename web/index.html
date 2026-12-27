@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="/static/omnivoice.css?v=3">
   <link rel="stylesheet" href="/static/local-models.css?v=10">
   <link rel="stylesheet" href="/static/acting-direction.css?v=3">
-  <link rel="stylesheet" href="/static/revoiced-coverage.css?v=4">
+  <link rel="stylesheet" href="/static/revoiced-coverage.css?v=6">
 </head>
 <body>
   <div class="page-loading-bar" id="pageLoadingBar" role="progressbar" aria-label="Wczytywanie pracowni" aria-valuetext="Wczytuję aplikację"><span></span></div>
@@ -252,10 +252,10 @@
           <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony"><label for="dialoguePageInput">Idź do</label><input id="dialoguePageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony dialogów"><button type="button" class="button button-quiet" id="dialoguePageGo">Idź</button></div><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
           </div>
           <section class="revoiced-coverage-view card-surface" id="revoicedCoverageView" aria-labelledby="revoicedCoverageHeading" hidden>
-          <header class="revoiced-coverage-header"><div><span class="label">TEKSTY GRY · EN2 · AUDIO POLSKIE</span><h2 id="revoicedCoverageHeading">Teksty do nagrania</h2><p>Użyj wspólnych profili i próbek głosu, a potem sprawdź kategorię oraz zgodność tekstu. Wpisy bez pewnego powiązania DLG pozostają próbkami do czasu potwierdzenia ich odtwarzania w grze.</p></div><button type="button" class="button button-quiet" id="revoicedCoverageRefresh">Odśwież listę</button></header>
+          <header class="revoiced-coverage-header"><div><span class="label">TEKSTY GRY · EN2 · AUDIO POLSKIE</span><h2 id="revoicedCoverageHeading">Teksty do nagrania</h2><p>Użyj wspólnych profili i próbek głosu, sprawdź kategorię oraz zgodność tekstu. Istniejące polskie audio projektu pojawi się przy odpowiadającym mu STRREF-ie. Pełna paczka może zawierać wbudowany runtime odczytu dziennika, zadań i opisów.</p></div><button type="button" class="button button-quiet" id="revoicedCoverageRefresh">Odśwież listę</button></header>
           <div class="revoiced-coverage-summary" id="revoicedCoverageSummary" aria-live="polite"></div>
           <div class="revoiced-coverage-additional" id="revoicedCoverageAdditionalSummary" aria-live="polite"></div>
-          <div class="revoiced-coverage-note"><strong data-i18n="Co trafia do moda?">Co trafia do moda?</strong><span data-i18n="Do moda kwalifikują się wpisy z powiązaniem DLG, zgodnym tekstem EN2 i bez kolizji. Dzienniki, zadania oraz opisy są dostępne do odsłuchu i oceny jako próbki; nie zakładamy, że gra odtworzy je jako dialog.">Do moda kwalifikują się wpisy z powiązaniem DLG, zgodnym tekstem EN2 i bez kolizji. Dzienniki, zadania oraz opisy są dostępne do odsłuchu i oceny jako próbki; nie zakładamy, że gra odtworzy je jako dialog.</span></div>
+          <div class="revoiced-coverage-note"><strong data-i18n="Co trafia do moda?">Co trafia do moda?</strong><span data-i18n="Do moda kwalifikują się zatwierdzone wpisy z właściwą kategorią, zgodnym tekstem TLK i bez kolizji. Dialogi oraz odczyt dziennika, zadań i opisów trafiają do osobnych komponentów. Pełna paczka zawiera runtime odczytu i nie wymaga osobnego PST:EE Forever.">Do moda kwalifikują się zatwierdzone wpisy z właściwą kategorią, zgodnym tekstem TLK i bez kolizji. Dialogi oraz odczyt dziennika, zadań i opisów trafiają do osobnych komponentów. Pełna paczka zawiera runtime odczytu i nie wymaga osobnego PST:EE Forever.</span></div>
           <section class="revoiced-voice-panel" aria-labelledby="revoicedVoiceHeading">
             <div class="revoiced-voice-panel-heading"><div><span class="label">WSPÓLNE PROFILE GŁOSÓW</span><h3 id="revoicedVoiceHeading">Głos dla zaznaczonych tekstów EN2</h3></div><button type="button" class="button button-quiet" id="revoicedOpenVoiceLibrary">Otwórz bibliotekę głosów</button></div>
             <div class="revoiced-voice-controls">
@@ -270,17 +270,21 @@
           <div class="revoiced-coverage-filters">
             <label class="revoiced-coverage-search"><span class="label">SZUKAJ</span><input id="revoicedCoverageSearch" type="search" placeholder="STRREF, tekst angielski lub polski…" autocomplete="off"></label>
             <label><span class="label">GRUPA TEKSTU</span><select id="revoicedCoverageGroup"><option value="all">Wszystkie grupy</option><option value="dialogue">Dialogi z DLG</option><option value="restored_dialogue">Dialog przywrócony / poza DLG</option><option value="examine">Examine i opisy obiektów</option><option value="journal">Dziennik</option><option value="quest">Zadania</option><option value="biography">Biografie</option><option value="bestiary">Bestiariusz</option><option value="item">Przedmioty</option><option value="spell">Zaklęcia</option><option value="other">Pozostałe</option><option value="unclassified">Do sklasyfikowania</option></select></label>
+            <label><span class="label">PRZEZNACZENIE</span><select id="revoicedCoverageVoiceUse"><option value="all">Wszystkie typy</option><option value="dialogue">Dialog</option><option value="read_aloud">Narracja i odczyt</option><option value="other">Pozostałe</option><option value="unclassified">Bez klasyfikacji</option></select></label>
+            <label><span class="label">CUDZYSŁOWY</span><select id="revoicedCoverageQuoteStructure"><option value="all">Wszystkie struktury</option><option value="quoted">Tylko w cudzysłowie</option><option value="no_quotes">Bez cudzysłowu</option><option value="mixed">Tekst mieszany</option></select></label>
+            <label><span class="label">DIALOG DLG</span><select id="revoicedCoverageDialogResource"><option value="all">Wszystkie dialogi</option></select></label>
             <label><span class="label">ZAKRES W GRZE</span><select id="revoicedCoverageScope"><option value="all">Wszystkie wpisy</option><option value="dialogue">Powiązane z DLG</option><option value="read_aloud_candidate">Bez DLG · do klasyfikacji</option><option value="unclassified">Nieustalony zakres</option></select></label>
             <label><span class="label">ZGODNOŚĆ TEKSTU</span><select id="revoicedCoverageStatus"><option value="all">Wszystkie</option><option value="matched">Tekst pasuje</option><option value="mixed">Warianty tekstu mieszane</option><option value="text_differs">STRREF jest, tekst różni się</option><option value="missing">Brak w naszym manifeście</option><option value="project_only">Tylko w naszym manifeście</option></select></label>
-            <label><span class="label">POLSKIE AUDIO</span><select id="revoicedCoverageAudio"><option value="all">Wszystkie wpisy</option><option value="missing">Bez wygenerowanego audio</option><option value="has_audio">Z wygenerowanym audio</option></select></label>
+            <div class="revoiced-audio-filter"><span class="label">POLSKIE AUDIO</span><div class="revoiced-audio-filter-buttons" id="revoicedAudioFilterButtons" role="group" aria-label="Filtruj EN2 według polskiego audio"><button type="button" class="button button-quiet active" data-revoiced-audio-filter="all" aria-pressed="true">Wszystkie</button><button type="button" class="button button-quiet" data-revoiced-audio-filter="missing" aria-pressed="false">Bez polskiego audio</button><button type="button" class="button button-quiet" data-revoiced-audio-filter="has_audio" aria-pressed="false">Z polskim audio</button></div><select id="revoicedCoverageAudio" hidden aria-hidden="true" tabindex="-1"><option value="all">Wszystkie wpisy</option><option value="missing">Bez polskiego audio</option><option value="has_audio">Z polskim audio</option></select></div>
             <span class="revoiced-coverage-count" id="revoicedCoverageCount" role="status">—</span>
           </div>
+          <p class="revoiced-coverage-filter-note">„Dialog” i „Narracja i odczyt” opisują typ tekstu. Konkretna postać mówiąca nie jest przypisana do każdego wpisu; generowanie używa wybranego profilu głosu.</p>
           <section class="revoiced-bulk-panel" aria-label="Zaznaczanie i generowanie tekstów">
-            <div class="revoiced-bulk-actions"><span class="label">ZAZNACZONE <strong id="revoicedSelectedCount">0</strong></span><button type="button" class="button button-quiet" id="revoicedSelectPage">Zaznacz stronę</button><button type="button" class="button button-quiet" id="revoicedSelectFiltered">Zaznacz wszystkie wyniki filtra</button><button type="button" class="button button-quiet" id="revoicedSelectMissingPage">Zaznacz bez audio na stronie</button><button type="button" class="button button-quiet" id="revoicedClearSelection">Wyczyść wybór</button><button type="button" class="button button-primary" id="revoicedGenerateSelected" disabled>Generuj zaznaczone</button></div>
+            <div class="revoiced-bulk-actions"><span class="label">ZAZNACZONE <strong id="revoicedSelectedCount">0</strong></span><button type="button" class="button button-quiet" id="revoicedSelectPage">Zaznacz stronę</button><button type="button" class="button button-quiet" id="revoicedSelectFiltered">Zaznacz wszystkie wyniki filtra</button><button type="button" class="button button-quiet" id="revoicedSelectMissingPage">Zaznacz bez audio na stronie</button><button type="button" class="button button-quiet" id="revoicedSelectAllMissing">Zaznacz wszystkie bez audio</button><button type="button" class="button button-quiet" id="revoicedClearSelection">Wyczyść wybór</button><button type="button" class="button button-primary" id="revoicedGenerateSelected" disabled>Generuj zaznaczone</button></div>
             <div class="revoiced-batch-progress" id="revoicedBatchProgress" role="status" aria-live="polite" hidden><div><strong id="revoicedBatchStatus">Przygotowuję kolejkę…</strong><span id="revoicedBatchPercent">0%</span><button type="button" class="button button-danger" id="revoicedStopBatch">Zatrzymaj po bieżącej kwestii</button></div><div class="progress-track"><span id="revoicedBatchBar"></span></div><small id="revoicedBatchSummary"></small></div>
           </section>
           <div class="revoiced-coverage-list" id="revoicedCoverageList" aria-live="polite"><div class="loading-state">Wczytuję porównanie…</div></div>
-          <nav class="revoiced-coverage-pagination" aria-label="Strony porównania"><button type="button" class="button button-quiet" id="revoicedCoveragePrevious">← Wstecz</button><span id="revoicedCoveragePage">—</span><button type="button" class="button button-quiet" id="revoicedCoverageNext">Dalej →</button></nav>
+          <nav class="revoiced-coverage-pagination" aria-label="Strony porównania"><button type="button" class="button button-quiet" id="revoicedCoveragePrevious">← Wstecz</button><span id="revoicedCoveragePage">—</span><label class="revoiced-page-jump"><span>Idź do</span><input id="revoicedCoveragePageInput" type="number" min="1" value="1" aria-label="Numer strony"></label><button type="button" class="button button-quiet" id="revoicedCoveragePageGo">Idź</button><button type="button" class="button button-quiet" id="revoicedCoverageNext">Dalej →</button></nav>
           </section>
         </section>
         <section class="card-surface nameless-view" id="namelessView" hidden aria-labelledby="namelessTitle">
@@ -368,7 +372,7 @@
               <div class="mod-readiness-main">
                 <div class="mod-build-section-heading"><div><span class="label">KONTROLA ZAWARTOŚCI</span><h3 id="packageReadinessHeading">Gotowość projektu</h3></div></div>
                 <div class="mod-package-status-filters" role="group" aria-label="Podsumowanie zawartości moda">
-                  <span class="mod-status-chip">Pełny zakres projektu</span><span class="mod-status-chip">4 komponenty postaci · opcjonalny Bezimienny</span><span class="mod-status-chip">Dodatkowe dialogi EN2 · po zatwierdzeniu</span><span class="mod-status-chip">Wynik gry: OGG mono · 22,05 kHz · .WAV</span>
+                  <span class="mod-status-chip">Pełny zakres projektu</span><span class="mod-status-chip">4 komponenty postaci · opcjonalny Bezimienny</span><span class="mod-status-chip">Zatwierdzone EN2 · dialogi i wbudowany odczyt</span><span class="mod-status-chip">Wynik gry: OGG mono · 22,05 kHz · .WAV</span>
                 </div>
                 <div class="originals-summary">
                   <span>Chronione kwestie z polskim dubbingiem</span> <strong id="protectedOriginals">—</strong>
@@ -396,7 +400,7 @@
               <label class="wide package-preview-option"><span><input id="packageIncludeWeiduExe" type="checkbox" checked> Dołącz graficzny instalator moda</span><small>Zalecane. Launcher zawiera silnik WeiDU, sprawdza folder gry i pozwala wybrać komponenty. Odznacz dla wariantu Nexus Mods bez pliku EXE; README opisze ręczną instalację z oficjalnym WeiDU.</small></label>
               <label class="wide"><span class="label">OPIS ZMIAN · OPCJONALNIE</span><textarea id="packageReleaseNotes" rows="3" maxlength="4000" placeholder="Opisz zmiany w tym wydaniu"></textarea></label>
             </div>
-            <p id="packageAudioSourceHint">Źródło nagrań wybiera wariant dla dialogów projektu. W pełnym wydaniu zatwierdzone, zgodne dialogi EN2 są dołączane osobnym komponentem.</p>
+            <p id="packageAudioSourceHint" data-i18n="Budowa sprawdza aktualny OGG i używa go, jeśli jest dostępny; inaczej konwertuje wybrane źródło. Pełna paczka dołącza zatwierdzone teksty EN2 oraz własny runtime odczytu dziennika i opisów.">Budowa sprawdza aktualny OGG i używa go, jeśli jest dostępny; inaczej konwertuje wybrane źródło. Pełna paczka dołącza zatwierdzone teksty EN2 oraz własny runtime odczytu dziennika i opisów.</p>
             <div id="packageModelCounts" class="mod-model-counts" aria-live="polite"></div>
             <p id="packageReleaseTypeHint">Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech głównych komponentów; narzędzia dialogu są dopisywane na końcu.</p>
             <div class="mod-build-actions"><button id="buildPackageButton" class="button button-primary" disabled>Buduj pełny instalator</button></div>
@@ -916,11 +920,11 @@
     <div class="operation-progress" id="operationProgress" role="status" aria-live="polite" hidden><div class="operation-progress-heading"><span class="operation-spinner" aria-hidden="true"></span><strong id="operationProgressLabel">Przetwarzam…</strong></div><div class="progress-track" aria-hidden="true"><span></span></div><small id="operationProgressDetail">Operacja może chwilę potrwać.</small></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
-  <script src="/static/i18n.js?v=46" defer></script>
+  <script src="/static/i18n.js?v=50" defer></script>
   <script src="/static/game-voices.js?v=6" defer></script>
   <script src="/static/drama-reference-live.js?v=1" defer></script>
   <script src="/static/drama-reference-presets.js?v=1" defer></script>
   <script src="/static/startup-task-policy.js?v=1" defer></script>
-  <script src="/static/app.js?v=130" defer></script>
+  <script src="/static/app.js?v=136" defer></script>
 </body>
 </html>

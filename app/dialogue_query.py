@@ -35,6 +35,7 @@ def query_dialogues(
     speaker_id: str | None,
     group_id: str | None,
     query: str,
+    strref: int | None = None,
     missing_only: bool,
     dubbing: str | None,
     hide_polish_audio: bool,
@@ -58,6 +59,8 @@ def query_dialogues(
         filtered, long_resref_only, voice_structure, missing_only, state,
         replacement_strrefs, excluded_strrefs, dependencies,
     )
+    if strref is not None:
+        filtered = [line for line in filtered if line["strref"] == strref]
     if query:
         filtered = _filter_query(filtered, query, state, background_tasks, dependencies)
     total = len(filtered)

@@ -16,7 +16,7 @@ API jest przeznaczone dla lokalnego interfejsu i narzędzi deweloperskich. Wszys
 | --- | --- |
 | `GET /api/summary` | Liczniki dialogów, postaci, audio, zatwierdzeń, zaznaczeń, braków tekstu i statystyki grup. `include_model_counts=false` pomija kosztowny katalog wersji audio; pełne liczniki zwraca `/api/audio/model-versions`. |
 | `GET /api/report` | Raport manifestu i konflikty StrRef/ResRef, jeśli raport jest dostępny. |
-| `GET /api/revoiced/coverage?scope=all&group=all&compatibility=all&page=1&page_size=50&q=` | Stronicowane porównanie EN2 PST Revoiced z TLK i manifestem. Grupa: `all`, `dialogue`, `restored_dialogue`, `examine`, `journal`, `quest`, `biography`, `bestiary`, `item`, `spell`, `other`, `unclassified`. Kategorie bez DLG zapisują się w stanie projektu. Wpisy zwracają adres EN2 audio i polskie nagrania przypisane do STRREF-u. |
+| `GET /api/revoiced/coverage?scope=all&group=all&compatibility=all&page=1&page_size=50&q=` | Stronicowane porównanie EN2 PST Revoiced z TLK i manifestem. Grupa: `all`, `dialogue`, `restored_dialogue`, `examine`, `journal`, `quest`, `biography`, `bestiary`, `item`, `spell`, `other`, `unclassified`. Kategorie bez DLG zapisują się w stanie projektu. `polish_audio` zawiera próbki EN2 oraz aktywne nagrania biblioteki projektu dopasowane po STRREF-ie, z osobnym `source_kind` i adresem do odsłuchu. |
 | `GET /api/revoiced/{strref}/audio` | Odtwarza sprawdzony plik WAV EN2 dla wpisu STRREF. |
 | `POST /api/revoiced/{strref}/category` | Ustawia kategorię wpisu bez DLG. JSON: `{"category":"journal"}`. |
 | `POST /api/revoiced/{strref}/polish-audio` | Generuje i zapisuje polskie audio pod STRREF-em, używając wybranego profilu głosu i silnika. JSON: `{"speaker_id":"dakkon","text":"Polski tekst"}`. Zwrócony plik trafia do listy próbek głosu i jest odtwarzany z raportu EN2. |
@@ -68,7 +68,7 @@ Katalog lokalny obejmuje także warianty Drama 3. Wybór silnika przyjmuje ident
 | `GET /api/characters/localized-names` | — | Zwraca dostępne polskie nazwy postaci z lokalnego TLK. |
 | `GET /api/characters/roster` | — | Lekka obsada z licznikami i krótkim statusem próbki; pomija szczegóły profili i próbki, więc nadaje się do startowego widoku. |
 | `GET /api/characters/roster/progress` | — | Strumieniowa wersja lekkiej obsady z postępem budowania indeksu statusów audio. |
-| `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Stronicowana lista dialogów. `audio_status` to `review` albo `approved`; `page_size` 1–100 (domyślnie 35). Odpowiedź zawiera `items`, `total`, `pages` i bieżące parametry strony. |
+| `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Stronicowana lista dialogów. `q=STRREF 5` lub `q=5` dopasowuje dokładny STRREF. `audio_status` to `review` albo `approved`; `page_size` 1–100 (domyślnie 35). Odpowiedź zawiera `items`, `total`, `pages` i bieżące parametry strony. |
 | `PUT /api/dialogues/{line_id}/translation` | `{"text":"..."}` lub `{"excluded":true}` | Zapisuje tekst roboczy dla StrRefu albo wyklucza/przywraca go w paczce. Tekst ma maksymalnie 4000 znaków i nie może być pusty ani placeholderem. |
 | `PUT /api/selection` | `{"ids":["..."],"selected":true}` lub `{"speaker_id":"dakkon","selected":true}` | Zaznacza/odznacza wskazane kwestie albo kwalifikujące się kwestie postaci. Zwraca liczbę zaznaczeń, pominięte pozycje i podsumowanie postaci. |
 | `PUT /api/selection/without-audio` | Filtry dialogów: `speaker_id`, `group_id`, `q`, `missing_only`, `long_resref_only`, `audio_status` | Zaznacza pasujące kwestie bez polskiego audio. Zakres odpowiada filtrom interfejsu. |
@@ -205,7 +205,7 @@ Dozwolone stany zadania obejmują `queued`, `running`, `cancelling` oraz stany k
 
 | Metoda i ścieżka | Zastosowanie |
 | --- | --- |
-| `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. `audio_source` wybiera źródło audio, a `include_weidu_exe` określa, czy wymagany jest lokalny WeiDU i zbudowany graficzny launcher. |
+| `GET /api/package/readiness` | Zwraca `ready`, liczniki włączonych/wykluczonych kwestii i kody blokad. Dla pełnego zakresu zwraca też `revoiced_included`, `revoiced_read_aloud` i `native_runtime_included` dla zatwierdzonych wpisów EN2. Komponent odczytu blokuje budowę, gdy runtime lub jego informacje GPL/source nie są przygotowane. `audio_source` wybiera źródło audio, a `include_weidu_exe` określa, czy wymagany jest lokalny WeiDU i zbudowany graficzny launcher. |
 | `GET /api/package/readiness/progress` | Strumieniowo zwraca postęp sprawdzania gotowości dla wybranego źródła audio i ustawienia instalatora. |
 | `GET /api/package/releases` | Zwraca historię pełnych wydań i aktualizacji wraz ze stanem ZIP-a, manifestu oraz obecności plików zadeklarowanych w manifeście. |
 | `DELETE /api/package/releases/{release_id}` | Usuwa wpis historii oraz wygenerowane archiwum ZIP tego wydania. Wymaga potwierdzenia w interfejsie; ogranicza nazwę archiwum do zarządzanego folderu paczek. |

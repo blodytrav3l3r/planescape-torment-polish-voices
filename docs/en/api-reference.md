@@ -16,7 +16,7 @@ The API serves the local interface and development tools. Examples assume the se
 | --- | --- |
 | `GET /api/summary` | Dialogue, character, audio, approval, selection, missing-text and group counts. `include_model_counts=false` skips the expensive model-version catalog; fetch full counts from `/api/audio/model-versions`. |
 | `GET /api/report` | Manifest report and StrRef/ResRef conflicts, when available. |
-| `GET /api/revoiced/coverage?scope=all&group=all&compatibility=all&page=1&page_size=50&q=` | Paginated PST Revoiced EN2 comparison against the TLKs and project manifest. Group: `all`, `dialogue`, `restored_dialogue`, `examine`, `journal`, `quest`, `biography`, `bestiary`, `item`, `spell`, `other`, `unclassified`. Categories for entries outside DLG are saved in project state. Entries include the EN2 audio URL and Polish recordings attached to the STRREF. |
+| `GET /api/revoiced/coverage?scope=all&group=all&compatibility=all&page=1&page_size=50&q=` | Paginated PST Revoiced EN2 comparison against the TLKs and project manifest. Group: `all`, `dialogue`, `restored_dialogue`, `examine`, `journal`, `quest`, `biography`, `bestiary`, `item`, `spell`, `other`, `unclassified`. Categories for entries outside DLG are saved in project state. `polish_audio` contains EN2 samples and active project library recordings matched by STRREF, with a `source_kind` and playback URL. |
 | `GET /api/revoiced/{strref}/audio` | Plays the validated EN2 WAV file for a STRREF entry. |
 | `POST /api/revoiced/{strref}/category` | Sets the category for an entry outside DLG. JSON: `{"category":"journal"}`. |
 | `POST /api/revoiced/{strref}/polish-audio` | Generates Polish audio under the STRREF using the selected voice profile and engine. JSON: `{"speaker_id":"dakkon","text":"Polish text"}`. The file is added to the voice sample list and can be previewed from the EN2 report. |
@@ -66,7 +66,7 @@ The API serves the local interface and development tools. Examples assume the se
 | `GET /api/characters/localized-names` | — | Available Polish character names from the local TLK. |
 | `GET /api/characters/roster` | — | Lightweight roster with counts and a short reference status; omits profile details and samples for faster startup views. |
 | `GET /api/characters/roster/progress` | — | Streaming lightweight roster endpoint with progress while the audio status index is built. |
-| `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Paginated dialogues. Audio status is review or approved. Page size is 1–100, default 35. Returns items, total and pages. |
+| `GET /api/dialogues` | `speaker_id`, `group_id`, `q`, `missing_only`, `hide_polish_audio`, `long_resref_only`, `audio_status`, `page`, `page_size` | Paginated dialogues. `q=STRREF 5` or `q=5` matches the exact STRREF. Audio status is review or approved. Page size is 1–100, default 35. Returns items, total and pages. |
 | `PUT /api/dialogues/{line_id}/translation` | `{"text":"..."}` or `{"excluded":true}` | Saves text for the StrRef or excludes/restores it in the package. Text must be nonempty, not a placeholder, and at most 4000 characters. |
 | `PUT /api/dialogues/{line_id}/acting-direction` | `segment_index`, `intent`, `delivery`, optional `custom_instruction` | Saves performance direction for a dialogue segment. |
 | `PUT /api/selection` | `{"ids":["..."],"selected":true}` or `{"speaker_id":"dakkon","selected":true}` | Selects or deselects individual lines or eligible lines for a character. Returns selection counts and skipped items. |
@@ -193,7 +193,7 @@ States include queued, running, cancelling, completed, completed_with_errors, fa
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/package/readiness` | Returns readiness, included/excluded counts and blocker codes. `audio_source` selects audio; `include_weidu_exe` controls whether local WeiDU and the built graphical launcher are required. |
+| `GET /api/package/readiness` | Returns readiness, included/excluded counts and blocker codes. For the full scope it also returns `revoiced_included`, `revoiced_read_aloud` and `native_runtime_included` for approved EN2 entries. Read-aloud blocks packaging when the runtime or its GPL/source notices are not staged. `audio_source` selects audio; `include_weidu_exe` controls whether local WeiDU and the built graphical launcher are required. |
 | `GET /api/package/readiness/progress` | Streams readiness progress for the selected audio source and installer option. |
 | `GET /api/package/releases` | Local full-release and update history, including ZIP, manifest and manifest-declared file availability status. |
 | `DELETE /api/package/releases/{release_id}` | Removes a release history entry and its generated ZIP archive. The UI asks for confirmation; archive names are restricted to the managed package folder. |

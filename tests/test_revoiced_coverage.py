@@ -105,6 +105,263 @@ def test_revoiced_coverage_endpoint_filters_by_group(monkeypatch):
     assert [item["strref"] for item in response.json()["items"]] == [2]
 
 
+def test_revoiced_coverage_filters_by_voice_use(monkeypatch):
+    monkeypatch.setattr(server, "state_snapshot", lambda: {"revoiced_categories": {"2": "examine", "3": "other"}})
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [
+            {"strref": 1, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["DTEST"]},
+            {"strref": 2, "source": "revoiced", "scope": "read_aloud_candidate"},
+            {"strref": 3, "source": "revoiced", "scope": "read_aloud_candidate"},
+            {"strref": 4, "source": "revoiced", "scope": "read_aloud_candidate"},
+        ],
+        "summary": {},
+    })
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/revoiced/coverage?voice_use=read_aloud")
+
+    assert response.status_code == 200
+    assert [item["strref"] for item in response.json()["items"]] == [2]
+
+
+def test_revoiced_selectable_filters_by_voice_use(monkeypatch):
+    monkeypatch.setattr(server, "state_snapshot", lambda: {"revoiced_categories": {"2": "examine", "3": "other"}})
+    monkeypatch.setattr(server, "audio_library_audio_index", lambda: [])
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [
+            {"strref": 1, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["DTEST"], "polish_text": "Cześć", "game_english_text": "Hello"},
+            {"strref": 2, "source": "revoiced", "scope": "read_aloud_candidate", "polish_text": "Opis", "game_english_text": "Description"},
+            {"strref": 3, "source": "revoiced", "scope": "read_aloud_candidate", "polish_text": "Inny", "game_english_text": "Other"},
+        ],
+        "summary": {},
+    })
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/revoiced/coverage/selectable?voice_use=read_aloud")
+
+    assert response.status_code == 200
+    assert [item["strref"] for item in response.json()["items"]] == [2]
+
+
+def test_revoiced_coverage_filters_by_quote_structure(monkeypatch):
+    monkeypatch.setattr(server, "state_snapshot", lambda: {})
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [
+            {"strref": 1, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["DTEST"], "polish_text": "Powiedział: „Idziemy.”"},
+            {"strref": 2, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["DTEST"], "polish_text": "„Idziemy.”"},
+            {"strref": 3, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["DTEST"], "polish_text": "Idziemy."},
+        ],
+        "summary": {},
+    })
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/revoiced/coverage?quote_structure=mixed")
+
+    assert response.status_code == 200
+    assert [item["strref"] for item in response.json()["items"]] == [1]
+
+
+def test_revoiced_selectable_filters_by_quote_structure(monkeypatch):
+    monkeypatch.setattr(server, "state_snapshot", lambda: {})
+    monkeypatch.setattr(server, "audio_library_audio_index", lambda: [])
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [
+            {"strref": 1, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["DTEST"], "polish_text": "Powiedział: „Idziemy.”", "game_english_text": "He said walk."},
+            {"strref": 2, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["DTEST"], "polish_text": "„Idziemy.”", "game_english_text": "Walk."},
+        ],
+        "summary": {},
+    })
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/revoiced/coverage/selectable?quote_structure=mixed")
+
+    assert response.status_code == 200
+    assert [item["strref"] for item in response.json()["items"]] == [1]
+
+
+def test_revoiced_coverage_filters_by_dlg_resource(monkeypatch):
+    monkeypatch.setattr(server, "state_snapshot", lambda: {})
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [
+            {"strref": 1, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["GFSUPE"]},
+            {"strref": 2, "source": "revoiced", "scope": "dialogue", "dialog_resources": ["DMARKET"]},
+        ],
+        "summary": {},
+    })
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/revoiced/coverage?dialog_resource=GFSUPE")
+
+    assert response.status_code == 200
+    assert [item["strref"] for item in response.json()["items"]] == [1]
+    assert response.json()["dialog_groups"] == [{"resource": "DMARKET", "count": 1}, {"resource": "GFSUPE", "count": 1}]
+
+
+def test_revoiced_voice_route_persists_selected_profile(monkeypatch):
+    state = {"voice_profiles": {}, "voice_samples": {}}
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {"items": [{"source": "revoiced", "strref": 2844}]})
+    monkeypatch.setattr(server, "state_snapshot", lambda: state)
+    monkeypatch.setattr(server, "update_state", lambda update: state.update(update(state)))
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.post("/api/revoiced/2844/voice-route", headers={"Origin": "http://127.0.0.1:8765"}, json={"speaker_id": "dakkon"})
+
+    assert response.status_code == 200
+    assert state["revoiced_voice_routes"]["2844"] == "dakkon"
+
+
+def test_revoiced_speech_segments_route_only_quoted_text_to_selected_voice():
+    segments = server.revoiced_speech_segments('Narrator mówi: „Witaj, przyjacielu.” I odchodzi.', "morte")
+
+    assert segments == [
+        {"speaker_id": "narrator", "text": "Narrator mówi:"},
+        {"speaker_id": "morte", "text": "Witaj, przyjacielu."},
+        {"speaker_id": "narrator", "text": "I odchodzi."},
+    ]
+
+
+def test_trim_accepts_a_generated_library_audio_as_voice_sample(monkeypatch, tmp_path):
+    import soundfile as sf
+    import numpy as np
+
+    generated_root = tmp_path / "generated"
+    source_path = generated_root / "voices" / "sample.wav"
+    source_path.parent.mkdir(parents=True)
+    sf.write(source_path, np.zeros(24000, dtype=np.float32), 24000)
+    state = {
+        "voice_profiles": {"dakkon": {"kind": "upload", "filename": "reference.wav", "controls": {}}},
+        "voice_samples": {},
+    }
+    line = {"id": "library-line", "speaker_id": "dakkon", "speaker_name": "Dak'kon", "original_audio": "audio/companions/DA00001V.WAV"}
+    monkeypatch.setattr(server, "GENERATED_DIR", generated_root)
+    monkeypatch.setattr(server, "VOICE_DIR", tmp_path / "voice-references")
+    monkeypatch.setattr(server, "state_snapshot", lambda: state)
+    monkeypatch.setattr(server, "update_state", lambda update: state.update(update(state)))
+    monkeypatch.setattr(server, "profile_reference", lambda _speaker_id, _state: (state["voice_profiles"]["dakkon"], None, ""))
+    monkeypatch.setattr(server, "audio_library_audio_index", lambda: [(line, None, source_path)])
+    monkeypatch.setattr(server, "voice_profile_view", lambda _speaker_id: {"speaker_id": "dakkon", "voice_reference": state["voice_profiles"]["dakkon"]})
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.post("/api/voices/dakkon/trim", headers={"Origin": "http://127.0.0.1:8765"}, json={
+        "source_audio_id": "library-line", "start_seconds": 0, "end_seconds": 1,
+        "transcript": "Krótka próbka.",
+    })
+
+    assert response.status_code == 200
+    assert state["voice_profiles"]["dakkon"]["trim_accepted_by_user"] is True
+    assert state["voice_profiles"]["dakkon"]["source_line_id"] == "library-line"
+
+
+def test_revoiced_coverage_finds_audio_by_matching_english_and_polish_text(monkeypatch):
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [{
+            "source": "revoiced",
+            "strref": 427,
+            "scope": "dialogue",
+            "category": "dialogue",
+            "source_english_text": "Dhall is in the receiving room in the northwest corner.",
+            "game_english_text": "Dhall is in the receiving room in the northwest corner.",
+            "polish_text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }],
+        "summary": {},
+    })
+    monkeypatch.setattr(server, "state_snapshot", lambda: {
+        "voice_samples": {"morte": [{
+            "id": "stale-sample", "revoiced_strref": 427,
+            "purpose": "revoiced-polish", "text": "Different Polish line.",
+        }]},
+        "approved_ids": [], "polish_text_overrides": {},
+    })
+    monkeypatch.setattr(server, "audio_library_audio_index", lambda: [
+        ({
+            "id": "matching-audio", "strref": 900, "resref": "MO900V",
+            "speaker_id": "morte", "speaker_name": "Morte", "engine_id": "drama3-w4a8",
+            "english_text": "Dhall is in the receiving room in the northwest corner.",
+            "polish_text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }, {}, server.ROOT / "matching.wav"),
+        ({
+            "id": "wrong-same-strref", "strref": 427, "resref": "PN0001AB",
+            "speaker_id": "narrator", "speaker_name": "Narrator", "engine_id": "drama3-w4a8",
+            "english_text": "Different English line.",
+            "polish_text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }, {}, server.ROOT / "wrong.wav"),
+    ])
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    response = client.get("/api/revoiced/coverage?scope=dialogue")
+
+    assert response.status_code == 200
+    audio = response.json()["items"][0]["polish_audio"]
+    assert [sample["id"] for sample in audio] == ["matching-audio"]
+    assert audio[0]["source_strref"] == 900
+    assert audio[0]["source_resref"] == "MO900V"
+
+    without_audio = client.get("/api/revoiced/coverage?scope=dialogue&audio_status=missing")
+    with_audio = client.get("/api/revoiced/coverage?scope=dialogue&audio_status=has_audio")
+
+    assert without_audio.json()["total"] == 0
+    assert [item["strref"] for item in with_audio.json()["items"]] == [427]
+
+
+def test_revoiced_selectable_filter_uses_project_audio_text_matches(monkeypatch):
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [{
+            "source": "revoiced", "strref": 427, "scope": "dialogue",
+            "dialog_resources": ["DTEST"], "category": "dialogue",
+            "game_english_text": "Dhall is in the receiving room.",
+            "polish_text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }],
+        "summary": {},
+    })
+    monkeypatch.setattr(server, "state_snapshot", lambda: {
+        "voice_samples": {}, "approved_ids": [], "polish_text_overrides": {},
+    })
+    monkeypatch.setattr(server, "audio_library_audio_index", lambda: [
+        ({
+            "id": "matching-audio", "strref": 900, "speaker_id": "morte",
+            "english_text": "Dhall is in the receiving room.",
+            "polish_text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }, {}, server.ROOT / "matching.wav"),
+    ])
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    missing = client.get("/api/revoiced/coverage/selectable?audio_status=missing")
+    with_audio = client.get("/api/revoiced/coverage/selectable?audio_status=has_audio")
+
+    assert missing.json()["items"] == []
+    assert [item["strref"] for item in with_audio.json()["items"]] == [427]
+
+
+def test_revoiced_selectable_filter_ignores_missing_voice_sample_file(monkeypatch, tmp_path):
+    sample_id = "a" * 32
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path)
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [{
+            "source": "revoiced", "strref": 427, "scope": "dialogue",
+            "dialog_resources": ["DTEST"], "category": "dialogue",
+            "game_english_text": "Dhall is in the receiving room.",
+            "polish_text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }],
+        "summary": {},
+    })
+    monkeypatch.setattr(server, "state_snapshot", lambda: {
+        "voice_samples": {"morte": [{
+            "id": sample_id, "revoiced_strref": 427,
+            "purpose": "revoiced-polish", "text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }]},
+        "approved_ids": [], "polish_text_overrides": {},
+    })
+    monkeypatch.setattr(server, "audio_library_audio_index", lambda: [])
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    missing = client.get("/api/revoiced/coverage/selectable?audio_status=missing")
+    coverage = client.get("/api/revoiced/coverage?audio_status=missing")
+
+    assert [item["strref"] for item in missing.json()["items"]] == [427]
+    assert coverage.json()["total"] == 1
+    assert coverage.json()["items"][0]["polish_audio"] == []
+
+
 def test_revoiced_english_audio_is_served_from_catalog_resref(monkeypatch, tmp_path):
     audio_root = tmp_path / "audio"
     audio_root.mkdir()

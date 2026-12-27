@@ -15,7 +15,7 @@
 3. Użytkownik ustawia głos docelowy. Wartość domyślna wynika z kategorii, ale jest widoczna i możliwa do zmiany.
 4. Generowanie partii tworzy wersje audio z postępem, możliwością przerwania i wznowienia.
 5. Nagrania trafiają do wspólnego przeglądu, gdzie można odsłuchać, poprawić tekst, zatwierdzić lub wygenerować ponownie.
-6. Budowanie moda pokazuje osobno liczbę dialogów, odpowiedzi Bezimiennego i tekstów dodatkowych oraz wyjaśnia, które typy wymagają hooka PST:EE Forever.
+6. Budowanie moda pokazuje osobno liczbę dialogów, odpowiedzi Bezimiennego i tekstów dodatkowych oraz wyjaśnia, że komponent odczytu EN2 dołącza własny runtime.
 
 ## Model treści
 
@@ -31,8 +31,9 @@ Wspólna kolejka powinna obsłużyć dialog NPC, odpowiedź Bezimiennego i treś
 - Kolejka generuje próbki sekwencyjnie, pokazuje licznik i pozwala zatrzymać pracę po zakończeniu bieżącego wpisu. W czasie partii głos jest stały.
 - Generowanie blokuje wpis poza DLG bez kategorii oraz wpis bez polskiego tekstu. Masowe zaznaczanie całego filtra pomija takie wpisy i pokazuje ich licznik.
 - Przy odświeżaniu widoku próbki są indeksowane raz po STRREF, a sprawdzanie czy STRREF należy do EN2 używa indeksu dołączonego do cache raportu. Usuwa to powtarzane przeszukiwanie całej listy wpisów i próbek.
-- Próbkę EN2 można osobno zatwierdzić do eksportu. Pełna paczka może dodać dodatkowy komponent dla zatwierdzonych wpisów, które mają powiązanie z DLG, zgodny angielski tekst gry i nie kolidują z już eksportowanymi STRREF-ami.
-- Wpisy dziennika, zadań i opisów nadal nie trafiają do paczki: sama kategoria nie potwierdza mechanizmu odtwarzania na tych ekranach. Potrzebują osobnego audytu i sprawdzonego hooka gry.
+- Próbkę EN2 można osobno zatwierdzić do eksportu. Pełna paczka dodaje osobne komponenty dla zgodnych, zatwierdzonych dialogów oraz ręcznie sklasyfikowanych wpisów odczytu.
+- Dziennik, zadania, examine, biografie, bestiariusz, przedmioty i czary są dołączane jako opcjonalny komponent audio oraz runtime PST:EE Forever GPL-2.0-or-later; osobna instalacja Forever nie jest potrzebna.
+- Budowa używa istniejącego, aktualnego OGG, gdy jego nagłówek jest poprawny i plik nie jest starszy od aktywnego źródła; bez takiego OGG używa aktywnego WAV/FLAC i konwertuje go do formatu gry.
 
 To jest warstwa przygotowania i generowania. Etap wspólnego magazynu, przeglądu, zatwierdzania i eksportu pozostaje do wykonania.
 
@@ -52,8 +53,8 @@ To jest warstwa przygotowania i generowania. Etap wspólnego magazynu, przegląd
 ### Etap 3 — odtwarzanie i eksport
 
 - Najpierw obsłużyć typy, dla których istnieje potwierdzony punkt odtwarzania w grze.
-- Dla dziennika, zadań i opisów wykazać, czy wystarczy przypisanie audio do TLK, czy wymagany jest hook PST:EE Forever.
-- W paczce pokazywać osobne podsumowania i nie raportować pozycji jako gotowych, jeśli gra nie ma mechanizmu ich odtworzenia.
+- Wykonać instalację na wspieranym PST:EE 3.2.2.0 x64 i sprawdzić w grze komponent read-aloud, głośność, przerywanie wypowiedzi i zgodność z innymi loaderami.
+- Nie klasyfikować wpisów poza DLG automatycznie; wymagaj ręcznej kategorii przed eksportem.
 
 ### Etap 4 — uproszczenie interfejsu i kodu
 

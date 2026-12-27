@@ -15,7 +15,20 @@ The README attributes dialogue voice files to the separate PST Revoiced EE mod. 
 
 ## Recommendation
 
-Use the project as a behavior reference if we later add in-game playback for journal, quest, examine, or description text. For Nameless One and NPC dialogue, continue treating the separate voice assets and our StrRef/ResRef pipeline as the relevant source. Before borrowing code, inspect the specific audio hooks and verify compatibility with the GPL-2.0 license and our distribution model. [Repository license](https://github.com/b5635/pst-ee-forever/blob/main/COPYING)
+The package builder creates an optional WeiDU component for approved, manually classified EN2 journal, quest, examine, biography, bestiary, item and spell audio. The upstream runtime resolves those screen recordings directly as `VT<decimal STRREF>.WAV` from `override`; they do not use `VV<STRREF>` or TLK `STRING_SET`. The builder now exports the read-aloud group with those exact names.
+
+The user has authorized replacing the separate PST:EE Forever installation with an integrated solution and permits reusing the required source. The runtime is pinned to commit [`aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e`](https://github.com/b5635/pst-ee-forever/tree/aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e). The upstream repository is GPL-2.0-or-later. The package carries the full license text, a notice identifying the separately licensed runtime, a compressed archive of the complete corresponding source, and the exact source commit link. The root repository records the upstream path in `.gitmodules`; runtime binaries are built locally and are not checked into the app source.
+
+The full release path packages the unmodified x64 runtime with a voice-only config, language strings and the WeiDU audio component. The launcher checks the exact supported executable SHA-256 before making changes, copies the runtime only when the read-aloud component is selected, backs up overwritten loader/config files, and restores them on uninstall. Runtime copy and WeiDU failures roll back the files changed by the attempt. The build script accepts only the pinned upstream commit and stages the complete source archive with the license notices. A pre-existing `version.dll` is preserved for restore, but another loader may conflict while this runtime is active. The app readiness endpoint blocks a read-aloud build unless the runtime and license/source notices are staged.
+
+This cannot be implemented as only a label or WeiDU audio mapping: `src/modules/voice/text_voice.cpp` installs native engine/Lua bridges and a dynamic UI.MENU transform; `text_voice_lua.cpp` resolves the exact displayed entry; and `narration.cpp` manages sound channels, interruption and resume. The upstream README documents an MSVC 2019 x64/CMake build and PST:EE 3.2.2.0 compatibility. [Upstream source](https://github.com/b5635/pst-ee-forever/tree/main/src/modules/voice), [build and compatibility notes](https://github.com/b5635/pst-ee-forever#installing)
+
+## Local implementation status and limitations
+
+- The pinned source builds successfully in this workspace as `version.dll` and `pst_forever.dll`; the staged runtime currently contains 17 files, about 6.1 MB, including language strings and GPL notices.
+- The launcher is designed to reject unsupported `Torment.exe` hashes before starting WeiDU when the read-aloud component is selected.
+- The previously referenced game path `L:\\GRY\\steamapps\\common\\Project P` does not currently expose a loose `UI.MENU`; it is not a suitable source for live menu compatibility checks.
+- A live installation and in-game check have not yet been performed. Runtime startup, menu patches, audio interruption and Windows loader coexistence therefore still need verification in PST:EE 3.2.2.0 x64 before calling the behavior confirmed.
 
 ## Local comparison status
 
@@ -29,7 +42,7 @@ The 15 shared English-text differences were checked against the installed Englis
 - STRREFs 49647, 49659, 49670, 49681, 49686, 49690, 49710, 49712, 49718, 49720, 49722, 49724, and 49729: the installed English TLK and our source name Ratbone; EN2 names Carver. These DLG entries are associated with `DCARVER` and `DR_BONE`, so this is a character/source mismatch that should remain flagged.
 - STRREF 64883: the installed English TLK and our source point northwest; EN2 points southeast. Keep this line flagged for manual review.
 
-The comparison view now shows each source, installed English and Polish TLK text, project variants, DLG refs, and match status. The manifest stores a complete STRREF-to-DLG index so the view can distinguish installed dialogue from entries with no current DLG reference. Exact read-aloud subcategories still need the PST:EE Forever scope data or verified resource mappings; audio can only play in those game contexts when PST:EE Forever's hooks are installed.
+The comparison view shows each source, installed English and Polish TLK text, project variants, DLG refs, and match status. The manifest stores a complete STRREF-to-DLG index so the view can distinguish installed dialogue from entries with no current DLG reference. For entries without DLG refs, export depends on the user's explicit category assignment; the builder does not guess whether an unclassified TLK string is a journal or another screen.
 
 ## Dialogue speaker and STRREF patch audit
 

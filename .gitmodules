@@ -1,0 +1,3 @@
+[submodule "vendor/pst-ee-forever"]
+	path = vendor/pst-ee-forever
+	url = https://github.com/b5635/pst-ee-forever.git
