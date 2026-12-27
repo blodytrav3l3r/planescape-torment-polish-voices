@@ -19,6 +19,8 @@
 
 ## Badania i plany
 
+- [Jeden katalog kwestii gry — audyt EN/PL, projekt interfejsu i kolejność zmian](plan-wspolny-katalog-gry.md)
+
 Dokumenty `plan-*`, `voice-*-plan`, `voice-performance-plan` oraz `research-*` opisują decyzje, hipotezy i stan w chwili ich sporządzenia. Plany mogą zawierać niezrealizowane etapy. Bieżące zachowanie opisują instrukcja aplikacji i referencja API.
 
 - [Analiza projektu](research-planescape-torment-ai-voices.md)
