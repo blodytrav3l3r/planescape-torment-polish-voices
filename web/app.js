@@ -9015,6 +9015,7 @@ function setDialogueSource(source) {
   byId("sigilCatalogView").hidden = !isSigil;
   byId("rosterPanel").classList.toggle("sigil-mode", isSigil);
   byId("sigilCatalogSidebar").hidden = !isSigil;
+  if (isSigil) renderSigilCatalogActiveView();
   syncSigilHybridBrowserMount();
   syncSigilEn2BrowserMount();
   document.querySelectorAll("[data-dialogue-source]").forEach((button) => {
@@ -9052,6 +9053,7 @@ function openMissingSigilCatalogForCurrentSpeaker() {
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
+  renderSigilCatalogActiveView();
   renderSigilCharacters();
   renderSigilGameNpcRoster();
   setDialogueSource("sigil");
@@ -9123,6 +9125,7 @@ async function loadSigilCatalog() {
 
 function renderSigilCatalog(result) {
   const summary = result.summary && Object.keys(result.summary).length ? result.summary : ui.sigilCatalogSummary;
+  renderSigilCatalogActiveView();
   const itemDescriptionStrrefs = Number(summary.item_description_strrefs || 0);
   byId("sigilCatalogGameRoot").textContent = result.game_root ? `Lokalizacja gry: ${result.game_root}` : "Wskaż lokalizację gry w ustawieniach przed budową katalogu.";
   const runtimeNotice = byId("sigilQuestRuntimeNotice");
@@ -9288,6 +9291,20 @@ function renderSigilCatalog(result) {
     button.disabled = hybridSelectionInvalid;
     button.title = hybridCount > 250 ? "Kolejka przyjmuje maksymalnie 250 kwestii w jednej partii." : "";
   });
+}
+
+function renderSigilCatalogActiveView() {
+  const category = byId("sigilCatalogCategory").value || "all";
+  const categoryButton = [...document.querySelectorAll("[data-sigil-category]")]
+    .find((button) => button.dataset.sigilCategory === category);
+  byId("sigilCatalogActiveCategory").textContent = categoryButton?.querySelector(".sigil-category-name")?.textContent.trim() || "Wszystkie wpisy";
+  const selectedCharacter = ui.sigilCatalogCharacters.find((character) => character.speaker_id === ui.sigilCatalogSpeakerId);
+  const details = [];
+  if (selectedCharacter) details.push(`Postać: ${selectedCharacter.speaker_name}`);
+  if (ui.sigilGameNpcDialog) details.push(`Dialog gry: ${ui.sigilGameNpcDialog}`);
+  const scope = byId("sigilCatalogActiveScope");
+  scope.textContent = details.join(" · ");
+  scope.hidden = details.length === 0;
 }
 
 function bindSigilManagedLineSynthesisControls(list) {
@@ -9826,6 +9843,7 @@ byId("sigilCharacterList").addEventListener("click", (event) => {
   const button = event.target.closest("[data-sigil-speaker]");
   if (!button) return;
   updateUiState({ sigilCatalogSpeakerId: button.dataset.sigilSpeaker || "", sigilCatalogPage: 0 });
+  renderSigilCatalogActiveView();
   renderSigilCharacters();
   loadSigilCatalog().catch((error) => showToast(error.message, true));
 });
@@ -9860,6 +9878,7 @@ byId("sigilCatalogCategory").addEventListener("change", () => {
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
+  renderSigilCatalogActiveView();
   loadSigilCatalog().catch((error) => showToast(error.message, true));
 });
 document.querySelectorAll("[data-sigil-category]").forEach((button) => button.addEventListener("click", () => {

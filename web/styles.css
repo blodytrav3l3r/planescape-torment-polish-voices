@@ -795,6 +795,11 @@ select::-ms-expand{display:none}
 .sigil-game-npc-voice-links{display:flex;flex-wrap:wrap;gap:4px;padding:0 4px 4px}
 .sigil-game-npc-voice-links .button{min-height:26px;padding:4px 7px;font-size:8px}
 .sigil-catalog-summary small{color:var(--muted);font:8px/1.35 var(--mono);overflow-wrap:anywhere}
+.sigil-catalog-active-view{display:flex;align-items:center;gap:12px;min-width:0;margin:10px 0;padding:10px 12px;border:1px solid var(--line);border-left:3px solid var(--gold);border-radius:5px;background:var(--panel)}
+.sigil-catalog-active-view>.label{flex:none;color:var(--muted);font-size:9px}
+.sigil-catalog-active-view>strong{min-width:0;color:var(--text);font:600 14px var(--serif);overflow-wrap:anywhere}
+.sigil-catalog-active-view>small{min-width:0;margin-left:auto;color:var(--gold);font:10px var(--mono);overflow-wrap:anywhere}
+.sigil-catalog-active-view>small[hidden]{display:none}
 .sigil-runtime-notice{margin:8px 0 16px;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--gold);border-radius:5px;background:var(--panel);color:var(--soft);font-size:11px;line-height:1.55}
 .sigil-runtime-notice[hidden]{display:none}
 .sigil-catalog-speakers{display:flex;gap:8px;flex-wrap:wrap}
@@ -845,6 +850,6 @@ select::-ms-expand{display:none}
 .sigil-hybrid-management .hybrid-queue-panel{margin:0}
 @media(max-width:560px){.sigil-source-detail-grid{grid-template-columns:1fr}.sigil-managed-actions .button{flex:1 1 135px;white-space:normal}.sigil-acting-fields{grid-template-columns:1fr}.sigil-acting-fields .sigil-acting-custom,.sigil-acting-fields small{grid-column:auto}}
 @media(max-width:900px){.sigil-catalog-tools{grid-template-columns:repeat(2,minmax(0,1fr))}.sigil-catalog-tools .search-field{grid-column:1/-1}}
-@media(max-width:760px){.roster.sigil-mode{position:static;max-height:none;overflow:visible}.sigil-catalog-tools{grid-template-columns:1fr}.sigil-catalog-tools .search-field{grid-column:auto}.sigil-catalog-bulk{align-items:stretch}.sigil-catalog-bulk .button{flex:1 1 150px;min-height:36px;white-space:normal}.sigil-catalog-bulk>span:last-child{width:100%;margin-left:0}}
+@media(max-width:760px){.roster.sigil-mode{position:static;max-height:none;overflow:visible}.sigil-catalog-tools{grid-template-columns:1fr}.sigil-catalog-tools .search-field{grid-column:auto}.sigil-catalog-bulk{align-items:stretch}.sigil-catalog-bulk .button{flex:1 1 150px;min-height:36px;white-space:normal}.sigil-catalog-bulk>span:last-child{width:100%;margin-left:0}.sigil-catalog-active-view{align-items:flex-start;flex-direction:column;gap:5px}.sigil-catalog-active-view>small{margin-left:0}}
 .progress-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}.progress-foot span{min-width:0;line-height:1.4}
 .dialogue-buffer-status{flex-basis:100%;text-align:center;color:#839086;font:9px var(--mono);min-height:12px}

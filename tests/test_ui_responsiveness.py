@@ -448,6 +448,33 @@ def test_mod_build_uses_scope_and_sigil_category_tiles():
         browser.close()
 
 
+def test_sigil_catalog_shows_active_category_and_character_scope():
+    with playwright.sync_playwright() as runtime:
+        browser, page = open_studio(runtime)
+        page.evaluate("""() => {
+            byId('sigilCatalogView').hidden = false;
+            byId('sigilCatalogCategory').value = 'journal';
+            updateUiState({sigilCatalogCategory:'journal',sigilCatalogSpeakerId:'dakkon',
+              sigilCatalogCharacters:[{speaker_id:'dakkon',speaker_name:'Dakkon'}]});
+            renderSigilCatalog({ready:true,items:[],total:0,summary:{}});
+        }""")
+        activeView = page.locator("#sigilCatalogActiveView")
+        assert activeView.locator("strong").inner_text() == "Dziennik"
+        assert "Dakkon" in activeView.inner_text()
+        page.evaluate("""() => {
+            byId('sigilCatalogCategory').value = 'quest';
+            updateUiState({sigilCatalogCategory:'quest',sigilCatalogSpeakerId:''});
+            renderSigilCatalog({ready:true,items:[],total:0,summary:{}});
+        }""")
+        assert activeView.locator("strong").inner_text() == "Zadania"
+        assert "Dakkon" not in activeView.inner_text()
+        for width in (1341, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            dimensions = activeView.evaluate("element => [element.scrollWidth, element.clientWidth]")
+            assert dimensions[0] <= dimensions[1], dimensions
+        browser.close()
+
+
 def test_sigil_catalog_labels_and_shows_ui_menu_character_help_context():
     with playwright.sync_playwright() as runtime:
         browser, page = open_studio(runtime)
