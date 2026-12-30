@@ -3485,7 +3485,7 @@ async function refreshPackageReadiness(onProgress) {
     const candidates = Number(category.candidates || 0);
     const state = candidates === 0 ? "empty" : ready === candidates ? "ready" : ready > 0 ? "partial" : "missing";
     const label = localizedText(rawLabel);
-    return `<div class="package-runtime-category" data-state="${state}"><span>${escapeHtml(label)}</span><strong>${formatNumber(ready)} / ${formatNumber(candidates)}</strong><small>gotowe / wpisy</small></div>`;
+    return `<div class="package-runtime-category" data-state="${state}"><span>${escapeHtml(label)}</span><strong>${formatNumber(ready)} / ${formatNumber(candidates)}</strong><small>gotowe / kandydaci</small></div>`;
   }).join("");
   const runtimeStatus = byId("packageRuntimeStatus");
   const runtimeInstallHint = byId("packageRuntimeInstallHint");
@@ -3512,7 +3512,8 @@ async function refreshPackageReadiness(onProgress) {
     + " (zaakceptowany odczyt: " + formatNumber(data.sigil_catalog_read_aloud || 0) + "/"
     + formatNumber(data.sigil_catalog_read_aloud_candidates || 0) + "; bez akceptacji: "
     + formatNumber(data.sigil_catalog_read_aloud_missing || 0) + ")"
-    + " · Teksty gry do odczytu (dziennik, umiejętności, opisy itd.): " + formatNumber(readAloudTotal);
+    + " · kandydaci do odczytu Sigil: " + formatNumber(data.sigil_catalog_read_aloud_candidates || 0)
+    + " · zatwierdzone nagrania odczytu EN2 + Sigil: " + formatNumber(readAloudTotal);
   const readAloudGapCopy = (data.sigil_catalog_read_aloud_missing || 0) > 0
     ? " W katalogu Sigil nie ma zaakceptowanego odczytu dla " + formatNumber(data.sigil_catalog_read_aloud_missing) + " wpisów."
     : "";
@@ -3531,7 +3532,7 @@ async function refreshPackageReadiness(onProgress) {
       + ". " + (includeWeiduExe ? "Można technicznie zbudować paczkę z graficznym instalatorem." : "Można technicznie zbudować paczkę bez EXE; README zawiera kroki instalacji.") + readAloudGapCopy
     : (packageScope === "full" ? fullPackageCoverageCopy : packageScope === "sigil" ? scopeCoverageCopy : (packageScope === "nameless" ? "Odpowiedzi Bezimiennego gotowe: " : "Do paczki: ") + formatNumber(data.included))
       + (["full", "sigil"].includes(packageScope) ? sigilCatalogPackageCopy : "")
-      + " · brak audio: " + formatNumber(data.missing_audio || data.sigil_catalog_read_aloud_missing || 0) + (packageScope === "full" ? " dialogów + " + formatNumber(data.nameless_missing_audio || 0) + " Bezimiennego" : "") + ". " + blockerText + readAloudGapCopy;
+      + " · brak audio: " + formatNumber(data.missing_audio ?? data.sigil_catalog_read_aloud_missing ?? 0) + (packageScope === "full" ? " dialogów + " + formatNumber(data.nameless_missing_audio || 0) + " Bezimiennego" : "") + ". " + blockerText + readAloudGapCopy;
   if (source !== "active" && data.missing_audio_strrefs?.length) {
     byId("packageReadiness").textContent += " STRREF: " + data.missing_audio_strrefs.join(", ") + (data.missing_audio > 50 ? "…" : "");
   }

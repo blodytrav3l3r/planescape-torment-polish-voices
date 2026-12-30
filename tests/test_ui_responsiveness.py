@@ -381,13 +381,28 @@ def test_package_readiness_shows_sigil_catalog_audio_counts():
         assert "teksty EN2: 4" in text
         assert "próbki katalogu Sigil: 3" in text
         assert "zaakceptowany odczyt: 2/5; bez akceptacji: 3" in text
-        assert "Teksty gry do odczytu (dziennik, umiejętności, opisy itd.): 3" in text
+        assert "kandydaci do odczytu Sigil: 5" in text
+        assert "zatwierdzone nagrania odczytu EN2 + Sigil: 3" in text
         assert "W katalogu Sigil nie ma zaakceptowanego odczytu dla 3 wpisów." in text
         categories = page.locator("#packageRuntimeCategories").inner_text()
         assert "Dziennik" in categories and "1 / 2" in categories
         assert "Zadania" in categories and "0 / 1" in categories
         assert "Oględziny" in categories and "1 / 1" in categories
         assert "Zaklęcia" in categories and "0 / 0" in categories
+        page.evaluate("""async () => {
+            api = async () => ({ready:false,included:12,silent:1,excluded:2,
+              dialogue_unique_strrefs:12,dialogue_project_lines:15,nameless_total:5,
+              nameless_included:5,nameless_missing_audio:0,revoiced_included:4,
+              revoiced_read_aloud:1,sigil_catalog_included:3,sigil_catalog_read_aloud:2,
+              sigil_catalog_read_aloud_candidates:5,sigil_catalog_read_aloud_missing:3,
+              missing_audio:0,missing_audio_strrefs:[],blockers:[
+                {code:'sigil_catalog_read_aloud_missing',count:3,message:'Brak zatwierdzonego odczytu Sigil.'}
+              ]});
+            await refreshPackageReadiness();
+        }""")
+        failureText = page.locator("#packageReadiness").inner_text()
+        assert "brak audio: 0 dialogów + 0 Bezimiennego" in failureText
+        assert "brak audio: 3 dialogów" not in failureText
         browser.close()
 
 
