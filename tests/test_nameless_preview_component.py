@@ -39,13 +39,39 @@ def test_playback_lua_maps_reply_audio_by_strref_not_duplicate_text():
     assert '[42] = "PN00002A"' in lua
     assert '[43] = "PN00002B"' in lua
     assert '[44] = "PN00002C"' in lua
-    assert 'pstNamelessSoundForStrref(dialogTable[row].marker)' in lua
+    assert 'pstNamelessSoundForStrref(dialogTable[index].marker)' in lua
     assert 'pstNamelessSoundForText' not in lua
     assert "Infinity_PlaySound(sound)" in lua
+    assert 'C:Eval(\'PlaySoundThroughVoice("' not in lua
     assert "function pstNamelessReplyClick(marker)" in lua
     assert "worldScreen:OnDialogReplyClick(marker)" in lua
+    assert lua.index("worldScreen:OnDialogReplyClick(marker)") < lua.index("pstNamelessPlayStrref(marker)")
     assert "return pstNamelessSounds[strref]" in lua
     assert "function pstNamelessPreviewPlay(row)" in lua
+
+
+def test_large_playback_map_is_split_into_small_lua_functions():
+    entries = [(ref, f"Kwestia {ref}") for ref in range(1200)]
+
+    lua = playback_lua(entries)
+
+    assert "local function pstLoadNamelessBlock1()" in lua
+    assert "local function pstLoadNamelessBlock2()" in lua
+    blocks = lua.split("local function pstLoadNamelessBlock")[1:]
+    assignment_counts = [
+        sum(line.startswith("  pstNamelessSounds[") for line in block.splitlines())
+        for block in blocks
+    ]
+    assert sum(assignment_counts) == len(entries)
+    assert max(assignment_counts) <= 512
+    assert "local pstNamelessSounds = {\n" not in lua
+    assert "\n}\nfunction pstNamelessSoundForStrref" not in lua
+
+
+def test_preview_row_lookup_accepts_string_indices_from_the_ui_engine():
+    lua = playback_lua([(42, "Witaj.")])
+    assert lua.count("local index = tonumber(row)") == 2
+    assert "dialogTable[index].marker" in lua
 
 
 def test_click_patch_wraps_all_reply_calls_and_loads_playback_lua():
@@ -53,6 +79,7 @@ def test_click_patch_wraps_all_reply_calls_and_loads_playback_lua():
     assert "REPLACE_TEXTUALLY EXACT_MATCH ~worldScreen:OnDialogReplyClick(~ ~pstNamelessReplyClick(~" in patch
     assert "pst_click_count != 20" in patch
     assert "Infinity_DoFile('M_PNCLK')" in patch
+    assert "function buildResponsesList()%WNL%%TAB%%TAB%if not pstNamelessSoundForStrref" in patch
     assert "if not pstNamelessSoundForStrref then" in patch
     assert "pstNamelessSoundForText" not in patch
     assert "PATCH_FAIL" in patch
@@ -71,7 +98,7 @@ def test_preview_component_adds_speaker_button_without_own_lua_file():
     assert "worldScreen:OnDialogReplyClick(" not in patch
 
 
-def test_speaker_preview_button_is_enabled_by_strref_and_installed_by_default(monkeypatch, tmp_path):
+def test_speaker_preview_button_remains_visible_and_installed_by_default(monkeypatch, tmp_path):
     (tmp_path / "weidu.exe").write_bytes(b"stub")
     (tmp_path / "launcher.exe").write_bytes(b"stub")
     monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
@@ -79,7 +106,12 @@ def test_speaker_preview_button_is_enabled_by_strref_and_installed_by_default(mo
     release = server.validate_package_release({"version": "0.9.9"})
 
     assert release["nameless_preview"] is True
-    assert 'enabled "not (pstNamelessPreviewSound(rowNumber) == nil)"' in "\n".join(menu_patch(preview=True))
+    patch = "\n".join(menu_patch(preview=True))
+    assert 'enabled "not (pstNamelessPreviewSound(rowNumber) == nil)"' in patch
+    assert 'bam "widebutt"' in patch
+    assert 'text ">"' in patch
+    assert "area 0 0 24 24" in patch
+    assert "area 30 0 -1 -1" in patch
 
 
 def test_full_release_without_nameless_audio_does_not_add_preview_component():
@@ -96,17 +128,34 @@ def test_dialog_menu_has_one_global_strref_switch_for_npc_and_player_lines():
     patch = "\n".join(menu_patch(strref_toggle=True))
     assert "SetPrivateProfileString('Program Options','Strref On',1)" in patch
     assert "SetPrivateProfileString('Program Options','Strref On',0)" in patch
-    assert "C:StrrefOn()" not in patch
+    assert "C:StrrefOn()" in patch
+    assert "COUNT_REGEXP_INSTANCES EXACT_MATCH ~area 226 242 70 21~ pst_strref_on_count" in patch
+    assert (
+        'area 226 242 70 21%WNL%%TAB%%TAB%bam%TAB%%TAB%widebutt%WNL%%TAB%%TAB%text "STRREF +"' in patch
+        and '%WNL%%TAB%}%WNL%%TAB%button%WNL%%TAB%{%WNL%%TAB%%TAB%area 226 265 70 21' in patch
+        and '%WNL%%TAB%label%WNL%%TAB%{%WNL%%TAB%%TAB%area 708 244 42 44' in patch
+    )
+    assert patch.count("text point 11") == 4
     toggle_component = "\n".join(strref_toggle_component_lines())
     assert "Przełącznik STRREF w dialogach" in toggle_component
+    assert "area 226 242 70 21" in toggle_component
+    assert "area 226 265 70 21" in toggle_component
+    assert "WORLD_DIALOG_LEFT" not in toggle_component
     assert "M_PNCLK.lua" not in toggle_component
-    assert "worldPlayerDialogChoicesList" not in toggle_component
+    assert toggle_component.count("Infinity_GetListHeight('worldPlayerDialogChoicesList')") == 2
+    assert "pstStrrefDisplay" not in toggle_component
 
 
 def test_new_release_form_defaults_both_game_dialog_controls_on():
     html = (server.Path(__file__).resolve().parents[1] / "web" / "index.html").read_text(encoding="utf-8")
     assert '<input id="packageNamelessPreview" type="checkbox" checked>' in html
     assert '<input id="packageGameStrrefToggle" type="checkbox" checked>' in html
+
+
+def test_installer_success_message_requires_game_restart_for_ui_menu_changes():
+    launcher = (server.Path(__file__).resolve().parents[1] / "launcher" / "resources" / "app.js").read_text(encoding="utf-8")
+    assert 'installSuccess: "Mod został zainstalowany. Uruchom ponownie grę' in launcher
+    assert 'installSuccess: "The mod has been installed. Restart the game' in launcher
 
 
 def test_character_release_keeps_strref_toggle_enabled_without_nameless_preview(monkeypatch, tmp_path):

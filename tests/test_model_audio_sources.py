@@ -331,7 +331,7 @@ def test_audio_status_index_reads_only_existing_model_records(monkeypatch, tmp_p
     assert statuses[line["id"]]["saved"] is True
     assert sum(status["saved"] for status in statuses.values()) == 1
     assert sum(status["saved"] for status in statuses.values()) == 1
-    assert probes == [line["id"]]
+    assert probes == []
     monkeypatch.setattr(
         server, "selected_model_records_for_lines",
         lambda *_args, **_kwargs: pytest.fail("cached status must not scan model records"),
@@ -391,6 +391,70 @@ def test_large_model_record_inventory_resolves_storage_root_once(monkeypatch, tm
     assert set(records) == {line["id"]}
     assert records[line["id"]][1].read_bytes() == b"model audio"
     assert len(calls) == 1
+
+
+def test_large_model_record_inventory_reuses_records_and_invalidates_after_write(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    monkeypatch.setattr(server, "MODEL_AUDIO_RECORD_CACHE", None, raising=False)
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"model audio")
+    server.archive_model_audio(line, "voxcpm2", source, "signature", line["polish_text"])
+    record_path = server.model_audio_record_path(line, "voxcpm2")
+    lines = [
+        line if index == 0 else {**line, "id": f"unmatched-{index}"}
+        for index in range(server.MODEL_AUDIO_INVENTORY_LINE_THRESHOLD + 1)
+    ]
+    original_json_loads = server.json.loads
+    parsed_records = []
+
+    def tracked_json_loads(content, *args, **kwargs):
+        if isinstance(content, bytes) and b'"filename"' in content:
+            parsed_records.append(content)
+        return original_json_loads(content, *args, **kwargs)
+
+    monkeypatch.setattr(server.json, "loads", tracked_json_loads)
+    first = server.selected_model_records_for_lines(lines, "voxcpm2")
+    assert first[line["id"]][0]["approved"] is False
+    assert len(parsed_records) == 1
+
+    second = server.selected_model_records_for_lines(lines, "voxcpm2")
+    assert second == first
+    assert len(parsed_records) == 1
+
+    server.write_model_audio_record(record_path, {**first[line["id"]][0], "approved": True})
+    third = server.selected_model_records_for_lines(lines, "voxcpm2")
+    assert third[line["id"]][0]["approved"] is True
+    assert len(parsed_records) == 2
+
+    before_external_write = record_path.stat()
+    external_record = record_path.read_bytes().replace(b'"approved": true', b'"approved": null')
+    assert external_record != record_path.read_bytes()
+    assert len(external_record) == before_external_write.st_size
+    record_path.write_bytes(external_record)
+    server.os.utime(record_path, ns=(before_external_write.st_atime_ns, before_external_write.st_mtime_ns))
+    fourth = server.selected_model_records_for_lines(lines, "voxcpm2")
+    assert fourth[line["id"]][0]["approved"] is None
+    assert len(parsed_records) == 3
+
+
+def test_large_model_record_inventory_reports_progress_for_missing_records(monkeypatch, tmp_path):
+    line = server.LINE_BY_ID["dakkon-audio"]
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
+    (server.model_audio_storage_root() / "voxcpm2" / line["group_id"] / line["speaker_id"]).mkdir(parents=True)
+    lines = [
+        line if index == 0 else {**line, "id": f"unmatched-{index}"}
+        for index in range(server.MODEL_AUDIO_INVENTORY_LINE_THRESHOLD + 200)
+    ]
+    progress = []
+
+    records = server.selected_model_records_for_lines(
+        lines, "voxcpm2", progress_callback=lambda completed, total: progress.append((completed, total)),
+    )
+
+    assert records == {}
+    assert any(0 < completed < total for completed, total in progress)
+    assert progress[-1] == (len(lines), len(lines))
 
 
 def test_indexed_active_audio_keeps_marker_and_recovered_variant_precedence(monkeypatch, tmp_path):
@@ -475,7 +539,7 @@ def test_selected_model_status_skips_unusable_legacy_audio_scan(monkeypatch, tmp
     monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
     monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
     monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", server.PROJECT_AUDIO_STATUS_REVISION + 1)
-    monkeypatch.setattr(server, "selected_model_records_for_lines", lambda *_args: {})
+    monkeypatch.setattr(server, "selected_model_records_for_lines", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(
         server, "line_voice_segments",
         lambda *_args, **_kwargs: pytest.fail("lines without selected model audio need no TTS segmentation"),

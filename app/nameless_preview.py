@@ -7,10 +7,19 @@ def playback_lua(entries: list[tuple[int, str]]) -> str:
         if type(ref) is not int or not 0 <= ref <= 0xFFFFFF:
             raise ValueError("Nieprawidłowy StrRef odpowiedzi.")
         sounds.setdefault(ref, f"PN{ref:06X}")
-    table = "\n".join(f"  [{ref}] = \"{resref}\"," for ref, resref in sounds.items())
-    return """local pstNamelessSounds = {
-""" + table + """
-}
+    entries_per_function = 512
+    items = list(sounds.items())
+    loaders = []
+    for block_number, offset in enumerate(range(0, len(items), entries_per_function), start=1):
+        assignments = "\n".join(
+            f"  pstNamelessSounds[{ref}] = \"{resref}\""
+            for ref, resref in items[offset:offset + entries_per_function]
+        )
+        loaders.append(
+            f"do\n  local function pstLoadNamelessBlock{block_number}()\n"
+            f"{assignments}\n  end\n  pstLoadNamelessBlock{block_number}()\nend"
+        )
+    return "local pstNamelessSounds = {}\n" + "\n".join(loaders) + """
 function pstNamelessSoundForStrref(strref)
   if type(strref) == "string" then strref = tonumber(strref) end
   if type(strref) ~= "number" then return nil end
@@ -18,26 +27,40 @@ function pstNamelessSoundForStrref(strref)
 end
 function pstNamelessPlayStrref(strref)
   local sound = pstNamelessSoundForStrref(strref)
-  if sound then Infinity_PlaySound(sound) end
+  if sound and type(Infinity_PlaySound) == "function" then
+    Infinity_PlaySound(sound)
+  end
   return sound
 end
 function pstNamelessReplyClick(marker)
+  if pstfDlgReplyClick then
+    pstfDlgReplyClick(marker)
+    if pstfDlg and pstfDlg.rows and pstfDlg.rows[marker] then
+      pstNamelessPlayStrref(marker)
+      return
+    end
+  elseif worldScreen and worldScreen.OnDialogReplyClick then
+    worldScreen:OnDialogReplyClick(marker)
+  else
+    return
+  end
   pstNamelessPlayStrref(marker)
-  worldScreen:OnDialogReplyClick(marker)
 end
 function pstNamelessPreviewSound(row)
-  if type(row) ~= "number" or not dialogTable or not dialogTable[row] then return nil end
-  return pstNamelessSoundForStrref(dialogTable[row].marker)
+  local index = tonumber(row)
+  if not index or not dialogTable or not dialogTable[index] then return nil end
+  return pstNamelessSoundForStrref(dialogTable[index].marker)
 end
 function pstNamelessPreviewPlay(row)
-  if type(row) ~= "number" or not dialogTable or not dialogTable[row] then return end
-  pstNamelessPlayStrref(dialogTable[row].marker)
+  local index = tonumber(row)
+  if not index or not dialogTable or not dialogTable[index] then return end
+  pstNamelessPlayStrref(dialogTable[index].marker)
 end
 """
 
 
 def click_playback_patch_lines(prefix: str) -> list[str]:
-    return [f"COPY ~{prefix}/M_PNCLK.lua~ ~override/M_PNCLK.lua~", *menu_patch(click_playback=True)]
+    return [f"COPY ~{prefix}/M_PNCLK.lua~ ~override/M_PNCLK.lua~", *menu_patch(audio_map=True)]
 
 
 def preview_component_lines(tp2_name: str, response_component: int) -> list[str]:
@@ -55,18 +78,23 @@ def strref_toggle_component_lines() -> list[str]:
     ]
 
 
-def menu_patch(*, click_playback: bool = False, preview: bool = False, strref_toggle: bool = False) -> list[str]:
-    if not (click_playback or preview or strref_toggle):
+def menu_patch(*, audio_map: bool = False, click_playback: bool = False, preview: bool = False, strref_toggle: bool = False) -> list[str]:
+    # click_playback is retained as a compatibility alias for callers outside this module.
+    audio_map = audio_map or click_playback
+    if not (audio_map or preview or strref_toggle):
         return []
     lines = ["COPY_EXISTING ~UI.MENU~ ~override~"]
-    if click_playback:
+    if audio_map:
         lines.extend([
             "  REPLACE_TEXTUALLY EXACT_MATCH ~worldScreen:OnDialogReplyClick(~ ~pstNamelessReplyClick(~",
             "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~pstNamelessReplyClick(~ pst_click_count",
-            "  PATCH_IF (pst_click_count != 20) BEGIN PATCH_FAIL ~Nieznany uklad wywolan odpowiedzi w UI.MENU; pominieto odtwarzanie odpowiedzi.~ END",
-            "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~function buildResponsesList()~ pst_loader_count",
-            "  PATCH_IF (pst_loader_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad funkcji dialogu.~ END",
-            "  REPLACE_TEXTUALLY EXACT_MATCH ~function buildResponsesList()~ ~if not pstNamelessSoundForStrref then Infinity_DoFile('M_PNCLK') end%WNL%%TAB%function buildResponsesList()~",
+            "  PATCH_IF (pst_click_count != 20) BEGIN PATCH_FAIL ~Nieznany uklad wywolan odpowiedzi w UI.MENU.~ END",
+            "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~function buildResponsesList()%WNL%%TAB%%TAB%if not pstNamelessSoundForStrref then Infinity_DoFile('M_PNCLK') end%WNL%%TAB%%TAB%dialogResponses = {}~ pst_loader_count",
+            "  PATCH_IF (pst_loader_count != 1) BEGIN",
+            "    COUNT_REGEXP_INSTANCES EXACT_MATCH ~function buildResponsesList()%WNL%%TAB%%TAB%dialogResponses = {}~ pst_base_count",
+            "    PATCH_IF (pst_base_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad funkcji dialogu.~ END",
+            "    REPLACE_TEXTUALLY EXACT_MATCH ~function buildResponsesList()%WNL%%TAB%%TAB%dialogResponses = {}~ ~function buildResponsesList()%WNL%%TAB%%TAB%if not pstNamelessSoundForStrref then Infinity_DoFile('M_PNCLK') end%WNL%%TAB%%TAB%dialogResponses = {}~",
+            "  END",
         ])
     if preview:
         old = """\t\t\ttext
@@ -79,9 +107,11 @@ def menu_patch(*, click_playback: bool = False, preview: bool = False, strref_to
 \t\t\t}"""
         new = """\t\t\tbutton
 \t\t\t{
-\t\t\t\tarea 0 0 26 24
-\t\t\t\ttext lua "'>'"
+\t\t\t\tarea 0 0 24 24
+\t\t\t\tbam "widebutt"
+\t\t\t\ttext ">"
 \t\t\t\ttext style "button"
+\t\t\t\ttext point 9
 \t\t\t\tenabled "not (pstNamelessPreviewSound(rowNumber) == nil)"
 \t\t\t\taction "pstNamelessPreviewPlay(rowNumber)"
 \t\t\t}
@@ -102,37 +132,48 @@ def menu_patch(*, click_playback: bool = False, preview: bool = False, strref_to
             '  COUNT_REGEXP_INSTANCES EXACT_MATCH ~pstNamelessPreviewPlay(rowNumber)~ pst_preview_count',
             '  PATCH_IF (pst_preview_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad UI.MENU; pominieto glosniczki.~ END',
             "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~pstNamelessReplyClick(~ pst_click_count",
-            "  PATCH_IF (pst_click_count != 20) BEGIN PATCH_FAIL ~Brak odtwarzania odpowiedzi Bezimiennego w UI.MENU; pominieto glosniczki.~ END",
+            "  PATCH_IF (pst_click_count != 20) BEGIN PATCH_FAIL ~Brak obslugi klikniec odpowiedzi Bezimiennego; pominieto glosniczki.~ END",
             "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~Infinity_DoFile('M_PNCLK')~ pst_loader_count",
             '  PATCH_IF (pst_loader_count != 1) BEGIN PATCH_FAIL ~Brak mapy audio Bezimiennego w UI.MENU; pominieto glosniczki.~ END',
         ])
     if strref_toggle:
-        anchor = "\tsize 80 768\n\tignoreEsc\n\tignoreFocus 1\n\tlabel"
-        replacement = """\tsize 80 768
-\tignoreEsc
-\tignoreFocus 1
-\tbutton
+        lines.extend([
+            '  COUNT_REGEXP_INSTANCES EXACT_MATCH ~name "worldPlayerDialogChoicesList"~ pst_response_list_count',
+            '  PATCH_IF (pst_response_list_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad listy odpowiedzi w UI.MENU.~ END',
+        ])
+        anchor = "\tlabel\n\t{\n\t\tarea 708 244 42 44"
+        replacement = """\tbutton
 \t{
-\t\tarea 8 500 64 30
+\t\tarea 226 242 70 21
+\t\tbam\t\twidebutt
 \t\ttext "STRREF +"
 \t\ttext style "button"
-\t\taction "C:StrrefOn(); SetPrivateProfileString('Program Options','Strref On',1)"
+\t\ttext point 11
+\t\taction "C:StrrefOn(); SetPrivateProfileString('Program Options','Strref On',1); Infinity_GetListHeight('worldPlayerDialogChoicesList')"
 \t}
 \tbutton
 \t{
-\t\tarea 8 536 64 30
+\t\tarea 226 265 70 21
+\t\tbam\t\twidebutt
 \t\ttext "STRREF -"
 \t\ttext style "button"
-\t\taction "C:StrrefOff(); SetPrivateProfileString('Program Options','Strref On',0)"
+\t\ttext point 11
+\t\taction "C:StrrefOff(); SetPrivateProfileString('Program Options','Strref On',0); Infinity_GetListHeight('worldPlayerDialogChoicesList')"
 \t}
-\tlabel"""
+\tlabel
+\t{
+\t\tarea 708 244 42 44"""
         for newline in ("%WNL%", "%LNL%"):
             before = anchor.replace("\n", newline).replace("\t", "%TAB%")
             after = replacement.replace("\n", newline).replace("\t", "%TAB%")
             lines.append(f"  REPLACE_TEXTUALLY EXACT_MATCH ~{before}~ ~{after}~")
         lines.extend([
-            "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~C:StrrefOn(); SetPrivateProfileString('Program Options','Strref On',1)~ pst_strref_on_count",
-            "  PATCH_IF (pst_strref_on_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad WORLD_DIALOG_LEFT w UI.MENU.~ END",
+            "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~area 226 242 70 21~ pst_strref_on_count",
+            "  PATCH_IF (pst_strref_on_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad okna dialogu w UI.MENU.~ END",
+            "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~C:StrrefOn(); SetPrivateProfileString('Program Options','Strref On',1); Infinity_GetListHeight('worldPlayerDialogChoicesList')~ pst_strref_on_count",
+            "  PATCH_IF (pst_strref_on_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad przycisku STRREF w UI.MENU.~ END",
+            "  COUNT_REGEXP_INSTANCES EXACT_MATCH ~C:StrrefOff(); SetPrivateProfileString('Program Options','Strref On',0); Infinity_GetListHeight('worldPlayerDialogChoicesList')~ pst_strref_off_count",
+            "  PATCH_IF (pst_strref_off_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad przycisku STRREF w UI.MENU.~ END",
         ])
     lines.append("  BUT_ONLY_IF_IT_CHANGES")
     return lines

@@ -1,5 +1,19 @@
 # Plan optymalizacji responsywności aplikacji
 
+## Szybsze liczniki podsumowania przy zatwierdzonym audio
+
+Podsumowanie używa teraz lżejszego indeksowania statusu dla już zatwierdzonych nagrań wybranego silnika. Nadal sprawdza obecność pliku i stan zatwierdzenia; pomija ponowne przygotowanie segmentów TTS oraz kontrolę aktualności tylko tam, gdzie wynik podsumowania i tak liczy zatwierdzone audio jako gotowe. Niezatwierdzone nagrania nadal przechodzą pełną kontrolę aktualności, a pozostałe widoki nadal używają pełnego indeksu statusu.
+
+Na bieżącym manifeście 14 404 kwestii żądanie `/api/summary?include_model_counts=false` przez TestClient spadło z 9,46 s do 4,54 s. Odpowiedź nadal zawiera 14 404 kwestii, 14 361 wygenerowanych i zatwierdzonych oraz zgodne sumy dla 480 postaci. To pomiar samego podsumowania, nie całego startu interfejsu.
+
+## Diagnostyka startowej obsady (2026-12-27)
+
+Na bieżących danych pierwszy odczyt `/api/characters/roster` przez TestClient trwał 8,25 s, a drugi w tym samym procesie 5,48 s. Profilowanie pokazało, że 9,39 s z 11,19 s profilowanego przebiegu przypadało na indeks statusów audio; przygotowanie kontekstu i szukanie rekordów modelu zajmowały największą część tej pracy. To liczenie obejmuje statusy 14 361 kwestii, które zasilają dokładne liczniki obsady.
+
+Skan rekordów modelu nie raportował postępu dla brakujących rekordów, przez co pasek mógł nie zmieniać się podczas długiego etapu przygotowania. Callback postępu raportuje teraz także pominięte rekordy i kończy skan pełnym licznikiem. Test regresyjny sprawdza aktualizacje pośrednie i stan końcowy. Ten pomiar opisuje lokalny TestClient, nie czas odświeżenia w przeglądarce.
+
+Profilowanie bezpośredniego odczytu obsady wskazało, że 14 361 rekordów JSON modelowego audio było ponownie parsowanych przy każdym odświeżeniu. Cache przechowuje sparsowane rekordy według modelu, korzenia magazynu i rewizji aplikacyjnej; każdorazowo skrót SHA-256 bieżącej zawartości rozstrzyga, czy można ponownie użyć sparsowanego JSON-a, a lista plików audio jest odczytywana na nowo. Zapis rekordu unieważnia cache, a zmiana pliku poza aplikacją jest wykrywana również wtedy, gdy rozmiar i czas modyfikacji pozostały takie same. W świeżym procesie odczyt 480 postaci trwał 6,53 s, a powtórzenie w tym samym procesie 3,62 s (wcześniejszy pomiar bazowy: 3,78 s). Pierwszy odczyt pozostaje kosztem budowy indeksu. Test sprawdza ponowne użycie JSON-a bez ponownego parsowania, unieważnienie po zapisie oraz wykrycie zewnętrznej edycji o tej samej długości i przywróconym czasie modyfikacji.
+
 ## Najnowszy pomiar i wdrożone usprawnienia (2026-12-16)
 
 Pomiary wykonano na lokalnym manifeście 14 404 kwestii i bieżących plikach audio, przez import modułu serwera oraz osobny start Uvicorna i Chrome. Dla odczytów wyczyszczono cache procesowe; nie czyszczono systemowego cache dysku. Nie uruchamiano modelu TTS ani nie zmieniano istniejących nagrań.

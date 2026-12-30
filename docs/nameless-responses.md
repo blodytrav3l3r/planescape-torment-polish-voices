@@ -25,15 +25,15 @@ Sekcja **Eksport do moda** pobiera szybki ZIP WeiDU z aktualnymi, zatwierdzonymi
 
 ## Odtwarzanie odpowiedzi w grze
 
-Komponent **Odpowiedzi Bezimiennego** instaluje `M_PNCLK.lua` i patchuje wywołania `worldScreen:OnDialogReplyClick` w `UI.MENU`. Mapa audio używa teraz dokładnego STRREF-u odpowiedzi, czyli `PN` + sześciocyfrowy zapis szesnastkowy (np. `65605` → `PN010045`). Wiersz odpowiedzi jest identyfikowany przez `dialogTable[row].marker`, którego gra używa również przy natywnym wywołaniu kliknięcia. Identyczne teksty nie mogą więc wskazać nagrania innej kwestii. Po zwykłym kliknięciu odpowiedzi Lua odtwarza odpowiadający jej ResRef przez `Infinity_PlaySound`, a następnie wywołuje oryginalną obsługę gry. Nie zmienia to dźwięków przypisanych NPC przez ich STRREF i ResRef w komponentach WeiDU.
+Komponent **Odpowiedzi Bezimiennego** instaluje `M_PNCLK.lua` i kieruje kliknięcia odpowiedzi przez wrapper `UI.MENU`. Każde nagranie `PN<szesnastkowy STRREF>.WAV` jest dobierane po dokładnym `dialogTable[row].marker`. Wrapper najpierw przekazuje wybór do gry, a potem odtwarza odpowiadający mu ResRef przez `Infinity_PlaySound`. Audio odpowiedzi gracza nie jest przypisywane do TLK, żeby silnik nie uruchomił go drugi raz; dźwięki NPC pozostają przypisane do TLK przez komponenty WeiDU. Przycisk `>` używa tej samej mapy STRREF → ResRef do podglądu przed wyborem. Zmiana trafia do pełnego wydania, osobnego moda Bezimiennego i szybkiego eksportu odpowiedzi.
 
 ## Opcjonalne głośniczki w grze
 
-Głośniczki `>` są domyślnie dołączane do nowych pełnych wydań i modów Bezimiennego. Przycisk obok każdej odpowiedzi odtwarza przypisany jej ResRef przed wyborem. Komponent używa mapy po STRREF-ie, tej samej co odtwarzanie po zwykłym kliknięciu. Można go wyłączyć w kreatorze wydania. Wymaga komponentu odpowiedzi Bezimiennego (komponent nr 4 w pełnej paczce, nr 0 w osobnej paczce) i zgodnego `UI.MENU`.
+Głośniczki `>` są domyślnie dołączane do nowych pełnych wydań i modów Bezimiennego. Przycisk obok każdej odpowiedzi odtwarza przypisany jej ResRef przed wyborem. Zwykłe kliknięcie odtwarza nagranie po przekazaniu wyboru do silnika, dzięki czemu zmiana stanu dialogu nie powinna przerwać startu audio. Można je wyłączyć w kreatorze wydania. Wymaga komponentu odpowiedzi Bezimiennego (komponent nr 4 w pełnej paczce, nr 0 w osobnej paczce) i zgodnego `UI.MENU`.
 
 Osobny komponent **Przełącznik STRREF w dialogach** dodaje przyciski **STRREF +** i **STRREF −** do okna dialogu. Wywołują silnikowe `C:StrrefOn()`/`C:StrrefOff()`, więc natychmiast przełączają numery kwestii NPC i odpowiedzi Bezimiennego. `SetPrivateProfileString` zachowuje wybór po zamknięciu gry. Działa to w trakcie gry, gdy okno dialogu jest otwarte; nie jest to globalny skrót dostępny na każdym ekranie. Komponent można dołączyć do paczek samych postaci, samego Bezimiennego albo pełnego wydania.
 
-Sprawdziłem lokalną instalację PST:EE. Jej `WeiDU.log` zawiera komponenty głośniczka i przełącznika, a `override/UI.MENU` zawiera oba zestawy przycisków. Zainstalowany `M_PNCLK.lua` jest jednak starszy i mapuje odpowiedzi po tekście, co błędnie łączy identyczne kwestie. Zmiany w generatorze paczek wymagają zbudowania nowego ZIP-a i ponownej instalacji komponentów; nie nadpisuję plików w folderze gry.
+Sprawdziłem lokalną instalację PST:EE. `M_PNCLK.lua` zawiera dokładną mapę 43 056 STRREF-ów do plików audio, a pliki istnieją i są zgodne z wpisami TLK. Zainstalowany wrapper kliknięcia przekazuje wybór do gry, ale nie odtwarza wskazanego ResRef-u; zainstalowany `UI.MENU` nie zawiera też przycisku `>` podglądu. Zmiany wymagają zbudowania nowego ZIP-a i ponownej instalacji; nie nadpisuję plików w folderze gry.
 
 ## API
 

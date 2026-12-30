@@ -48,6 +48,8 @@ node --check web/i18n.js
 
 Testy korzystają z danych testowych i nie wymagają GPU ani wag. Hooki Git można zainstalować przez `.\scripts\install_git_hooks.ps1`. Hook pre-commit zwiększa wersję patch w `VERSION`.
 
+Do prób dźwięku gry na Windows użyj [narzędzi przechwytywania audio](docs/game-audio-test-tools.md). Nagranie loopback obejmuje wyjście domyślnego urządzenia audio i zapisuje lokalne metadane.
+
 ## Prywatność i licencje
 
 Pliki gry i moda, manifesty, próbki, wagi, konfigurację lokalną i wygenerowane audio trzymaj poza Git. Licencje modeli są różne. Przed dystrybucją sprawdź osobno prawa do tekstów gry, referencji głosu i wyników syntezy. [Indeks dokumentacji](docs/README.md) prowadzi do instrukcji, badań i planów historycznych.

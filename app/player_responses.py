@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app.game_voice_mapping import CRE, CRE_FILE, DLG, DLG_FILE, _archive_names, _entries
 from app.game_voices import _labels, _records, _resources
-from scripts.build_dialogue_manifest import read_tlk
+from scripts.build_dialogue_manifest import has_polish_text, read_tlk
 
 
 def dialogue_choices(data: bytes):
@@ -48,10 +48,10 @@ def response_catalog(root: Path, revision: tuple = ()) -> dict[int, dict]:
         if len(data) >= 56 and data[:8] == b"DLG V1.0":
             count, offset = struct.unpack_from("<II", data, 8)
             actor_refs.update(ref for (ref,) in _records(data, offset, count, "<I12x"))
-        if dlg == "ROBTEST":
+        if dlg in {"DTEST", "ROBTEST"}:
             continue
         for state, transition, ref, actor, condition, target, target_state in dialogue_choices(data):
-            if ref < min(len(pl), len(en)) and pl[ref].strip() and en[ref].strip():
+            if ref < min(len(pl), len(en)) and has_polish_text(pl[ref]) and has_polish_text(en[ref]):
                 choices[ref].append({"dialogue": dlg, "state": state, "transition": transition,
                                      "actor_ref": actor, "speakers": sorted(owners.get(dlg, [])),
                                      "condition": condition, "target": target, "target_state": target_state})

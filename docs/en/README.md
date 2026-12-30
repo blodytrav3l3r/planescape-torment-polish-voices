@@ -11,6 +11,7 @@
 - [Hybrid dubbing](hybrid-game-dubbing.md)
 - [API reference](api-reference.md)
 - [Reporting Polish dubbing issues](reporting-audio-issues.md)
+- [Game audio capture tools](game-audio-test-tools.md)
 - [Promotional site](promo-site.md)
 - [Local tools](../../tools/README.en.md)
 - [Pronunciation data and license](../../resources/pronunciation/README.en.md)

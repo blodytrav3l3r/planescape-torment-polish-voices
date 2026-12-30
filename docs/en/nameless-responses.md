@@ -23,15 +23,15 @@ The **Export to mod** section downloads a quick WeiDU ZIP with current approved 
 
 ## In-game response playback
 
-The **Nameless One responses** component installs `M_PNCLK.lua` and patches `worldScreen:OnDialogReplyClick` calls in `UI.MENU`. Audio is mapped by exact reply STRREF to `PN` plus its six-digit hexadecimal form (for example `65605` → `PN010045`). The row's `dialogTable[row].marker` is the value the engine passes to its original click handler, so duplicate text cannot select another reply's recording. On a normal click the script plays that ResRef through `Infinity_PlaySound` and then calls the original handler. NPC audio remains mapped by STRREF and ResRef through WeiDU components.
+The **Nameless One responses** component installs `M_PNCLK.lua` and routes reply clicks through a `UI.MENU` wrapper. Each approved `PN<hexadecimal STRREF>.WAV` is selected by the exact `dialogTable[row].marker`. The wrapper forwards the reply to the game and then calls `Infinity_PlaySound` for the matching ResRef. Reply audio is not attached to TLK, avoiding a second playback path; NPC lines remain associated with TLK sounds through WeiDU. The `>` preview button uses the same STRREF-to-ResRef map. This change is included in full releases, standalone Nameless One releases, and quick response exports.
 
 ## Optional in-game speaker buttons
 
-Speaker buttons (`>`) are included by default in new full releases and Nameless One releases. Each button previews the response recording before it is selected. It uses the same STRREF map as playback on a normal click and can be disabled in the release builder. It requires the Nameless One responses component (component 4 in the full package, component 0 in the standalone package) and a compatible `UI.MENU`.
+Speaker buttons (`>`) are included by default in new full releases and Nameless One releases. Each button previews the response recording before it is selected. Normal selection plays the matching ResRef after the engine processes the reply click. The button can be disabled in the release builder. It requires the Nameless One responses component (component 4 in the full package, component 0 in the standalone package) and a compatible `UI.MENU`.
 
 A separate **Dialogue STRREF switch** component adds **STRREF +** and **STRREF −** buttons to the dialogue window. They call the engine's `C:StrrefOn()`/`C:StrrefOff()` functions to immediately toggle numbers for NPC lines and Nameless One replies. `SetPrivateProfileString` preserves the choice when the game closes. It works while a dialogue window is open; it is not a global shortcut available on every screen. The component can be included in character-only, Nameless One-only or full releases.
 
-I checked the local PST:EE installation. Its `WeiDU.log` lists both the speaker and STRREF components, and `override/UI.MENU` contains both sets of buttons. The installed `M_PNCLK.lua` is older and maps replies by text, which can route identical lines to the wrong recording. Package-generator changes require building a new ZIP and reinstalling its components; the game folder is not modified here.
+I checked the local PST:EE installation. `M_PNCLK.lua` contains an exact map of 43,056 STRREFs to audio resources, and the files exist and match the TLK entries. The installed click wrapper forwards the reply to the game but does not play the mapped ResRef; the installed `UI.MENU` also lacks the `>` preview button. The changes require a new ZIP and reinstallation; the game folder is not modified here.
 
 ## API
 

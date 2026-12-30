@@ -1,6 +1,6 @@
 """Keep audio status scans scoped to the dialogue filter's candidate lines."""
 
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 from app import server
 
@@ -60,8 +60,129 @@ def test_audio_status_index_reports_preparation_progress_before_profile_checks(m
     assert progress[-1] == (20, 20)
 
 
+def test_large_audio_status_scan_reuses_cached_lines_without_selected_model_audio(monkeypatch, tmp_path):
+    lines = server.LINES[:server.MODEL_AUDIO_INVENTORY_LINE_THRESHOLD + 1]
+    engine = "drama3-w4a8"
+    legacy_engine = "voxcpm2"
+    status = {"saved": False, "current": False, "approved": False}
+    revision = server.PROJECT_AUDIO_STATUS_REVISION + 1
+    entries = {
+        line["id"]: ((engine, legacy_engine, "no-selected-model-audio"), status)
+        for line in lines
+    }
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", revision)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", (revision, str(tmp_path.resolve()), entries))
+    monkeypatch.setattr(
+        server, "_project_audio_status_index_impl",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected full scan")),
+    )
+    progress = []
+
+    result = server.project_audio_status_index(
+        {"tts_engine": engine, "legacy_audio_engine": legacy_engine},
+        lines,
+        progress_callback=lambda completed, total: progress.append((completed, total)),
+    )
+
+    assert result == {line["id"]: status for line in lines}
+    assert progress == [(0, len(lines)), (len(lines), len(lines))]
+
+
+def test_overlapping_large_audio_status_requests_share_completed_scan(monkeypatch, tmp_path):
+    lines = server.LINES
+    state = {"tts_engine": "drama3-w4a8", "legacy_audio_engine": "voxcpm2", "approved_ids": []}
+    scan_started = Event()
+    second_waiting = Event()
+    finish_scan = Event()
+    results = []
+    errors = []
+    calls = []
+    root = str(tmp_path.resolve())
+    revision = server.PROJECT_AUDIO_STATUS_REVISION + 1
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", revision)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", None)
+
+    class ObservedBuildLock:
+        def __init__(self):
+            self.lock = Lock()
+            self.calls = 0
+
+        def acquire(self, blocking=True):
+            self.calls += 1
+            if self.calls == 2:
+                second_waiting.set()
+            return self.lock.acquire(blocking)
+
+        def release(self):
+            self.lock.release()
+
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_BUILD_LOCK", ObservedBuildLock())
+
+    def scan(current_state, requested_lines, _progress_callback=None):
+        calls.append(len(requested_lines))
+        scan_started.set()
+        assert finish_scan.wait(timeout=2)
+        status = {"saved": False, "current": False, "approved": False}
+        entries = {line["id"]: (("test-cache-key",), status) for line in requested_lines}
+        with server.PROJECT_AUDIO_STATUS_LOCK:
+            server.PROJECT_AUDIO_STATUS_CACHE = (revision, root, entries)
+        return {line["id"]: status for line in requested_lines}
+
+    monkeypatch.setattr(server, "_project_audio_status_index_impl", scan)
+
+    def request(requested_lines):
+        try:
+            results.append(server.project_audio_status_index(state, requested_lines))
+        except Exception as error:  # noqa: BLE001 - surfaced in the main test thread
+            errors.append(error)
+
+    first = Thread(target=request, args=(lines,))
+    second = Thread(target=request, args=(lines,))
+    first.start()
+    assert scan_started.wait(timeout=2)
+    second.start()
+    assert second_waiting.wait(timeout=2)
+    finish_scan.set()
+    first.join(timeout=2)
+    second.join(timeout=2)
+
+    assert not first.is_alive() and not second.is_alive()
+    assert errors == []
+    assert calls == [len(lines)]
+    assert len(results) == 2
+    assert len(results[0]) == len(lines)
+    assert len(results[1]) == len(lines)
+
+
 def _assert_progress_started(progress):
     assert any(completed > 0 for completed, _total in progress)
+
+
+def test_partial_large_scan_does_not_mark_unrelated_cached_lines_as_current(monkeypatch, tmp_path):
+    lines = server.LINES[:server.MODEL_AUDIO_INVENTORY_LINE_THRESHOLD + 1]
+    state = {"tts_engine": "voxcpm2", "legacy_audio_engine": "voxcpm2", "approved_ids": [lines[0]["id"]]}
+    old_state_key = server._projectAudioStatusStateKey({
+        "tts_engine": "voxcpm2", "legacy_audio_engine": "voxcpm2", "approved_ids": [],
+    })
+    revision = server.PROJECT_AUDIO_STATUS_REVISION + 1
+    root = str(tmp_path.resolve())
+    old_status = {"saved": True, "current": True, "approved": False}
+    new_status = {"saved": True, "current": True, "approved": True}
+    cache_entries = {line["id"]: (("old-state",), old_status) for line in server.LINES}
+    monkeypatch.setattr(server, "GENERATED_DIR", tmp_path)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_REVISION", revision)
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE", (revision, root, cache_entries))
+    monkeypatch.setattr(server, "PROJECT_AUDIO_STATUS_CACHE_STATE_KEY", old_state_key)
+    monkeypatch.setattr(
+        server, "_project_audio_status_index_impl",
+        lambda _state, requested, _progress=None: {line["id"]: new_status for line in requested},
+    )
+
+    server.project_audio_status_index(state, lines)
+
+    assert server.PROJECT_AUDIO_STATUS_CACHE_STATE_KEY == old_state_key
 
 
 def _profile_signatures_after_progress(progress, speakers, progress_callback):
@@ -74,7 +195,8 @@ def _profile_signatures_after_progress(progress, speakers, progress_callback):
 def test_summary_progress_includes_audio_index_work(monkeypatch):
     progress = []
 
-    def indexed_statuses(_state, lines=None, progress_callback=None):
+    def indexed_statuses(_state, lines=None, progress_callback=None, summary_only=False):
+        assert summary_only is False
         requested = server.LINES if lines is None else lines
         if progress_callback:
             progress_callback(0, len(requested))
@@ -95,7 +217,8 @@ def test_summary_progress_includes_audio_index_work(monkeypatch):
 def test_summary_progress_reports_the_current_work_phase(monkeypatch):
     progress = []
 
-    def indexed_statuses(_state, lines=None, progress_callback=None):
+    def indexed_statuses(_state, lines=None, progress_callback=None, summary_only=False):
+        assert summary_only is False
         requested = server.LINES if lines is None else lines
         if progress_callback:
             progress_callback(0, len(requested))
@@ -110,6 +233,26 @@ def test_summary_progress_reports_the_current_work_phase(monkeypatch):
     assert any(detail and "Indeksuję pliki audio" in detail for detail in details)
     assert any(detail and "Podsumowuję dialogi" in detail for detail in details)
     assert any(detail and "Sprawdzam kompletność paczki" in detail for detail in details)
+
+
+def test_character_roster_requests_full_line_set_for_shared_startup_cache(monkeypatch):
+    requested = []
+    state = {"selected_ids": set()}
+    character = server.MANIFEST["characters"][0]
+    monkeypatch.setattr(server, "MANIFEST", {**server.MANIFEST, "characters": [character]})
+    monkeypatch.setattr(server, "dialogue_state_snapshot", lambda **_kwargs: state)
+    monkeypatch.setattr(server, "excluded_strrefs", lambda _state: set())
+    monkeypatch.setattr(server, "line_is_selectable_for_package", lambda *_args: False)
+    monkeypatch.setattr(server, "project_audio_status_index", lambda _state, lines, **_kwargs: requested.append(lines) or {})
+    monkeypatch.setattr(server, "counts_for_lines", lambda lines, *_args, **_kwargs: {"total": len(lines)})
+    monkeypatch.setattr(server, "canonical_character_lines", lambda _speaker_id: [])
+    monkeypatch.setattr(server, "profile_reference", lambda *_args, **_kwargs: (None, None, None))
+    monkeypatch.setattr(server, "voice_reference_review_summary", lambda *_args: {})
+
+    server._characters_roster_data()
+
+    assert len(requested) == 1
+    assert {line["id"] for line in requested[0]} == {line["id"] for line in server.LINES}
 
 
 def test_audio_status_invalidation_does_not_wait_for_a_cold_scan(monkeypatch, tmp_path):

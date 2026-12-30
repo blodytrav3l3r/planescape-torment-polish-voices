@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Planescape Torment Voice Studio Installer",
+  "version": "1.0.0",
+  "identifier": "com.sigilvoices.pst-launcher",
+  "build": {
+    "frontendDist": "../resources"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Instalator polskiego audio — Planescape: Torment EE",
+        "width": 1080,
+        "height": 760,
+        "minWidth": 920,
+        "minHeight": 640,
+        "center": true,
+        "decorations": false,
+        "resizable": true,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' asset:; img-src 'self' asset: data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

@@ -14,6 +14,7 @@ from typing import Any, Callable, Collection
 SUPPORTED_AUDIO_SUFFIXES = frozenset({".wav", ".flac", ".ogg"})
 RECORD_ID_PATTERN = re.compile(r"[a-zA-Z0-9_-]+")
 REVISION_PATTERN = re.compile(r"[a-f0-9]{32}")
+AUDIO_FILENAME_PATTERN = re.compile(r"([a-zA-Z0-9_-]+)\.([a-f0-9]{32})\.(wav|flac|ogg)")
 
 
 def record_parts(line: dict[str, Any], engine: str, engines: Collection[str]) -> tuple[str, str, str]:
@@ -45,7 +46,12 @@ def read_audio(
     requested_record_path = root / engine / group_id / speaker_id / f"{line_id}.json"
     if requested_record_path.is_symlink():
         return {}, None
-    path = record_path(line, engine, model_root, engines)
+    try:
+        path = requested_record_path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return {}, None
+    if not path.is_relative_to(root):
+        raise ValueError("Nieprawidłowa ścieżka nagrania.")
     if version is not None:
         if not REVISION_PATTERN.fullmatch(version):
             return {}, None
@@ -59,8 +65,8 @@ def read_audio(
     if not isinstance(record, dict):
         return {}, None
     filename = record.get("filename")
-    pattern = re.compile(rf"{re.escape(line['id'])}\.[a-f0-9]{{32}}\.(wav|flac|ogg)")
-    if not isinstance(filename, str) or not pattern.fullmatch(filename):
+    filename_match = AUDIO_FILENAME_PATTERN.fullmatch(filename) if isinstance(filename, str) else None
+    if filename_match is None or filename_match.group(1) != line_id:
         return {}, None
     audio_path = path.parent / filename
     if audio_path.is_symlink() or not audio_path.is_file():

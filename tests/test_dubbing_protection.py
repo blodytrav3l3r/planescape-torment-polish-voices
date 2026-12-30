@@ -88,6 +88,27 @@ def test_bulk_override_can_reverse_current_filtered_matches_and_reject_bad_reque
     assert api.put("/api/dialogues/dubbing-protection", json={"replace_original": True}).status_code == 409
 
 
+def test_sigil_bulk_override_uses_selected_strrefs_and_clears_review_state(api, monkeypatch):
+    server.save_state({**server.STATE, "selected_ids": ["dakkon-audio"], "approved_ids": ["dakkon-audio"]})
+
+    response = api.put("/api/sigil/catalog/dubbing-protection", json={
+        "strrefs": [4001], "replace_original": True,
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"updated": 1, "matched": 1, "replace_original": True, "selected": 0}
+    assert server.read_state()["replace_original_strrefs"] == [4001]
+    assert server.read_state()["selected_ids"] == []
+    assert server.read_state()["approved_ids"] == []
+
+
+def test_sigil_bulk_override_rejects_bad_requests_and_active_jobs(api, monkeypatch):
+    assert api.put("/api/sigil/catalog/dubbing-protection", json={"strrefs": [True], "replace_original": True}).status_code == 400
+    assert api.put("/api/sigil/catalog/dubbing-protection", json={"strrefs": [4001], "replace_original": "true"}).status_code == 400
+    monkeypatch.setattr(server, "project_jobs_active", lambda: True)
+    assert api.put("/api/sigil/catalog/dubbing-protection", json={"strrefs": [4001], "replace_original": True}).status_code == 409
+
+
 def test_bulk_override_preserves_review_and_selection_when_matching_dialogue_is_unchanged(api):
     api.put(EDIT, json={"replace_original": True})
     server.save_state({**server.STATE, "selected_ids": ["dakkon-audio"], "approved_ids": ["dakkon-audio"]})

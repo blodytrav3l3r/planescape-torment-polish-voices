@@ -26,8 +26,8 @@ This cannot be implemented as only a label or WeiDU audio mapping: `src/modules/
 ## Local implementation status and limitations
 
 - The pinned source builds successfully in this workspace as `version.dll` and `pst_forever.dll`; the staged runtime currently contains 17 files, about 6.1 MB, including language strings and GPL notices.
-- The launcher is designed to reject unsupported `Torment.exe` hashes before starting WeiDU when the read-aloud component is selected.
-- The previously referenced game path `L:\\GRY\\steamapps\\common\\Project P` does not currently expose a loose `UI.MENU`; it is not a suitable source for live menu compatibility checks.
+- The launcher installs the voice-only runtime without reading or hashing `Torment.exe`; users must use the documented PST:EE 3.2.2.0 x64 runtime target.
+- The installed game path can be used to inspect its loose `UI.MENU` and static game resources; no executable inspection is part of this workflow.
 - A live installation and in-game check have not yet been performed. Runtime startup, menu patches, audio interruption and Windows loader coexistence therefore still need verification in PST:EE 3.2.2.0 x64 before calling the behavior confirmed.
 
 ## Local comparison status

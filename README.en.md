@@ -48,6 +48,8 @@ node --check web/i18n.js
 
 Tests use fixtures and do not require model weights or a GPU. Git hooks can be installed with `.\scripts\install_git_hooks.ps1`. The pre-commit hook increments the patch version in `VERSION`.
 
+For in-game audio checks on Windows, see the [game audio capture tools](docs/en/game-audio-test-tools.md). Loopback recording captures the default output device and saves local metadata.
+
 ## Privacy and licensing
 
 Keep game and mod assets, manifests, voices, model weights, local configuration and generated audio out of Git. Model licenses differ, and rights to source recordings and game text must be assessed separately before distributing output. See the [documentation index](docs/en/README.md) for operational guides, research and historical plans.

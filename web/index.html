@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#101513">
   <title>Pracownia głosów · Planescape: Torment</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1">
-  <link rel="stylesheet" href="/static/styles.css?v=54">
+  <link rel="stylesheet" href="/static/styles.css?v=68">
   <link rel="stylesheet" href="/static/voice-controls.css?v=51">
   <link rel="stylesheet" href="/static/game-location.css?v=1">
   <link rel="stylesheet" href="/static/game-voices.css?v=2">
@@ -39,9 +39,9 @@
       <span class="label">PLANESCAPE · VOICE STUDIO</span>
       <span class="list-loading-spinner" aria-hidden="true"></span>
       <strong id="listLoadingTitle">Wczytuję listę…</strong>
-      <p>Trwa pobieranie danych. Widok odświeży się po zakończeniu.</p>
+      <p id="listLoadingStatus">Trwa pobieranie danych. Widok odświeży się po zakończeniu.</p>
       <div class="list-loading-track" role="progressbar" aria-label="Postęp wczytywania listy" aria-valuetext="Wczytywanie trwa">
-        <span></span>
+        <span id="listLoadingProgressFill"></span>
       </div>
       <small id="listLoadingDetails">Aktywne listy: 1</small>
     </div>
@@ -63,17 +63,17 @@
           <p>Przeglądaj kwestie, dobieraj próbki postaci i twórz polskie nagrania gotowe do odsłuchu oraz oceny.</p>
         </div>
         <div class="overall-progress card-surface">
-          <div class="progress-heading"><div><span class="label">POSTĘP NAGRAŃ</span><strong id="progressText">Ładowanie manifestu…</strong></div><span class="progress-percent" id="progressPercent">—</span></div>
+          <div class="progress-heading"><div><span class="label">POSTĘP KWESTII</span><strong id="progressText">Ładowanie manifestu…</strong></div><span class="progress-percent" id="progressPercent">—</span></div>
           <div class="progress-track"><span id="progressFill"></span></div>
-          <div class="progress-foot"><span><b id="approvedCount">0</b> zatwierdzonych</span><span><b id="generatedCount">0</b> wygenerowanych</span><span><b id="totalCount">0</b> kwestii</span></div>
+          <div class="progress-foot"><span><b id="approvedCount">0</b> kwestii zatwierdzonych</span><span><b id="generatedCount">0</b> kwestii z gotowym audio</span><span><b id="totalCount">0</b> kwestii łącznie</span><span><b id="savedAudioCount">0</b> kwestii z zapisanym audio</span></div>
         </div>
       </section>
 
       <section class="metrics" aria-label="Podsumowanie projektu">
         <article class="metric card-surface"><span class="metric-icon icon-lines">≋</span><div><span class="label">KWESTIE</span><strong id="metricLines">—</strong><small>z polskiego pliku dialogów</small></div></article>
         <article class="metric card-surface"><span class="metric-icon icon-voices">◉</span><div><span class="label">POSTACIE</span><strong id="metricCharacters">—</strong><small>z przypisaną próbką referencyjną</small></div></article>
-        <button type="button" class="metric card-surface metric-filter" data-audio-filter="review" aria-pressed="false" title="Pokaż polskie audio oczekujące na odsłuch"><span class="metric-icon icon-ready">♫</span><span class="metric-copy"><span class="label">DO ODSŁUCHU</span><strong id="metricGenerated">—</strong><small>polskie próbki audio</small></span></button>
-        <button type="button" class="metric card-surface metric-filter" data-audio-filter="approved" aria-pressed="false" title="Pokaż zatwierdzone polskie nagrania"><span class="metric-icon icon-review">✓</span><span class="metric-copy"><span class="label">ZATWIERDZONE</span><strong id="metricApproved">—</strong><small>zaakceptowane ręcznie</small></span></button>
+        <button type="button" class="metric card-surface metric-filter" data-audio-filter="review" aria-pressed="false" title="Pokaż kwestie z polskim audio oczekującym na odsłuch"><span class="metric-icon icon-ready">♫</span><span class="metric-copy"><span class="label">DO ODSŁUCHU</span><strong id="metricGenerated">—</strong><small>kwestie z audio do oceny</small></span></button>
+        <button type="button" class="metric card-surface metric-filter" data-audio-filter="approved" aria-pressed="false" title="Pokaż kwestie z zatwierdzonym polskim audio"><span class="metric-icon icon-review">✓</span><span class="metric-copy"><span class="label">ZATWIERDZONE</span><strong id="metricApproved">—</strong><small>kwestie ręcznie zaakceptowane</small></span></button>
       </section>
 
       <section class="metrics nameless-overview-metrics" id="namelessOverviewMetrics" aria-label="Podsumowanie odpowiedzi Bezimiennego" hidden>
@@ -170,6 +170,44 @@
       </nav>
       <div class="workspace">
         <aside class="roster card-surface" id="rosterPanel">
+          <section class="sigil-catalog-sidebar" id="sigilCatalogSidebar" aria-label="Kategorie katalogu Sigil V2" hidden>
+            <div class="section-title"><div><span class="label">KATALOG SIGIL V2</span><h2>Grupy kwestii</h2></div><span class="count-badge" id="sigilCatalogSidebarCount">—</span></div>
+            <nav class="sigil-catalog-categories" aria-label="Wybierz zakres katalogu">
+              <button type="button" class="group-chip active" data-sigil-category="all" aria-pressed="true"><span class="sigil-category-name">Wszystkie wpisy</span><span class="sigil-category-total"><span id="sigilCountAll">—</span> tekstów</span><small id="sigilStatusAll">Wyg. — · zaak. —</small></button>
+              <div class="sigil-category-group">
+                <h3 class="sigil-category-group-label">DIALOGI · EN2 VV</h3>
+                <button type="button" class="group-chip" data-sigil-category="npc_dialogue" aria-pressed="false"><span class="sigil-category-name">Dialogi NPC</span><span class="sigil-category-total"><span id="sigilCountNpc">—</span> tekstów</span><small id="sigilStatusNpc">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="companions" aria-pressed="false"><span class="sigil-category-name">Towarzysze</span><span class="sigil-category-total"><span id="sigilCountCompanions">—</span> tekstów</span><small id="sigilStatusCompanions">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="key_npcs" aria-pressed="false"><span class="sigil-category-name">Ważni NPC</span><span class="sigil-category-total"><span id="sigilCountKeyNpcs">—</span> tekstów</span><small id="sigilStatusKeyNpcs">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="side_npcs" aria-pressed="false"><span class="sigil-category-name">Poboczni NPC</span><span class="sigil-category-total"><span id="sigilCountSideNpcs">—</span> tekstów</span><small id="sigilStatusSideNpcs">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="minor_npcs" aria-pressed="false"><span class="sigil-category-name">Pomniejsi NPC</span><span class="sigil-category-total"><span id="sigilCountMinorNpcs">—</span> tekstów</span><small id="sigilStatusMinorNpcs">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="player_response" aria-pressed="false"><span class="sigil-category-name">Bezimienny</span><span class="sigil-category-total"><span id="sigilCountPlayer">—</span> tekstów</span><small id="sigilStatusPlayer">Wyg. — · zaak. —</small></button>
+              </div>
+              <div class="sigil-category-group">
+                <h3 class="sigil-category-group-label">ODCZYT · PST FOREVER / EN2</h3>
+                <button type="button" class="group-chip" data-sigil-category="examine" aria-pressed="false"><span class="sigil-category-name">Oględziny</span><span class="sigil-category-total"><span id="sigilCountExamine">—</span> tekstów</span><small id="sigilStatusExamine">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="quest" aria-pressed="false"><span class="sigil-category-name">Zadania</span><span class="sigil-category-total"><span id="sigilCountQuests">—</span> tekstów</span><small id="sigilStatusQuests">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="journal" aria-pressed="false"><span class="sigil-category-name">Dziennik</span><span class="sigil-category-total"><span id="sigilCountJournal">—</span> tekstów</span><small id="sigilStatusJournal">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="bestiary" aria-pressed="false"><span class="sigil-category-name">Bestiariusz</span><span class="sigil-category-total"><span id="sigilCountBestiary">—</span> tekstów</span><small id="sigilStatusBestiary">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="item_description" aria-pressed="false"><span class="sigil-category-name">Opisy przedmiotów</span><span class="sigil-category-total"><span id="sigilCountItems">—</span> tekstów</span><small id="sigilStatusItems">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="spell" aria-pressed="false"><span class="sigil-category-name">Zaklęcia</span><span class="sigil-category-total"><span id="sigilCountSpells">—</span> tekstów</span><small id="sigilStatusSpells">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="biography" aria-pressed="false"><span class="sigil-category-name">Biografie</span><span class="sigil-category-total"><span id="sigilCountBiography">—</span> tekstów</span><small id="sigilStatusBiography">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="character_help" aria-pressed="false"><span class="sigil-category-name">Umiejętności i cechy</span><span class="sigil-category-total"><span id="sigilCountCharacterHelp">—</span> tekstów</span><small id="sigilStatusCharacterHelp">Wyg. — · zaak. —</small></button>
+              </div>
+              <div class="sigil-category-group">
+                <h3 class="sigil-category-group-label">POZOSTAŁE ŹRÓDŁA</h3>
+                <button type="button" class="group-chip" data-sigil-category="missing_polish" aria-pressed="false"><span class="sigil-category-name">Brak polskiego tekstu</span><span class="sigil-category-total"><span id="sigilCountMissingPolish">—</span> tekstów</span><small id="sigilStatusMissingPolish">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="en2_only" aria-pressed="false"><span class="sigil-category-name">Tylko EN2 poza grą</span><span class="sigil-category-total"><span id="sigilCountEn2Only">—</span> tekstów</span><small id="sigilStatusEn2Only">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="mod_only" aria-pressed="false"><span class="sigil-category-name">Inne teksty modów</span><span class="sigil-category-total"><span id="sigilCountModOnly">—</span> tekstów</span><small id="sigilStatusModOnly">Wyg. — · zaak. —</small></button>
+                <button type="button" class="group-chip" data-sigil-category="unclassified" aria-pressed="false"><span class="sigil-category-name">Pozostałe teksty</span><span class="sigil-category-total"><span id="sigilCountOther">—</span> tekstów</span><small id="sigilStatusOther">Wyg. — · zaak. —</small></button>
+              </div>
+            </nav>
+            <label class="search-field sigil-character-search"><span aria-hidden="true">⌕</span><input id="sigilCharacterSearch" type="search" aria-label="Szukaj postaci w katalogu Sigil V2" placeholder="Szukaj postaci…" autocomplete="off"></label>
+            <div class="sigil-character-list" id="sigilCharacterList" role="group" aria-label="Postacie z EN i manifestu projektu"><div class="loading-state">Wczytuję postacie…</div></div>
+            <details class="sigil-game-npc-roster" id="sigilGameNpcRoster"><summary>NPC z oryginalnych plików gry <span id="sigilGameNpcCount">—</span></summary><small id="sigilGameNpcSummary">Powiązania po DLG z plików CRE.</small><label class="search-field"><span aria-hidden="true">⌕</span><input id="sigilGameNpcSearch" type="search" aria-label="Szukaj NPC w oryginalnych plikach gry" placeholder="Szukaj NPC lub DLG…" autocomplete="off"></label><div id="sigilGameNpcList" role="group" aria-label="NPC z CRE i ich zasoby dialogów"><div class="loading-state">Wczytuję NPC z gry…</div></div></details>
+            <div class="sigil-sidebar-selection"><span class="label">WYBRANE KWESTIE</span><strong id="sigilCatalogSelectedCount">0</strong><button type="button" class="text-button" id="sigilCatalogClearSelection" title="Czyści cały wybór wpisów katalogu, kwestii projektu i odpowiedzi Bezimiennego.">Wyczyść wybór</button></div>
+            <p class="sigil-sidebar-note">Wybór zachowuje się podczas zmiany kategorii i stron. Dostępne akcje zależą od powiązania wpisu z istniejącą kwestią projektu.</p>
+          </section>
           <div class="section-title"><div><span class="label">OBSADA</span><h2>Postacie</h2></div><span class="count-badge" id="rosterCount">—</span></div>
           <label class="search-field roster-search"><span>⌕</span><input id="characterSearch" type="search" placeholder="Szukaj postaci…" autocomplete="off"></label>
           <div class="group-filter" id="groupFilters">
@@ -181,6 +219,7 @@
             <button class="group-chip" data-group="silent" aria-pressed="false">Cisza <span id="silentCount">—</span></button>
             <button class="group-chip reference-review-filter" id="referenceReviewFilterButton" data-reference-review aria-pressed="false" title="Pokaż postacie wymagające kontroli próbki referencyjnej">Sprawdź próbkę <span id="referenceReviewCount">—</span></button>
           </div>
+          <div class="roster-sigil-shortcut"><button type="button" class="button button-quiet" id="openMissingSigilForSpeaker">Pokaż brakujące kwestie z Sigil V2</button><small id="sigilRosterScope">Wszystkie postacie</small></div>
           <div class="roster-list" id="characterList"><div class="loading-state">Wczytuję obsadę…</div></div>
           <div class="roster-foot"><span class="legend-dot"></span> Próbka z angielskiego moda</div>
         </aside>
@@ -190,6 +229,7 @@
             <span class="label" data-i18n="ZAKRES PRACY">ZAKRES PRACY</span>
             <button type="button" class="button button-quiet active" id="dialogueSourceButton" data-dialogue-source="dialogues" aria-pressed="true" data-i18n="Dialogi i kwestie postaci">Dialogi i kwestie postaci</button>
             <button type="button" class="button button-quiet" id="revoicedSourceButton" data-dialogue-source="revoiced" aria-pressed="false" data-i18n="Teksty EN2 do nagrania">Teksty EN2 do nagrania</button>
+            <button type="button" class="button button-quiet" id="sigilCatalogSourceButton" data-dialogue-source="sigil" aria-pressed="false">Katalog Sigil V2</button>
             <small id="dialogueSourceDescription" data-i18n="Kwestie gry, głosy postaci i odpowiedzi Bezimiennego.">Kwestie gry, głosy postaci i odpowiedzi Bezimiennego.</small>
           </nav>
           <div id="dialogueCanonicalView">
@@ -249,9 +289,9 @@
           </div>
           <div class="selection-bar" id="selectionBar"><span><b id="selectedLabel">0</b> zaznaczonych</span><button id="clearSelectionButton" class="text-button">Wyczyść zaznaczenie</button></div>
           <div class="dialogue-list" id="dialogueList"><div class="loading-card card-surface">Przygotowuję polskie kwestie…</div></div>
-          <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony"><label for="dialoguePageInput">Idź do</label><input id="dialoguePageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony dialogów"><button type="button" class="button button-quiet" id="dialoguePageGo">Idź</button></div><button id="nextPage" class="button button-quiet" disabled>Dalej →</button></nav>
+          <nav class="pagination" aria-label="Strony dialogów"><button id="previousPage" class="button button-quiet" disabled>← Wstecz</button><span id="pageLabel">Strona 1 z 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony"><label for="dialoguePageInput">Idź do</label><input id="dialoguePageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony dialogów"><button type="button" class="button button-quiet" id="dialoguePageGo">Idź</button></div><button id="nextPage" class="button button-quiet" disabled>Dalej →</button><span id="dialogueBufferStatus" class="dialogue-buffer-status" role="status" aria-live="polite"></span></nav>
           </div>
-          <section class="revoiced-coverage-view card-surface" id="revoicedCoverageView" aria-labelledby="revoicedCoverageHeading" hidden>
+          <div id="revoicedCoverageHome"><section class="revoiced-coverage-view card-surface" id="revoicedCoverageView" aria-labelledby="revoicedCoverageHeading" hidden>
           <header class="revoiced-coverage-header"><div><span class="label">TEKSTY GRY · EN2 · AUDIO POLSKIE</span><h2 id="revoicedCoverageHeading">Teksty do nagrania</h2><p>Użyj wspólnych profili i próbek głosu, sprawdź kategorię oraz zgodność tekstu. Istniejące polskie audio projektu pojawi się przy odpowiadającym mu STRREF-ie. Pełna paczka może zawierać wbudowany runtime odczytu dziennika, zadań i opisów.</p></div><button type="button" class="button button-quiet" id="revoicedCoverageRefresh">Odśwież listę</button></header>
           <div class="revoiced-coverage-summary" id="revoicedCoverageSummary" aria-live="polite"></div>
           <div class="revoiced-coverage-additional" id="revoicedCoverageAdditionalSummary" aria-live="polite"></div>
@@ -267,9 +307,10 @@
             </div>
             <p class="revoiced-voice-help" id="revoicedVoiceStatus">Generowanie użyje aktywnego źródła wybranego profilu. Profil i zapisane próbki są wspólne z biblioteką głosów.</p>
           </section>
+
           <div class="revoiced-coverage-filters">
             <label class="revoiced-coverage-search"><span class="label">SZUKAJ</span><input id="revoicedCoverageSearch" type="search" placeholder="STRREF, tekst angielski lub polski…" autocomplete="off"></label>
-            <label><span class="label">GRUPA TEKSTU</span><select id="revoicedCoverageGroup"><option value="all">Wszystkie grupy</option><option value="dialogue">Dialogi z DLG</option><option value="restored_dialogue">Dialog przywrócony / poza DLG</option><option value="examine">Examine i opisy obiektów</option><option value="journal">Dziennik</option><option value="quest">Zadania</option><option value="biography">Biografie</option><option value="bestiary">Bestiariusz</option><option value="item">Przedmioty</option><option value="spell">Zaklęcia</option><option value="other">Pozostałe</option><option value="unclassified">Do sklasyfikowania</option></select></label>
+            <label><span class="label">GRUPA TEKSTU</span><select id="revoicedCoverageGroup"><option value="all">Wszystkie grupy</option><option value="dialogue">Dialogi z DLG</option><option value="restored_dialogue">Dialog przywrócony / poza DLG</option><option value="examine">Examine i opisy obiektów</option><option value="journal">Dziennik</option><option value="quest">Zadania</option><option value="biography">Biografie</option><option value="bestiary">Bestiariusz</option><option value="item">Przedmioty</option><option value="spell">Zaklęcia</option><option value="character_help">Umiejętności i cechy</option><option value="other">Pozostałe</option><option value="unclassified">Do sklasyfikowania</option></select></label>
             <label><span class="label">PRZEZNACZENIE</span><select id="revoicedCoverageVoiceUse"><option value="all">Wszystkie typy</option><option value="dialogue">Dialog</option><option value="read_aloud">Narracja i odczyt</option><option value="other">Pozostałe</option><option value="unclassified">Bez klasyfikacji</option></select></label>
             <label><span class="label">CUDZYSŁOWY</span><select id="revoicedCoverageQuoteStructure"><option value="all">Wszystkie struktury</option><option value="quoted">Tylko w cudzysłowie</option><option value="no_quotes">Bez cudzysłowu</option><option value="mixed">Tekst mieszany</option></select></label>
             <label><span class="label">DIALOG DLG</span><select id="revoicedCoverageDialogResource"><option value="all">Wszystkie dialogi</option></select></label>
@@ -285,6 +326,47 @@
           </section>
           <div class="revoiced-coverage-list" id="revoicedCoverageList" aria-live="polite"><div class="loading-state">Wczytuję porównanie…</div></div>
           <nav class="revoiced-coverage-pagination" aria-label="Strony porównania"><button type="button" class="button button-quiet" id="revoicedCoveragePrevious">← Wstecz</button><span id="revoicedCoveragePage">—</span><label class="revoiced-page-jump"><span>Idź do</span><input id="revoicedCoveragePageInput" type="number" min="1" value="1" aria-label="Numer strony"></label><button type="button" class="button button-quiet" id="revoicedCoveragePageGo">Idź</button><button type="button" class="button button-quiet" id="revoicedCoverageNext">Dalej →</button></nav>
+          </section>
+          </div>
+          <section class="sigil-catalog-view card-surface" id="sigilCatalogView" aria-labelledby="sigilCatalogHeading" hidden>
+          <header class="sigil-catalog-header"><div><span class="label">KATALOG GRY · EN · EN2 · AUDIO PL</span><h2 id="sigilCatalogHeading">Sigil V2 · baza tekstów i źródeł</h2><p id="sigilCatalogGameRoot">Katalog porównuje teksty gry z modami głosowymi i istniejącymi nagraniami projektu.</p></div><div class="sigil-catalog-header-actions"><button type="button" class="button button-quiet" id="sigilCatalogRuntimeImport">Wczytaj eksport PST Forever</button><input id="sigilCatalogRuntimeFile" type="file" accept=".log,.txt" aria-label="Wybierz log PST:EE Forever z eksportem Sigil" hidden><button type="button" class="button button-quiet" id="sigilCatalogRefresh" title="Filtry stosują się automatycznie; kliknij, aby ponownie pobrać wyniki.">Odśwież wyniki</button><button type="button" class="button button-quiet" id="sigilCatalogRebuild">Zbuduj lub odśwież katalog</button></div></header>
+            <div class="sigil-catalog-loading" id="sigilCatalogLoading" role="status" aria-live="polite" hidden><span id="sigilCatalogLoadingText">Wczytuję katalog…</span><div class="sigil-catalog-loading-track" aria-hidden="true"><span></span></div></div>
+            <div class="sigil-catalog-summary" id="sigilCatalogSummary" aria-live="polite"><div class="loading-card">Sprawdzam lokalny katalog…</div></div>
+            <div class="sigil-runtime-notice" id="sigilQuestRuntimeNotice" role="status" hidden></div>
+            <input id="sigilCatalogCategory" type="hidden" value="all"><div class="sigil-catalog-tools"><label><span class="label">W PROJEKCIE</span><select id="sigilCatalogProjectLink"><option value="all">Wszystkie</option><option value="missing">Brak w projekcie</option><option value="linked">Powiązane z projektem</option></select></label><label class="search-field"><span aria-hidden="true">⌕</span><input id="sigilCatalogSearch" type="search" aria-label="Szukaj w katalogu Sigil po tekście lub STRREF" placeholder="Szukaj tekstu, STRREF, postaci, DLG lub ResRef…" autocomplete="off"></label><label><span class="label">POLSKIE AUDIO</span><select id="sigilCatalogPolishAudio"><option value="all">Wszystkie</option><option value="has_audio">Ma audio projektu</option><option value="missing_audio">Brak audio projektu</option></select></label><label><span class="label">ŹRÓDŁO EN</span><select id="sigilCatalogEnAudio"><option value="all">Wszystkie</option><option value="has_audio">Ma plik audio</option><option value="missing_audio">Brak pliku audio</option></select></label><label><span class="label">ŹRÓDŁO EN2</span><select id="sigilCatalogEn2Audio"><option value="all">Wszystkie</option><option value="has_audio">Ma plik audio</option><option value="missing_audio">Brak pliku audio</option></select></label><label><span class="label">AUDIO ANGIELSKIE</span><select id="sigilCatalogModAudio"><option value="all">Wszystkie</option><option value="has_audio">Ma audio EN / EN2</option><option value="missing_audio">Brak audio EN / EN2</option></select></label><label><span class="label">STATUS KWESTII</span><select id="sigilCatalogStatus"><option value="all">Wszystkie</option><option value="missing_audio">Brak polskiego audio</option><option value="to_review">Do akceptacji</option><option value="approved">Zatwierdzone</option></select></label><label><span class="label">TEKST PL</span><select id="sigilCatalogTextStatus"><option value="all">Wszystkie</option><option value="missing">Brak polskiego tekstu</option><option value="present">Ma polski tekst</option></select></label><label><span class="label">RESREF</span><select id="sigilCatalogResrefLength"><option value="all">Wszystkie</option><option value="long">Dłuższy niż 8 znaków</option></select></label><label><span class="label">PORÓWNANIE EN / EN2</span><select id="sigilCatalogSourceMatch"><option value="all">Wszystkie</option><option value="both_equal">Wspólny tekst</option><option value="both_different">Teksty różne</option><option value="en_only">Tylko EN</option><option value="en2_only">Tylko EN2</option></select></label><label><span class="label">STRUKTURA GŁOSÓW</span><select id="sigilCatalogVoiceStructure"><option value="all">Wszystkie</option><option value="mixed">Narrator i postać</option><option value="narrator">Tylko narrator</option><option value="character">Tylko postać</option></select></label><label><span class="label">DUBBING Z GRY</span><select id="sigilCatalogDubbing"><option value="all">Wszystkie</option><option value="original">Ma oryginalny dubbing</option><option value="protected">Chroniony</option><option value="override">AI może zastąpić</option><option value="none">Bez dubbingu</option></select></label><label><span class="label">KLASYFIKACJA · EN2 / PST FOREVER</span><select id="sigilCatalogType"><option value="all">Wszystkie typy</option><option value="examine">Oględziny</option><option value="quest">Zadania</option><option value="journal">Dziennik</option><option value="bestiary">Bestiariusz</option><option value="item_description">Opisy przedmiotów</option><option value="spell">Zaklęcia</option><option value="biography">Biografie</option><option value="character_help">Umiejętności i cechy</option><option value="missing_polish">Brak polskiego tekstu</option><option value="other">Pozostałe</option><option value="unclassified">Do klasyfikacji</option></select></label></div>
+            <div class="sigil-catalog-bulk">
+              <span class="label">ZAZNACZANIE I AKCJE</span>
+              <button type="button" class="button button-quiet" id="sigilCatalogSelectPage" title="Dodaje do bieżącego wyboru wszystkie wpisy wczytane na tej stronie. Zachowuje zaznaczenia z innych stron.">Zaznacz stronę</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogSelectFiltered" title="Dodaje do wyboru wszystkie wpisy pasujące do bieżącej kategorii, filtrów i wyszukiwania, także z kolejnych stron.">Zaznacz wszystkie wyniki</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogSelectMissingReadAloud" title="Zastępuje bieżący wybór wpisami kwalifikującymi się do odczytu, które nie mają zatwierdzonego i aktywnego polskiego audio gotowego do paczki.">Zaznacz brakujące odczyty</button>
+              <label class="sigil-catalog-bulk-speaker"><span class="label">GŁOS ODCZYTU</span><select id="sigilCatalogBulkSpeaker" aria-label="Profil głosu odczytu dla zaznaczonych wpisów" title="Głos, który zostanie przypisany zaznaczonym wpisom odczytu. Sam wybór nie generuje nagrania."><option value="narrator">Narrator</option></select></label>
+              <button type="button" class="button button-quiet" id="sigilCatalogAssignSpeakerSelected" disabled title="Przypisuje wybrany profil głosu zaznaczonym wpisom odczytu. Nie generuje audio; pomija odpowiedzi Bezimiennego i wpisy bez obsługi odczytu.">Przypisz głos odczytu</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogAssignDefaultVoices" title="Uzupełnia brakujące przypisania w całym katalogu, nie tylko w zaznaczeniu. Zachowuje istniejące profile; narrator dostaje opisy i umiejętności, postacie swoje biografie, a Bezimienny dziennik i zadania.">Przypisz głosy domyślne</button>
+              <button type="button" class="button button-primary" id="sigilCatalogGenerateSelected" disabled title="Generuje audio dla zaznaczonych wpisów powiązanych z kwestiami projektu. Licznik w nazwie pokazuje liczbę kwestii projektu.">Generuj zaznaczone kwestie projektu</button>
+              <button type="button" class="button button-primary" id="sigilCatalogGenerateContentSelected" disabled title="Generuje polskie audio katalogu dla zaznaczonych STRREF-ów. Korzysta z polskiego tekstu katalogu; próbkę trzeba osobno odsłuchać, zatwierdzić i aktywować.">Generuj audio katalogu</button>
+              <button type="button" class="button button-primary" id="sigilCatalogGenerateRevoicedSelected" disabled title="Generuje polskie audio z tekstów EN2 dla zaznaczonych wpisów. Wpisy z odpowiednikiem EN mają pierwszeństwo EN i zostaną pominięte; limit partii wynosi 20 000.">Generuj polskie audio EN2</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogApproveSelected" disabled title="Zatwierdza dostępne nagrania projektu dla zaznaczonych powiązanych kwestii. Pomija wpisy bez nagrania do oceny.">Zatwierdź audio kwestii projektu</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogApproveContentSelected" disabled title="Zatwierdza próbki katalogu dla zaznaczonych wpisów i ustawia zatwierdzone próbki jako aktywne do paczki.">Zatwierdź i aktywuj audio katalogu</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogRevokeContentSelected" disabled title="Cofa akceptację próbek katalogu dla zaznaczonych wpisów i wyłącza je jako aktywne audio. Pliki pozostają w historii.">Cofnij akceptację audio katalogu</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogApproveRevoicedSelected" disabled title="Zatwierdza dostępne polskie nagrania EN2 dla zaznaczonych wpisów. Pomija wpisy bez próbki do oceny.">Zatwierdź audio EN2</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogRevokeRevoicedSelected" disabled title="Cofa akceptację polskich nagrań EN2 dla zaznaczonych wpisów. Pliki pozostają w historii.">Cofnij akceptację audio EN2</button>
+              <button type="button" class="button button-primary" id="sigilCatalogGenerateNamelessSelected" disabled title="Generuje audio wyłącznie dla zaznaczonych odpowiedzi Bezimiennego z panelu odpowiedzi.">Generuj odpowiedzi Bezimiennego</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogApproveNamelessSelected" disabled title="Zatwierdza gotowe nagrania zaznaczonych odpowiedzi Bezimiennego. Pomija odpowiedzi bez próbki.">Zatwierdź audio Bezimiennego</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogAllowDubbingOverride" disabled title="Pozwala przyszłej paczce zastąpić oryginalny dubbing polskim audio dla zaznaczonych STRREF-ów. Nie zmienia plików gry od razu.">Zezwól AI zastąpić dubbing</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogProtectDubbing" disabled title="Chroni oryginalny dubbing dla zaznaczonych STRREF-ów, aby paczka go nie zastępowała polskim audio.">Chroń oryginalny dubbing</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogBulkClearSelection" title="Czyści cały wybór wpisów katalogu, kwestii projektu i odpowiedzi Bezimiennego.">Wyczyść wybór</button>
+              <span id="sigilCatalogSelectionSummary" role="status">0 wybranych</span>
+            </div>
+            <div class="sigil-catalog-bulk sigil-catalog-revoiced-select">
+              <span class="label">ZAZNACZANIE EN2</span>
+              <button type="button" class="button button-quiet" id="sigilCatalogSelectMissingRevoicedPage" title="Dodaje wpisy z bieżącej strony, które mają źródło EN2, nie mają źródła EN i nie mają polskiego audio EN2.">Zaznacz bez polskiego audio EN2 na stronie</button>
+              <button type="button" class="button button-quiet" id="sigilCatalogSelectAllMissingRevoiced" title="Dodaje wszystkie wpisy pasujące do bieżących filtrów, które kwalifikują się do EN2 i nie mają polskiego audio EN2.">Zaznacz wszystkie bez polskiego audio EN2</button>
+            </div>
+            <div class="sigil-catalog-bulk-results" id="sigilCatalogBulkResults" hidden role="status" aria-live="polite"></div>
+            <details class="sigil-hybrid-management" id="sigilCatalogHybridTools"><summary>Dubbing hybrydowy · kolejka i akcje zbiorcze</summary><div class="sigil-hybrid-management-content"><p>Zaznaczenie dotyczy kwestii projektu. Partia może zawierać maksymalnie 250 kwestii; etap wstępny pokaże, które pozycje można rozpoznać albo generować.</p><div class="sigil-catalog-bulk"><button type="button" class="button button-quiet" id="sigilCatalogHybridTranscribeSelected" data-sigil-hybrid-operation="transcribe" disabled>Rozpoznaj zaznaczone dubbingi</button><button type="button" class="button button-primary" id="sigilCatalogHybridComposeSelected" data-sigil-hybrid-operation="compose" disabled>Generuj potwierdzone fragmenty</button><span id="sigilCatalogHybridSelectedCount" role="status">0 kwestii projektu</span></div><div id="sigilCatalogHybridPreflight" class="hybrid-preflight" hidden aria-live="polite"></div><section class="hybrid-queue-panel" aria-labelledby="sigilCatalogHybridQueueHeading"><header><div><span class="label">KOLEJKA LOKALNA</span><h3 id="sigilCatalogHybridQueueHeading">Zadania i postęp</h3></div><div class="hybrid-queue-actions"><button type="button" class="button button-quiet" data-sigil-hybrid-cancel-current hidden>Anuluj bieżącą kwestię</button><button type="button" class="button button-danger" data-sigil-hybrid-cancel-queue hidden>Anuluj kolejkę</button><button type="button" class="button button-quiet" data-sigil-hybrid-retry hidden>Ponów błędne</button><button type="button" class="button button-quiet" data-sigil-hybrid-refresh>Odśwież</button></div></header><div id="sigilCatalogHybridQueueContent" aria-live="polite"><p class="hybrid-empty">Rozwiń panel, aby wczytać stan kolejki.</p></div></section></div></details>
+            <details class="sigil-catalog-en2-browser" id="sigilCatalogEn2Browser"><summary>Teksty EN2 · pełny panel i operacje</summary><p>Ten sam panel EN2, filtry, przypisania głosu, korekty, generowanie i akceptacja co w zakresie „Teksty EN2 do nagrania”. Wspólne STRREF-y EN/EN2 nadal respektują pierwszeństwo EN.</p><div id="sigilCatalogEn2BrowserMount"></div></details>
+            <details class="sigil-catalog-hybrid-browser" id="sigilCatalogHybridBrowser"><summary>Przegląd dubbingu hybrydowego · wyszukiwanie i filtry</summary><p>To ten sam przegląd kwestii i filtrów co w zakładce „Dubbing hybrydowy”. Zmiany filtrów, zaznaczenia i szczegóły pozostają wspólne.</p><div id="sigilCatalogHybridBrowserMount"></div></details><details class="sigil-audio-history" id="sigilCatalogAudioHistory"><summary>Historia audio katalogu i projektu</summary><div class="sigil-catalog-tools"><label><span class="label">SZUKAJ W HISTORII</span><span class="search-field"><span aria-hidden="true">⌕</span><input id="sigilCatalogHistorySearch" type="search" placeholder="STRREF, tekst lub głos"></span></label><label><span class="label">ŹRÓDŁO AUDIO</span><select id="sigilCatalogHistorySource"><option value="all">Wszystkie źródła</option><option value="dialogue">Dialogi projektu</option><option value="en2">Polskie audio EN2</option><option value="nameless">Odpowiedzi Bezimiennego</option><option value="catalog">Próbki katalogu</option></select></label><label><span class="label">GŁOS</span><select id="sigilCatalogHistorySpeaker"><option value="">Wszystkie głosy</option></select></label><button type="button" class="button button-quiet" id="sigilCatalogHistoryRefresh">Odśwież historię</button></div><div id="sigilCatalogHistoryList" aria-live="polite"></div><nav class="sigil-catalog-pagination"><button type="button" class="button button-quiet" id="sigilCatalogHistoryPrevious" disabled>← Wstecz</button><span id="sigilCatalogHistoryPage">Strona 1</span><button type="button" class="button button-quiet" id="sigilCatalogHistoryNext" disabled>Dalej →</button></nav></details><div class="sigil-catalog-list" id="sigilCatalogList"><div class="loading-card">Odczytuję katalog…</div></div>
+            <nav class="sigil-catalog-pagination" aria-label="Strony katalogu"><button type="button" class="button button-quiet" id="sigilCatalogPrevious" disabled>← Wstecz</button><span id="sigilCatalogPageLabel">Strona 1</span><div class="pagination-jump" role="group" aria-label="Przejdź do strony katalogu"><label for="sigilCatalogPageInput">Idź do</label><input id="sigilCatalogPageInput" type="number" min="1" max="1" value="1" step="1" inputmode="numeric" aria-label="Numer strony katalogu"><button type="button" class="button button-quiet" id="sigilCatalogPageGo">Idź</button></div><button type="button" class="button button-quiet" id="sigilCatalogNext" disabled>Dalej →</button></nav>
           </section>
         </section>
         <section class="card-surface nameless-view" id="namelessView" hidden aria-labelledby="namelessTitle">
@@ -343,6 +425,7 @@
             <header><div><span class="label">KOLEJKA LOKALNA</span><h3 id="hybridQueueHeading">Zadania i postęp</h3></div><div class="hybrid-queue-actions"><button type="button" class="button button-quiet" id="hybridCancelCurrent" hidden>Anuluj bieżącą kwestię</button><button type="button" class="button button-danger" id="hybridCancelQueue" hidden>Anuluj kolejkę</button><button type="button" class="button button-quiet" id="hybridRetryQueue" hidden>Ponów błędne</button><button type="button" class="button button-quiet" id="hybridRefreshQueue">Odśwież</button></div></header>
             <div id="hybridQueueContent" aria-live="polite"><p class="hybrid-empty">Brak aktywnych zadań.</p></div>
           </section>
+          <div id="hybridBrowserHome"><div id="hybridBrowserContent">
           <section class="hybrid-browser" aria-labelledby="hybridBrowserHeading">
             <header><div><span class="label">KWESTIE Z POLSKIM DUBBINGIEM GRY</span><h3 id="hybridBrowserHeading">Przegląd i kontrola</h3></div><div class="hybrid-browser-tools"><span class="count-badge" id="hybridResultsCount">— kwestii</span><button type="button" class="button button-quiet" id="hybridClearFilters" disabled>Wyczyść filtry</button><button type="button" class="button button-quiet" id="hybridRefreshLines">Odśwież listę</button></div></header>
             <div class="hybrid-filters">
@@ -364,46 +447,57 @@
             <nav class="hybrid-pagination" aria-label="Strony dubbingu hybrydowego"><button type="button" class="button button-quiet" id="hybridPreviousPage" disabled>← Wstecz</button><span id="hybridPageLabel">Strona 1 z 1</span><div class="pagination-jump"><label for="hybridPageInput">Idź do</label><input id="hybridPageInput" type="number" min="1" max="1" value="1" step="1" aria-label="Numer strony dubbingu hybrydowego"><button type="button" class="button button-quiet" id="hybridPageGo">Idź</button></div><button type="button" class="button button-quiet" id="hybridNextPage" disabled>Dalej →</button></nav>
           </section>
           <section id="hybridDetailPanel" class="hybrid-detail-panel" aria-labelledby="hybridDetailHeading" hidden></section>
+          </div></div>
         </section>
         <section class="mod-build-view card-surface" id="modBuildView" aria-labelledby="modBuildHeading" hidden>
-          <header class="mod-build-header"><div><span class="label">WYDAWANIE · WEIDU · HISTORIA</span><h2 id="modBuildHeading">Budowanie moda</h2><p>Przygotuj pełne wydanie albo samodzielną aktualizację moda. Aplikacja tworzy archiwum do pobrania i nie instaluje go w grze.</p></div><span class="count-badge" id="packageReleaseCount">0 wydań</span></header>
+          <header class="mod-build-header"><div><span class="label">WYDAWANIE · WEIDU · SIGIL V2</span><h2 id="modBuildHeading">Centrum wydań moda</h2><p>Wybierz zawartość, sprawdź gotowość kategorii i zbuduj paczkę do instalacji w grze.</p></div><span class="count-badge" id="packageReleaseCount">0 wydań</span></header>
+          <nav class="mod-build-steps" aria-label="Etapy budowania wydania">
+            <a href="#packageReadinessHeading"><span>01</span><strong>Zawartość</strong></a><a href="#packageReleaseSettingsHeading"><span>02</span><strong>Konfiguracja</strong></a><a href="#buildPackageButton"><span>03</span><strong>Kompilacja</strong></a><a href="#packageHistoryHeading"><span>04</span><strong>Historia</strong></a>
+          </nav>
           <section class="mod-build-readiness" aria-labelledby="packageReadinessHeading">
             <div class="mod-readiness-layout">
               <div class="mod-readiness-main">
                 <div class="mod-build-section-heading"><div><span class="label">KONTROLA ZAWARTOŚCI</span><h3 id="packageReadinessHeading">Gotowość projektu</h3></div></div>
-                <div class="mod-package-status-filters" role="group" aria-label="Podsumowanie zawartości moda">
-                  <span class="mod-status-chip">Pełny zakres projektu</span><span class="mod-status-chip">4 komponenty postaci · opcjonalny Bezimienny</span><span class="mod-status-chip">Zatwierdzone EN2 · dialogi i wbudowany odczyt</span><span class="mod-status-chip">Wynik gry: OGG mono · 22,05 kHz · .WAV</span>
+                <label class="package-scope-native"><span class="label">Zakres moda</span><select id="packageScope"><option value="full" data-i18n="Pełny mod · postacie + Bezimienny + Sigil V2">Pełny mod · postacie + Bezimienny + Sigil V2</option><option value="characters" data-i18n="Tylko postacie">Tylko postacie</option><option value="nameless" data-i18n="Tylko Bezimienny">Tylko Bezimienny</option><option value="sigil" data-i18n="Tylko Sigil V2 · odczyt tekstów">Tylko Sigil V2 · odczyt tekstów</option></select></label>
+                <div class="package-scope-tiles" id="packageScopeTiles" role="group" aria-label="Wybierz zawartość wydania">
+                  <button type="button" class="package-scope-tile" data-package-scope="full" aria-pressed="true"><span class="label">PEŁNE WYDANIE</span><strong>Postacie + Bezimienny + Sigil V2</strong><small>Dialogi, odpowiedzi i odczyt tekstów gry</small></button>
+                  <button type="button" class="package-scope-tile" data-package-scope="characters" aria-pressed="false"><span class="label">DIALOGI</span><strong>Postacie</strong><small>Głosy postaci i narzędzia dialogu</small></button>
+                  <button type="button" class="package-scope-tile" data-package-scope="nameless" aria-pressed="false"><span class="label">ODPOWIEDZI</span><strong>Bezimienny</strong><small>Zatwierdzone kwestie gracza</small></button>
+                  <button type="button" class="package-scope-tile" data-package-scope="sigil" aria-pressed="false"><span class="label">ODCZYT GRY</span><strong>Sigil V2</strong><small>Odczyt kategorii EN2 i PST Forever</small></button>
                 </div>
-                <div class="originals-summary">
+                <div class="package-readiness-tiles" id="packageReadinessTiles" aria-label="Gotowość elementów wydania"></div>
+                <div class="originals-summary package-protection-tile">
                   <span>Chronione kwestie z polskim dubbingiem</span> <strong id="protectedOriginals">—</strong>
                   <small>Paczka pomija chronione kwestie. Nie cofa zmian wprowadzonych przez wcześniej zainstalowane mody.</small>
                 </div>
                 <div id="packageReadiness" class="package-readiness">Sprawdzam teksty i nagrania…</div>
               </div>
-              <a class="mod-report-tile" href="/api/report" target="_blank" rel="noreferrer">
-                <span class="label">RAPORT PROJEKTU</span><strong>Raport mapowania</strong>
-                <small>Sprawdź przypisania STRREF i RESREF</small>
-                <span class="mod-report-tile-action">Otwórz raport <span aria-hidden="true">↗</span></span>
-              </a>
+              <a class="mod-report-tile" href="/api/report" target="_blank" rel="noreferrer"><span class="label">RAPORT</span><strong>Mapowanie STRREF / RESREF</strong><small>Sprawdź dopasowania tekstów i źródeł</small><span class="mod-report-tile-action">Otwórz raport <span aria-hidden="true">↗</span></span></a>
             </div>
           </section>
+          <section class="package-runtime-summary package-runtime-dashboard" aria-labelledby="packageRuntimeHeading">
+            <div class="package-runtime-heading"><div><span class="label">SIGIL V2 · PST FOREVER</span><h4 id="packageRuntimeHeading">Odczyt tekstów w grze</h4></div><span id="packageRuntimeStatus" class="package-runtime-state" data-state="checking" role="status">Sprawdzam zawartość…</span></div>
+            <p>Podsumowanie zatwierdzonych nagrań z kategorii EN2 i PST Forever, które mogą wejść do runtime’u audio w grze.</p>
+            <div class="package-runtime-categories" id="packageRuntimeCategories" aria-label="Nagrane teksty według kategorii Sigil"></div>
+            <small id="packageRuntimeInstallHint">Runtime zostanie dołączony, gdy zakres zawiera zatwierdzone nagrania odczytu.</small>
+          </section>
           <section class="mod-release-form" aria-labelledby="packageReleaseSettingsHeading">
-            <div class="mod-build-section-heading"><div><span class="label">METADANE WYDANIA</span><h3 id="packageReleaseSettingsHeading">Nowe wydanie</h3></div></div>
+            <div class="mod-build-section-heading"><div><span class="label">KONFIGURACJA · 02</span><h3 id="packageReleaseSettingsHeading">Ustawienia wydania</h3><p class="mod-section-description">Ustal numer, typ paczki i źródło nagrań przed kompilacją.</p></div></div>
             <div class="mod-release-fields">
               <label><span class="label">WERSJA MODA</span><input id="packageVersion" type="text" inputmode="numeric" maxlength="32" value="0.1.0" placeholder="1.2.3"></label>
               <label><span class="label">RODZAJ WYDANIA</span><select id="packageReleaseType"><option value="full">Pełne wydanie</option><option value="update">Aktualizacja z wcześniejszej wersji</option></select></label>
-              <label><span class="label">ZAKRES MODA</span><select id="packageScope"><option value="full">Postacie + Bezimienny</option><option value="characters">Same postacie</option><option value="nameless">Sam Bezimienny</option></select></label>
-              <label><span class="label">ŹRÓDŁO NAGRAŃ</span><select id="packageAudioSource" aria-describedby="packageAudioSourceHint"><option value="active">Aktywne nagrania</option><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option><option value="drama3-w4a8">Drama 3 · W4A8</option></select></label>
+              <label id="packageAudioSourceField"><span class="label" id="packageAudioSourceLabel">ŹRÓDŁO NAGRAŃ</span><select id="packageAudioSource" aria-describedby="packageAudioSourceHint"><option value="active">Aktywne nagrania</option><option value="voxcpm2">VoxCPM2</option><option value="reverb">Reverb-TTS</option><option value="omnivoice">OmniVoice</option><option value="drama3-q3">Drama 3 · Q3_K_S</option><option value="drama3-q4">Drama 3 · Q4_K_S</option><option value="drama3-w4a8">Drama 3 · W4A8</option></select></label>
               <label id="packageBaseReleaseField" hidden><span class="label">WERSJA BAZOWA</span><select id="packageBaseRelease"><option value="">Wybierz zapisane wydanie</option></select></label>
-              <label class="wide package-preview-option"><span><input id="packageNamelessPreview" type="checkbox" checked> Dodaj głośniczki przy odpowiedziach Bezimiennego</span><small>Przycisk `&gt;` pozwala odsłuchać nagranie przed wyborem odpowiedzi. Jest domyślnie dołączony do pełnego moda i moda Bezimiennego.</small></label>
-              <label class="wide package-preview-option"><span><input id="packageGameStrrefToggle" type="checkbox" checked> Dodaj przełącznik STRREF do menu dialogu NPC i Bezimiennego</span><small>W oknie dialogu dodaje przyciski STRREF + / STRREF −, które włączają i wyłączają numery silnika PST:EE. Działa wspólnie dla dialogów NPC i wyborów Bezimiennego. Wymaga zgodnego UI.MENU.</small></label>
-              <label class="wide package-preview-option"><span><input id="packageIncludeWeiduExe" type="checkbox" checked> Dołącz graficzny instalator moda</span><small>Zalecane. Launcher zawiera silnik WeiDU, sprawdza folder gry i pozwala wybrać komponenty. Odznacz dla wariantu Nexus Mods bez pliku EXE; README opisze ręczną instalację z oficjalnym WeiDU.</small></label>
+              <div class="package-option-heading wide"><span class="label">DODATKI INSTALATORA</span><p>Opcjonalne elementy interfejsu gry i sposobu instalacji.</p></div>
+              <label class="package-preview-option"><span><input id="packageNamelessPreview" type="checkbox" checked> Odsłuch odpowiedzi Bezimiennego</span><small>Dodaje przycisk odsłuchu przed wyborem kwestii gracza. Dostępny w pełnym modzie i paczce Bezimiennego.</small></label>
+              <label class="package-preview-option"><span><input id="packageGameStrrefToggle" type="checkbox" checked> Numery STRREF w dialogach</span><small>Dodaje przełączniki STRREF + / STRREF − w menu dialogu NPC i wyborów Bezimiennego. Wymaga zgodnego UI.MENU.</small></label>
+              <label class="package-preview-option"><span><input id="packageIncludeWeiduExe" type="checkbox" checked> Launcher z WeiDU</span><small>Dołącza graficzny instalator, który wybiera folder gry i komponenty. Wyłącz dla archiwum bez EXE.</small></label>
               <label class="wide"><span class="label">OPIS ZMIAN · OPCJONALNIE</span><textarea id="packageReleaseNotes" rows="3" maxlength="4000" placeholder="Opisz zmiany w tym wydaniu"></textarea></label>
             </div>
-            <p id="packageAudioSourceHint" data-i18n="Budowa sprawdza aktualny OGG i używa go, jeśli jest dostępny; inaczej konwertuje wybrane źródło. Pełna paczka dołącza zatwierdzone teksty EN2 oraz własny runtime odczytu dziennika i opisów.">Budowa sprawdza aktualny OGG i używa go, jeśli jest dostępny; inaczej konwertuje wybrane źródło. Pełna paczka dołącza zatwierdzone teksty EN2 oraz własny runtime odczytu dziennika i opisów.</p>
+            <p class="package-info-tile" id="packageAudioSourceHint" data-i18n="Budowa używa aktywnego OGG, jeśli istnieje; w przeciwnym razie konwertuje wybrane źródło. Zatwierdzone nagrania EN2 oraz audio odczytu są dołączane jako osobne komponenty WeiDU.">Budowa używa aktywnego OGG, jeśli istnieje; w przeciwnym razie konwertuje wybrane źródło. Zatwierdzone nagrania EN2 oraz audio odczytu są dołączane jako osobne komponenty WeiDU. W zakresie Sigil V2 używane są aktywne zatwierdzone nagrania katalogu.</p>
             <div id="packageModelCounts" class="mod-model-counts" aria-live="polite"></div>
-            <p id="packageReleaseTypeHint">Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech głównych komponentów; narzędzia dialogu są dopisywane na końcu.</p>
-            <div class="mod-build-actions"><button id="buildPackageButton" class="button button-primary" disabled>Buduj pełny instalator</button></div>
+            <p class="package-info-tile" id="packageReleaseTypeHint">Pełny instalator zawiera wszystkie gotowe kwestie. Kolejne wydania zachowują nazwę TP2 i kolejność czterech głównych komponentów; narzędzia dialogu są dopisywane na końcu.</p>
+            <div class="mod-build-actions"><div><span class="label">GOTOWY DO KOMPILACJI?</span><small>Przed startem sprawdzimy pliki i wymagane komponenty.</small></div><button id="buildPackageButton" class="button button-primary" disabled>Buduj pełny instalator</button></div>
             <div class="package-progress" id="packageProgress" hidden>
               <div class="mod-package-progress-label"><strong id="packageStage">Oczekuję na kompilację…</strong><span id="packagePercent">0%</span></div>
               <div class="progress-track"><span id="packageFill"></span></div>
@@ -417,11 +511,11 @@
             <a id="packageDownload" class="package-download" hidden>Pobierz gotową paczkę</a>
           </section>
           <section class="mod-build-jobs" aria-labelledby="packageBuildJobsHeading">
-            <div class="mod-build-section-heading"><div><span class="label">ZADANIA KOMPILACJI</span><h3 id="packageBuildJobsHeading">Nieukończone kompilacje</h3></div><div class="mod-history-tools"><span id="packageBuildJobCount" class="count-badge">0 zadań</span><button id="refreshPackageBuildJobs" type="button" class="button button-quiet">Odśwież</button></div></div>
+            <div class="mod-build-section-heading"><div><span class="label">KOMPILACJA · 03</span><h3 id="packageBuildJobsHeading">Aktywne zadania</h3><p class="mod-section-description">Postęp bieżących budów oraz możliwość wznowienia pracy.</p></div><div class="mod-history-tools"><span id="packageBuildJobCount" class="count-badge">0 zadań</span><button id="refreshPackageBuildJobs" type="button" class="button button-quiet">Odśwież</button></div></div>
             <div id="packageBuildJobs" class="mod-build-job-list" aria-live="polite"><div class="audio-library-empty">Wczytuję zadania kompilacji…</div></div>
           </section>
           <section class="mod-release-history" aria-labelledby="packageHistoryHeading">
-            <div class="mod-build-section-heading"><div><span class="label">LOKALNE ARTEFAKTY</span><h3 id="packageHistoryHeading">Historia wydań</h3></div><div class="mod-history-tools"><label><span class="label">FILTR</span><select id="packageHistoryFilter"><option value="all">Wszystkie wydania</option><option value="full">Pełne wydania</option><option value="update">Aktualizacje</option></select></label><button id="packageHistoryClearFilter" type="button" class="button button-quiet" disabled>Wyczyść filtry</button><button id="refreshPackageReleases" type="button" class="button button-quiet">Odśwież</button></div></div>
+            <div class="mod-build-section-heading"><div><span class="label">ARCHIWUM · 04</span><h3 id="packageHistoryHeading">Historia wydań</h3><p class="mod-section-description">Pobieraj, weryfikuj lub usuwaj lokalne paczki projektu.</p></div><div class="mod-history-tools"><label><span class="label">FILTR</span><select id="packageHistoryFilter"><option value="all">Wszystkie wydania</option><option value="full">Pełne wydania</option><option value="update">Aktualizacje</option></select></label><button id="packageHistoryClearFilter" type="button" class="button button-quiet" disabled>Wyczyść filtry</button><button id="refreshPackageReleases" type="button" class="button button-quiet">Odśwież</button></div></div>
             <div id="packageReleaseHistory" class="mod-release-history-list" aria-live="polite"><div class="audio-library-empty">Wczytuję historię wydań…</div></div>
           </section>
         </section>
@@ -842,6 +936,13 @@
         </section>
       </div>
     </main>
+    <dialog class="sigil-voice-workspace-dialog" id="sigilVoiceWorkspaceDialog" aria-labelledby="sigilVoiceWorkspaceTitle">
+      <header class="sigil-voice-workspace-heading">
+        <div><span class="label" id="sigilVoiceWorkspaceLabel">GŁOS POSTACI</span><h2 id="sigilVoiceWorkspaceTitle">Głos postaci</h2></div>
+        <button type="button" class="button button-quiet" id="sigilVoiceWorkspaceClose" aria-label="Wróć do katalogu Sigil">Wróć do katalogu</button>
+      </header>
+      <div class="sigil-voice-workspace-slot" id="sigilVoiceWorkspaceSlot"></div>
+    </dialog>
     <dialog class="game-location-dialog" id="gameLocationDialog" aria-labelledby="gameLocationTitle">
       <form class="game-location-card" id="gameLocationForm" method="dialog">
         <header><span class="label">USTAWIENIA LOKALNE</span><button type="button" class="button button-quiet game-location-close" id="closeGameLocation" aria-label="Zamknij">×</button></header>
@@ -925,6 +1026,6 @@
   <script src="/static/drama-reference-live.js?v=1" defer></script>
   <script src="/static/drama-reference-presets.js?v=1" defer></script>
   <script src="/static/startup-task-policy.js?v=1" defer></script>
-  <script src="/static/app.js?v=136" defer></script>
+  <script src="/static/app.js?v=160" defer></script>
 </body>
 </html>

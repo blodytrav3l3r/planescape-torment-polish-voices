@@ -15,6 +15,7 @@
 /work/
 /manifests/generated/
 /logs/
+/local-test-captures/
 
 # Infinity Engine assets and archives.
 *.tlk
@@ -49,3 +50,6 @@ config/local.toml
 # Local browser profiles used while capturing promotional screenshots.
 /promo-site/.edge-temp-profile*/
 /promo-site/.voice-studio-capture-profile/
+
+# Rust/Tauri launcher build artifacts
+/launcher/src-tauri/target/

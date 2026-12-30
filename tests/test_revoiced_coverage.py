@@ -199,6 +199,7 @@ def test_revoiced_coverage_filters_by_dlg_resource(monkeypatch):
 
 def test_revoiced_voice_route_persists_selected_profile(monkeypatch):
     state = {"voice_profiles": {}, "voice_samples": {}}
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": []})
     monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {"items": [{"source": "revoiced", "strref": 2844}]})
     monkeypatch.setattr(server, "state_snapshot", lambda: state)
     monkeypatch.setattr(server, "update_state", lambda update: state.update(update(state)))
@@ -303,7 +304,51 @@ def test_revoiced_coverage_finds_audio_by_matching_english_and_polish_text(monke
     assert [item["strref"] for item in with_audio.json()["items"]] == [427]
 
 
+def test_revoiced_audio_index_ignores_samples_when_en_source_exists(monkeypatch, tmp_path):
+    sample_root = tmp_path / "voice-samples"
+    speaker_root = sample_root / "narrator"
+    speaker_root.mkdir(parents=True)
+    shared_id = "a" * 32
+    en2_only_id = "b" * 32
+    (speaker_root / f"{shared_id}.wav").write_bytes(b"shared")
+    (speaker_root / f"{en2_only_id}.wav").write_bytes(b"en2-only")
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", sample_root)
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [
+        {"strref": 427, "sources": {"en": [{"resref": "EN427"}], "en2": [{"resref": "EN2427"}]}},
+        {"strref": 428, "sources": {"en": [], "en2": [{"resref": "EN2428"}]}},
+    ]})
+
+    audio = server.revoiced_voice_audio_index({"voice_samples": {"narrator": [
+        {"id": shared_id, "purpose": "revoiced-polish", "revoiced_strref": 427},
+        {"id": en2_only_id, "purpose": "revoiced-polish", "revoiced_strref": 428},
+    ]}})
+
+    assert set(audio) == {428}
+    assert audio[428][0]["id"] == en2_only_id
+
+
+def test_shared_en_strref_rejects_en2_audio_and_generation(monkeypatch):
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [
+        {"strref": 427, "sources": {"en": [{"resref": "EN427"}], "en2": [{"resref": "EN2427"}] }},
+    ]})
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [{"source": "revoiced", "strref": 427, "resref": "VV427"}],
+    })
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    audio = client.get("/api/revoiced/427/audio")
+    generation = client.post("/api/revoiced/427/polish-audio", headers={"Origin": "http://127.0.0.1:8765"}, json={
+        "speaker_id": "narrator", "text": "Test.",
+    })
+
+    assert audio.status_code == 409
+    assert generation.status_code == 409
+
+
 def test_revoiced_selectable_filter_uses_project_audio_text_matches(monkeypatch):
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [
+        {"strref": 427, "sources": {"en": [], "en2": [{"resref": "VV427"}]}}
+    ]})
     monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
         "items": [{
             "source": "revoiced", "strref": 427, "scope": "dialogue",
@@ -332,9 +377,45 @@ def test_revoiced_selectable_filter_uses_project_audio_text_matches(monkeypatch)
     assert [item["strref"] for item in with_audio.json()["items"]] == [427]
 
 
+def test_shared_en_project_audio_is_visible_but_not_selectable_for_en2(monkeypatch):
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [
+        {"strref": 427, "sources": {"en": [{"resref": "EN427"}], "en2": [{"resref": "VV427"}]}}
+    ]})
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
+        "items": [{
+            "source": "revoiced", "strref": 427, "scope": "dialogue",
+            "dialog_resources": ["DTEST"], "category": "dialogue",
+            "game_english_text": "Dhall is in the receiving room.",
+            "polish_text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }],
+        "summary": {},
+    })
+    monkeypatch.setattr(server, "state_snapshot", lambda: {
+        "voice_samples": {}, "approved_ids": [], "polish_text_overrides": {},
+    })
+    monkeypatch.setattr(server, "audio_library_audio_index", lambda: [
+        ({
+            "id": "matching-audio", "strref": 900, "speaker_id": "morte",
+            "english_text": "Dhall is in the receiving room.",
+            "polish_text": "Znajdziesz Dhalla w sali odbiorczej.",
+        }, {}, server.ROOT / "matching.wav"),
+    ])
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765")
+
+    coverage = client.get("/api/revoiced/coverage?scope=dialogue")
+    selectable = client.get("/api/revoiced/coverage/selectable?audio_status=has_audio")
+
+    assert coverage.json()["items"][0]["polish_audio"][0]["id"] == "matching-audio"
+    assert coverage.json()["items"][0]["en2_audio_ignored"] is True
+    assert selectable.json()["items"] == []
+
+
 def test_revoiced_selectable_filter_ignores_missing_voice_sample_file(monkeypatch, tmp_path):
     sample_id = "a" * 32
     monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path)
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [
+        {"strref": 427, "sources": {"en": [], "en2": [{"resref": "VV427"}]}}
+    ]})
     monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {
         "items": [{
             "source": "revoiced", "strref": 427, "scope": "dialogue",

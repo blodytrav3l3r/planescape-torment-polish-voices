@@ -6,3 +6,4 @@ resources/engine/COPYING-WeiDU.txt
 resources/assets/
 resources/default-manifest.json
 .tmp/
+src-tauri/target/

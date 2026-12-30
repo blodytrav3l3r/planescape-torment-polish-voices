@@ -34,6 +34,43 @@ const I18N = {
     installTitle: "Gotowe do instalacji",
     installCopy: "Po wybraniu folderu gry i komponentów uruchom instalator.",
     uninstallButton: "Odinstaluj mod",
+    installRuntimeButton: "Zainstaluj runtime odczytu",
+    restoreRuntimeButton: "Przywróć poprzednie pliki runtime’u",
+    voiceSettingsEyebrow: "USTAWIENIA RUNTIME’U",
+    voiceSettingsInstalled: "RUNTIME GOTOWY",
+    voiceSettingsNotInstalled: "BRAK RUNTIME’U",
+    voiceSettingsTitle: "Zarządzanie głosami w grze",
+    voiceSettingsCopy: "Dialogi i odpowiedzi instaluje się z wybranych komponentów. Te przełączniki sterują dodatkowymi głosami tekstu w grze.",
+    voiceSettingsMissing: "Zainstaluj komponent „Odczyt tekstów Sigil V2 / EN2”, aby włączyć te ustawienia.",
+    voiceSettingsReady: "Ustawienia zapisują się w konfiguracji runtime’u głosowego.",
+    voiceSettingsSave: "Zapisz ustawienia głosu",
+    voiceSettingsSaved: "Zapisano ustawienia głosu.",
+    voiceSettingExamine: "Czytaj punkty informacji",
+    voiceSettingExamineDesc: "Odtwarzaj opis po kliknięciu punktu informacji w świecie.",
+    voiceSettingCut: "Przerywaj poprzednią kwestię",
+    voiceSettingCutDesc: "Nowy dialog lub głos tekstu zatrzymuje poprzednie nagranie.",
+    voiceSettingQuests: "Czytaj zadania",
+    voiceSettingQuestsDesc: "Odtwarzaj aktualnie wybrany wpis zadania głosem Bezimiennego.",
+    voiceSettingJournal: "Czytaj wpisy dziennika",
+    voiceSettingJournalDesc: "Odtwarzaj wybrany wpis dziennika.",
+    voiceSettingBestiary: "Czytaj bestiariusz",
+    voiceSettingBestiaryDesc: "Odtwarzaj wybrany opis stworzenia głosem narratora.",
+    voiceSettingItems: "Czytaj opisy przedmiotów",
+    voiceSettingItemsDesc: "Czytaj opis, pomijając liczby i parametry.",
+    voiceSettingSpells: "Czytaj opisy zaklęć",
+    voiceSettingSpellsDesc: "Odtwarzaj opis zaklęcia głosem narratora.",
+    voiceSettingBiography: "Czytaj biografie",
+    voiceSettingBiographyDesc: "Postać czyta własną biografię na ekranie postaci.",
+    voiceSettingCharacterHelp: "Czytaj opisy cech i umiejętności",
+    voiceSettingCharacterHelpDesc: "Odtwarzaj opisy pomocy na ekranie postaci.",
+    voiceSettingNarration: "Panel czytania nowych wpisów",
+    voiceSettingNarrationDesc: "Kolejka odczytu nowych wpisów dziennika i bestiariusza.",
+    voiceSettingNarrationJournal: "Nowe wpisy dziennika",
+    voiceSettingNarrationBestiary: "Nowe wpisy bestiariusza",
+    voiceSettingDelay: "Opóźnienie panelu czytania",
+    voiceSettingDelayDesc: "Czas oczekiwania przed odczytem; od 0 do 10 sekund.",
+    runtimeInstallSuccess: "Runtime odczytu został zainstalowany. Uruchom grę i wyeksportuj katalog Sigil.",
+    runtimeRestoreSuccess: "Przywrócono pliki runtime’u sprzed instalacji.",
     installButton: "Zainstaluj mod",
     reinstallButton: "Zainstaluj ponownie",
     installUpdateButton: "Zainstaluj aktualizację",
@@ -43,6 +80,7 @@ const I18N = {
     logLabel: "LOG INSTALATORA",
     footerNote: "Fanowski projekt polskiego audio. Niepowiązany z właścicielami praw do Planescape: Torment. Instalator korzysta z silnika WeiDU.",
     scopeFull: "POSTACIE + BEZIMIENNY",
+    scopeSigil: "SIGIL V2 · ODCZYT",
     scopeCharacters: "SAME POSTACIE",
     scopeNameless: "SAM BEZIMIENNY",
     checkFound: "Znaleziono",
@@ -73,13 +111,17 @@ const I18N = {
     startingWeiDU: "Uruchamiam WeiDU…",
     progressInstalling: "Instaluję mod…",
     progressUninstalling: "Odinstalowuję mod…",
-    progressWait: "WeiDU działa · czekam na komunikaty",
+    progressWait: "WeiDU działa · czekam na pierwszy etap",
     progressCopying: "Kopiowanie plików moda",
     progressPreparingEngine: "Przygotowuję silnik WeiDU",
     progressDone: "Zakończono",
     progressError: "Błąd",
     progressComponent: "Komponent {done} / {total}",
-    installSuccess: "Mod został zainstalowany. Możesz uruchomić grę.",
+    progressAudioCopied: "Pliki audio: {count} / {total}",
+    cancelInstall: "Anuluj instalację",
+    cancelRequested: "Anuluję po zakończeniu bieżącego etapu…",
+    cancelAfterWeiDU: "WeiDU modyfikuje teraz pliki gry; anulowanie będzie dostępne po tym etapie.",
+    installSuccess: "Mod został zainstalowany. Uruchom ponownie grę, aby załadować zmiany dialogów i głośniczków.",
     uninstallSuccess: "Mod został odinstalowany.",
     installFailed: "Instalacja nie powiodła się: {message}",
     uninstallFailed: "Deinstalacja nie powiodła się: {message}",
@@ -102,8 +144,8 @@ const I18N = {
     componentStrrefToggleDesc: "Przyciski STRREF + / − w oknie dialogu. Wymaga zgodnego UI.MENU.",
     componentRevoicedDialogue: "Dodatkowe dialogi EN2",
     componentRevoicedDialogueDesc: "Zatwierdzone polskie nagrania EN2 dla kwestii z potwierdzonym DLG i zgodnym tekstem angielskim.",
-    componentReadAloud: "Dziennik, zadania i opisy",
-    componentReadAloudDesc: "Dołącza polskie nagrania EN2 oraz wbudowany runtime. Nie wymaga osobnego PST:EE Forever.",
+    componentReadAloud: "Odczyt tekstów Sigil V2 / EN2",
+    componentReadAloudDesc: "Dołącza zaakceptowane nagrania kategorii Sigil V2 i runtime PST Forever: oględziny, dziennik, zadania, bestiariusz, biografie, opisy, zaklęcia oraz pomoc postaci.",
     componentGeneric: "Komponent moda",
     componentGenericDesc: "Dodatkowy komponent instalatora WeiDU.",
     tagExperimental: "EKSPERYMENTALNE",
@@ -144,6 +186,43 @@ const I18N = {
     installTitle: "Ready to install",
     installCopy: "After selecting the game folder and components, start the installer.",
     uninstallButton: "Uninstall mod",
+    installRuntimeButton: "Install read-aloud runtime",
+    restoreRuntimeButton: "Restore previous runtime files",
+    voiceSettingsEyebrow: "RUNTIME OPTIONS",
+    voiceSettingsInstalled: "RUNTIME READY",
+    voiceSettingsNotInstalled: "RUNTIME MISSING",
+    voiceSettingsTitle: "In-game voice controls",
+    voiceSettingsCopy: "Dialogue and Nameless One response recordings are installed through the selected components. These switches control additional in-game text voices.",
+    voiceSettingsMissing: "Install the “Sigil V2 / EN2 text read-aloud” component to enable these settings.",
+    voiceSettingsReady: "Settings are saved to the voice runtime configuration.",
+    voiceSettingsSave: "Save voice settings",
+    voiceSettingsSaved: "Voice settings saved.",
+    voiceSettingExamine: "Read examine points",
+    voiceSettingExamineDesc: "Play the description when an in-world examine point is clicked.",
+    voiceSettingCut: "Stop the previous line",
+    voiceSettingCutDesc: "A new dialogue or text voice stops the previous recording.",
+    voiceSettingQuests: "Read quests",
+    voiceSettingQuestsDesc: "Play the selected quest entry in the Nameless One's voice.",
+    voiceSettingJournal: "Read journal entries",
+    voiceSettingJournalDesc: "Play the selected journal entry.",
+    voiceSettingBestiary: "Read the bestiary",
+    voiceSettingBestiaryDesc: "Play the selected creature description in the narrator's voice.",
+    voiceSettingItems: "Read item descriptions",
+    voiceSettingItemsDesc: "Read the description without numbers and statistics.",
+    voiceSettingSpells: "Read spell descriptions",
+    voiceSettingSpellsDesc: "Play the spell description in the narrator's voice.",
+    voiceSettingBiography: "Read biographies",
+    voiceSettingBiographyDesc: "The character reads their biography on the character screen.",
+    voiceSettingCharacterHelp: "Read ability and skill descriptions",
+    voiceSettingCharacterHelpDesc: "Play help text from the character screen.",
+    voiceSettingNarration: "Read new entries panel",
+    voiceSettingNarrationDesc: "Queue new journal and bestiary entries for read-aloud.",
+    voiceSettingNarrationJournal: "New journal entries",
+    voiceSettingNarrationBestiary: "New bestiary entries",
+    voiceSettingDelay: "Read-aloud panel delay",
+    voiceSettingDelayDesc: "Wait before reading; from 0 to 10 seconds.",
+    runtimeInstallSuccess: "The read-aloud runtime is installed. Launch the game and export the Sigil catalog.",
+    runtimeRestoreSuccess: "The files from before runtime installation were restored.",
     installButton: "Install mod",
     reinstallButton: "Reinstall mod",
     installUpdateButton: "Install update",
@@ -153,6 +232,7 @@ const I18N = {
     logLabel: "INSTALLER LOG",
     footerNote: "Fan-made Polish audio project. Not affiliated with the owners of Planescape: Torment. The installer uses the WeiDU engine.",
     scopeFull: "CHARACTERS + NAMELESS ONE",
+    scopeSigil: "SIGIL V2 · READ-ALOUD",
     scopeCharacters: "CHARACTERS ONLY",
     scopeNameless: "NAMELESS ONE ONLY",
     checkFound: "Found",
@@ -183,13 +263,17 @@ const I18N = {
     startingWeiDU: "Starting WeiDU…",
     progressInstalling: "Installing the mod…",
     progressUninstalling: "Uninstalling the mod…",
-    progressWait: "WeiDU is running · waiting for output",
+    progressWait: "WeiDU is running · waiting for the first step",
     progressCopying: "Copying mod files",
     progressPreparingEngine: "Preparing the WeiDU engine",
     progressDone: "Completed",
     progressError: "Error",
     progressComponent: "Component {done} / {total}",
-    installSuccess: "The mod has been installed. You can start the game.",
+    progressAudioCopied: "Audio files: {count} / {total}",
+    cancelInstall: "Cancel installation",
+    cancelRequested: "Cancelling after the current step…",
+    cancelAfterWeiDU: "WeiDU is changing game files; cancellation will be available after this step.",
+    installSuccess: "The mod has been installed. Restart the game to load dialogue and speaker changes.",
     uninstallSuccess: "The mod has been uninstalled.",
     installFailed: "Installation failed: {message}",
     uninstallFailed: "Uninstallation failed: {message}",
@@ -212,8 +296,8 @@ const I18N = {
     componentStrrefToggleDesc: "STRREF + / − buttons in the dialogue window. Requires a compatible UI.MENU.",
     componentRevoicedDialogue: "Additional EN2 dialogue",
     componentRevoicedDialogueDesc: "Approved Polish EN2 recordings for entries with a confirmed DLG and matching English text.",
-    componentReadAloud: "Journal, quests and descriptions",
-    componentReadAloudDesc: "Includes approved Polish EN2 recordings and the bundled runtime. No separate PST:EE Forever install is needed.",
+    componentReadAloud: "Sigil V2 / EN2 text read-aloud",
+    componentReadAloudDesc: "Includes approved Sigil V2 category recordings and the PST Forever runtime: examine, journal, quests, bestiary, biographies, descriptions, spells and character help.",
     componentGeneric: "Mod component",
     componentGenericDesc: "Additional WeiDU installer component.",
     tagExperimental: "EXPERIMENTAL",
@@ -238,15 +322,25 @@ const state = {
   language: "pl",
   gameDir: "",
   validation: { key: false, tlk: false, payload: false, payloadSource: "", installed: false, checked: false },
+  runtimeAvailable: false,
+  runtimeBackupAvailable: false,
+  voiceSettings: { ...window.SigilVoiceSettings.defaults },
+  voiceSettingsError: "",
+  voiceSettingsNotice: "",
+  voiceSettingsSaving: false,
   selected: new Set(),
   running: false,
+  cancelRequested: false,
   actionMode: null,
   logLines: 0,
   validationToken: 0,
   logTimer: null,
   logPath: "",
-  logLineCount: 0,
+  logFileOffset: 0,
+  logPendingText: "",
   weiduProcessId: null,
+  audioFilesCopied: 0,
+  audioFilesSeen: new Set(),
   weiduOutputBuffer: "",
   weiduStreamLineCounts: new Map(),
   weiduDebugLineCounts: new Map(),
@@ -255,8 +349,6 @@ const state = {
 };
 
 const byId = (id) => document.getElementById(id);
-const isWindows = () => typeof NL_OS !== "undefined" ? NL_OS === "Windows" : true;
-
 function t(key, vars = {}) {
   const source = I18N[state.language]?.[key] ?? I18N.pl[key] ?? key;
   return String(source).replace(/\{(\w+)\}/g, (_, name) => vars[name] ?? `{${name}}`);
@@ -281,17 +373,8 @@ function samePath(a, b) {
 
 async function exists(path) {
   try {
-    await Neutralino.filesystem.getStats(path);
+    await LauncherNative.filesystem.getStats(path);
     return true;
-  } catch {
-    return false;
-  }
-}
-
-async function isDirectory(path) {
-  try {
-    const stats = await Neutralino.filesystem.getStats(path);
-    return Boolean(stats.isDirectory);
   } catch {
     return false;
   }
@@ -329,14 +412,14 @@ function applyLanguage() {
 function switchLanguage(language) {
   if (!I18N[language] || language === state.language) return;
   state.language = language;
-  Neutralino.storage.setData("language", language).catch(() => {});
+  LauncherNative.storage.setData("language", language).catch(() => {});
   applyLanguage();
 }
 
 async function loadManifest() {
   let manifest = null;
   try {
-    const raw = await Neutralino.filesystem.readFile(joinPath(NL_PATH, "launcher-manifest.json"));
+    const raw = await LauncherNative.filesystem.readFile(joinPath(LAUNCHER_DIR, "launcher-manifest.json"));
     manifest = JSON.parse(raw);
   } catch {
     try {
@@ -347,7 +430,7 @@ async function loadManifest() {
     }
   }
   if (!manifest || typeof manifest !== "object") throw new Error("Brak manifestu instalatora.");
-  const modRoot = typeof manifest.mod_root === "string" ? manifest.mod_root : (manifest.package_scope === "nameless" ? "PST_Nameless" : manifest.package_scope === "characters" ? "PST_PL_Characters" : "PST_PL_Voices");
+  const modRoot = typeof manifest.mod_root === "string" ? manifest.mod_root : (manifest.package_scope === "nameless" ? "PST_Nameless" : manifest.package_scope === "characters" ? "PST_PL_Characters" : manifest.package_scope === "sigil" ? "PST_Sigil_V2" : "PST_PL_Voices");
   const tp2File = typeof manifest.tp2_file === "string" ? manifest.tp2_file : `setup-${modRoot}.tp2`;
   const components = Array.isArray(manifest.components) && manifest.components.length ? manifest.components.filter((key) => typeof key === "string") : ["companions", "key_npcs", "side_npcs", "minor_npcs"];
   const payload = Array.isArray(manifest.payload) && manifest.payload.length ? manifest.payload.filter((item) => typeof item === "string") : [tp2File, modRoot];
@@ -360,7 +443,7 @@ async function loadManifest() {
     payload,
     line_count: Number(manifest.line_count || 0),
     version: String(manifest.version || "0.0.0"),
-    package_scope: ["full", "characters", "nameless"].includes(manifest.package_scope) ? manifest.package_scope : "full",
+    package_scope: ["full", "characters", "nameless", "sigil"].includes(manifest.package_scope) ? manifest.package_scope : "full",
     site_url: manifest.site_url || "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/",
     issues_url: manifest.issues_url || "https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml",
   };
@@ -373,7 +456,7 @@ function renderManifest() {
   const manifest = state.manifest;
   setText("sidebarVersion", `v${manifest.version}`);
   setText("versionBadge", `v${manifest.version}`);
-  setText("sidebarScope", t(manifest.package_scope === "nameless" ? "scopeNameless" : manifest.package_scope === "characters" ? "scopeCharacters" : "scopeFull"));
+  setText("sidebarScope", t(manifest.package_scope === "sigil" ? "scopeSigil" : manifest.package_scope === "nameless" ? "scopeNameless" : manifest.package_scope === "characters" ? "scopeCharacters" : "scopeFull"));
   setText("manifestSummary", t("manifestSummary", { lines: formatNumber(manifest.line_count), components: manifest.components.length }));
 }
 
@@ -500,6 +583,8 @@ function updateActionState() {
   const v = state.validation;
   const installButton = byId("installButton");
   const uninstallButton = byId("uninstallButton");
+  const installRuntimeButton = byId("installRuntimeButton");
+  const restoreRuntimeButton = byId("restoreRuntimeButton");
   const installEnabled = canInstall();
   installButton.disabled = !installEnabled;
   if (state.running) {
@@ -511,6 +596,11 @@ function updateActionState() {
   }
   uninstallButton.hidden = !(v.installed && state.validation.checked);
   uninstallButton.disabled = state.running || !(state.gameDir && v.key && v.tlk && v.payload);
+  installRuntimeButton.hidden = !state.runtimeAvailable;
+  installRuntimeButton.disabled = state.running || !(state.gameDir && v.checked && v.key && v.tlk);
+  restoreRuntimeButton.hidden = !state.runtimeBackupAvailable;
+  restoreRuntimeButton.disabled = state.running || !(state.gameDir && v.checked && v.key && v.tlk);
+  renderVoiceSettings();
   const hint = byId("actionHint");
   hint.textContent = state.running
     ? t(state.actionMode === "uninstall" ? "actionHintUninstalling" : "actionHintInstalling")
@@ -533,20 +623,6 @@ function updateSteps() {
   });
 }
 
-async function detectInstalled(gameDir) {
-  if (!gameDir) return false;
-  try {
-    const log = await Neutralino.filesystem.readFile(joinPath(gameDir, "weidu.log"));
-    const tp2 = state.manifest.tp2_file.toLowerCase();
-    return log.replace(/\r/g, "").split("\n").some((line) => {
-      const trimmed = line.trim();
-      return trimmed && !trimmed.startsWith("//") && trimmed.toLowerCase().includes(tp2);
-    });
-  } catch {
-    return false;
-  }
-}
-
 async function validateGameDir(rawDir, options = {}) {
   const token = ++state.validationToken;
   const dir = normalizePath(rawDir);
@@ -557,20 +633,81 @@ async function validateGameDir(rawDir, options = {}) {
     renderValidation();
     return;
   }
-  const manifest = state.manifest;
-  const key = await exists(joinPath(dir, "chitin.key"));
-  const tlk = await exists(joinPath(dir, "lang", "pl_PL", "dialog.tlk"));
-  const tp2InGame = await exists(joinPath(dir, manifest.tp2_file));
-  const tp2Beside = await exists(joinPath(NL_PATH, manifest.tp2_file));
-  let payloadSource = "";
-  if (tp2InGame && await exists(joinPath(dir, manifest.mod_folder))) payloadSource = dir;
-  else if (tp2Beside && await exists(joinPath(NL_PATH, manifest.mod_folder))) payloadSource = NL_PATH;
-  const installed = key ? await detectInstalled(dir) : false;
+  const validation = await LauncherNative.os.validateGameDir(dir, LAUNCHER_DIR, state.manifest);
   if (token !== state.validationToken) return;
-  state.validation = { key, tlk, payload: Boolean(payloadSource), payloadSource, installed, checked: true };
+  state.validation = {
+    key: Boolean(validation.key),
+    tlk: Boolean(validation.tlk),
+    payload: Boolean(validation.payload),
+    payloadSource: validation.payload_source || "",
+    installed: Boolean(validation.installed),
+    checked: true,
+  };
   renderValidation();
-  if (key && tlk) {
-    Neutralino.storage.setData("gameDir", dir).catch(() => {});
+  await refreshRuntimeState();
+  if (validation.key && validation.tlk) {
+    LauncherNative.storage.setData("gameDir", dir).catch(() => {});
+  }
+}
+
+async function refreshRuntimeState() {
+  const sourceRoot = joinPath(LAUNCHER_DIR, "PST_Voice_Runtime/sigil-voice-runtime");
+  const required = ["version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini"];
+  state.runtimeAvailable = (await Promise.all(required.map((path) => exists(joinPath(sourceRoot, path))))).every(Boolean);
+  state.runtimeBackupAvailable = Boolean(state.gameDir) && await exists(joinPath(state.gameDir, "PlanescapeVoiceStudio/runtime-backup/install-state.json"));
+  state.voiceSettingsError = "";
+  state.voiceSettingsNotice = "";
+  if (state.runtimeBackupAvailable) {
+    try {
+      state.voiceSettings = await LauncherNative.os.readVoiceSettings();
+    } catch (error) {
+      state.voiceSettingsError = String(error?.message || error);
+    }
+  } else {
+    state.voiceSettings = { ...window.SigilVoiceSettings.defaults };
+  }
+  updateActionState();
+}
+
+function renderVoiceSettings() {
+  const panel = byId("voiceSettingsPanel");
+  if (!panel) return;
+  panel.hidden = !state.gameDir;
+  const installed = state.runtimeBackupAvailable && !state.voiceSettingsError;
+  window.SigilVoiceSettings.render(
+    panel,
+    state.voiceSettings,
+    !installed || state.running || state.voiceSettingsSaving,
+  );
+  const status = byId("voiceSettingsStatus");
+  status.textContent = t(installed ? "voiceSettingsInstalled" : "voiceSettingsNotInstalled");
+  status.classList.toggle("is-installed", installed);
+  const note = byId("voiceSettingsNote");
+  note.classList.toggle("is-error", Boolean(state.voiceSettingsError));
+  note.classList.toggle("is-ok", !state.voiceSettingsError && Boolean(state.voiceSettingsNotice));
+  note.textContent = state.voiceSettingsError
+    ? state.voiceSettingsError
+    : state.voiceSettingsNotice || t(installed ? "voiceSettingsReady" : "voiceSettingsMissing");
+  byId("saveVoiceSettingsButton").disabled = !installed || state.running || state.voiceSettingsSaving;
+  setText("voiceSettingDelayValue", String(state.voiceSettings.narrationDelayMs) + " ms");
+}
+
+async function saveVoiceSettings() {
+  if (!state.runtimeBackupAvailable || state.running || state.voiceSettingsSaving) return;
+  const settings = window.SigilVoiceSettings.read(byId("voiceSettingsPanel"));
+  state.voiceSettingsSaving = true;
+  state.voiceSettingsError = "";
+  state.voiceSettingsNotice = "";
+  renderVoiceSettings();
+  try {
+    await LauncherNative.os.writeVoiceSettings(settings);
+    state.voiceSettings = settings;
+    state.voiceSettingsNotice = t("voiceSettingsSaved");
+  } catch (error) {
+    state.voiceSettingsError = String(error?.message || error);
+  } finally {
+    state.voiceSettingsSaving = false;
+    renderVoiceSettings();
   }
 }
 
@@ -583,7 +720,7 @@ function debounceValidation() {
 
 async function browseFolder() {
   try {
-    const selected = await Neutralino.os.showFolderDialog(t("browseTitle"), state.gameDir ? { defaultPath: state.gameDir } : {});
+    const selected = await LauncherNative.os.showFolderDialog(t("browseTitle"), state.gameDir ? { defaultPath: state.gameDir } : {});
     if (selected) await validateGameDir(selected);
   } catch (error) {
     setText("validationNote", t("installFailed", { message: String(error?.message || error) }));
@@ -607,6 +744,19 @@ function appendLog(message, kind = "") {
 function processWeiDULogLine(value, kind = "") {
   const line = String(value).trim();
   if (!line) return;
+  const copiedAudio = /\bCopied\s+\[([^\]]+\.(?:wav|ogg))\]\s+to\s+\[override[\\/][^\]]+\]/i.exec(line);
+  const loadedAudio = /\[([^\]]+\.(?:wav|ogg))\]\s+loaded,\s*\d+\s+bytes\b/i.exec(line);
+  const audioPath = copiedAudio?.[1] || loadedAudio?.[1];
+  if (audioPath) {
+    const audioParts = audioPath.split(/[\\/]/);
+    const audioName = audioParts[audioParts.length - 1]?.toLowerCase();
+    if (audioName && !state.audioFilesSeen.has(audioName)) {
+      state.audioFilesSeen.add(audioName);
+      state.audioFilesCopied = state.audioFilesSeen.size;
+      updateWeiDUProgress();
+    }
+    return;
+  }
   const logKind = kind || (/error|fatal|failed|nieznany układ|nie można/i.test(line) ? "error" : /successfully installed|installed successfully|SUCCESSFULLY/i.test(line) ? "ok" : "");
   appendLog(line, logKind);
   const installing = /^Installing \[(.+)]/i.exec(line);
@@ -616,20 +766,51 @@ function processWeiDULogLine(value, kind = "") {
     const total = Math.max(1, state.selectedComponentsTotal || 1);
     const done = Math.min(state.installedComponents || 0, total);
     setText("progressTitle", component[1] || t(installing ? "progressInstalling" : "progressUninstalling"));
-    setProgress({ percent: PstInstallProgress.componentPercent(done, total), status: t("progressComponent", { done, total }) });
+    setProgress({ percent: weiduPercent(), status: t("progressComponent", { done, total }) });
   }
   if (/SUCCESSFULLY (?:INSTALLED|REMOVED)\b/i.test(line) && !/SUCCESSFULLY REMOVED OLD/i.test(line)) {
     state.installedComponents = (state.installedComponents || 0) + 1;
     const total = Math.max(1, state.selectedComponentsTotal || 1);
     const done = Math.min(state.installedComponents, total);
-    setProgress({ percent: PstInstallProgress.componentPercent(done, total), status: t("progressComponent", { done, total }) });
+    setProgress({ percent: weiduPercent(), status: t("progressComponent", { done, total }) });
   }
+}
+
+function expectedAudioFileCount() {
+  const counts = state.manifest?.component_audio_counts;
+  if (!counts || typeof counts !== "object") return Math.max(0, Number(state.manifest?.line_count) || 0);
+  return [...state.selected].reduce((total, key) => total + Math.max(0, Number(counts[key]) || 0), 0);
+}
+
+function weiduPercent() {
+  const totalAudio = expectedAudioFileCount();
+  const audioProgress = totalAudio > 0 ? Math.round((state.audioFilesCopied / totalAudio) * 90) : 0;
+  const componentTotal = Math.max(1, state.selectedComponentsTotal || 1);
+  const componentProgress = Math.round(((state.installedComponents || 0) / componentTotal) * 90);
+  return Math.max(1, Math.min(96, 2 + Math.max(audioProgress, componentProgress)));
+}
+
+function updateWeiDUProgress() {
+  const total = expectedAudioFileCount();
+  const count = new Intl.NumberFormat(state.language === "pl" ? "pl-PL" : "en-US").format(state.audioFilesCopied);
+  const formattedTotal = new Intl.NumberFormat(state.language === "pl" ? "pl-PL" : "en-US").format(total);
+  setProgress({
+    percent: weiduPercent(),
+    status: total ? t("progressAudioCopied", { count, total: formattedTotal }) : t("progressWait"),
+  });
+}
+
+function updateAudioCopyProgress(force = false) {
+  if (!state.audioFilesCopied || (!force && state.audioFilesCopied % 50 !== 0)) return;
+  const count = new Intl.NumberFormat(state.language === "pl" ? "pl-PL" : "en-US").format(state.audioFilesCopied);
+  const total = new Intl.NumberFormat(state.language === "pl" ? "pl-PL" : "en-US").format(expectedAudioFileCount());
+  setText("progressState", t("progressAudioCopied", { count, total }));
 }
 
 function appendWeiDUOutput(chunk, kind = "") {
   const stream = kind === "error" ? "stdErr" : "stdOut";
-  const normalized = `${state.weiduOutputBuffer[stream]}${String(chunk).replace(/\r\n?/g, "\n")}`;
-  const lines = normalized.split("\n");
+  const normalized = `${state.weiduOutputBuffer[stream]}${String(chunk).replace(/\r\n?/g, "\r\n")}`;
+  const lines = normalized.split("\r\n");
   state.weiduOutputBuffer[stream] = lines.pop() || "";
   for (const line of lines) {
     const text = line.trim();
@@ -679,13 +860,10 @@ function setRunning(running, mode = null) {
   state.actionMode = mode;
   byId("browseButton").disabled = running;
   byId("gamePath").disabled = running;
+  byId("cancelButton").hidden = !running;
+  byId("cancelButton").disabled = false;
   syncComponentCards();
   updateSteps();
-}
-
-function quoteArg(value) {
-  const text = String(value);
-  return /[\s"&|<>^()]/.test(text) ? `"${text.replace(/"/g, '\\"')}"` : text;
 }
 
 async function copyPayloadToGame(gameDir) {
@@ -693,223 +871,56 @@ async function copyPayloadToGame(gameDir) {
   const sourceDir = state.validation.payloadSource;
   if (!sourceDir || samePath(sourceDir, gameDir)) return;
   appendLog(t("copyingMod"));
-  for (const item of manifest.payload) {
-    const source = joinPath(sourceDir, item);
-    const destination = joinPath(gameDir, item);
-    if (!(await exists(source))) continue;
-    appendLog(t("copyingItem", { name: item }));
-    setProgress({ indeterminate: true, title: t("progressCopying"), status: t("copyingItem", { name: item }) });
-    if (await isDirectory(source)) {
-      if (isWindows()) {
-        const command = `robocopy ${quoteArg(source)} ${quoteArg(destination)} /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1`;
-        const result = await Neutralino.os.execCommand(command);
-        if (result.exitCode >= 8) {
-          throw new Error((result.stdErr || result.stdOut || `robocopy exit ${result.exitCode}`).trim().split(/\r?\n/).slice(-3).join(" "));
-        }
-      } else {
-        await Neutralino.filesystem.copy(source, destination, { recursive: true, overwrite: true, skip: false });
-      }
-    } else {
-      await Neutralino.filesystem.copy(source, destination, { recursive: false, overwrite: true, skip: false });
-    }
-  }
+  setProgress({ indeterminate: true, title: t("progressCopying"), status: t("copyingMod") });
+  await LauncherNative.os.stagePayload(sourceDir, gameDir, manifest.payload);
 }
 
-async function nativeRuntimeFiles(sourceRoot) {
-  async function visit(directory, relative) {
-    const entries = await Neutralino.filesystem.readDirectory(directory);
-    return (await Promise.all(entries.map(async (entry) => {
-      const childPath = joinPath(directory, entry.entry);
-      const childRelative = relative ? `${relative}/${entry.entry}` : entry.entry;
-      if (entry.type === "DIRECTORY") return visit(childPath, childRelative);
-      if (entry.type === "FILE" && !childRelative.startsWith("THIRD_PARTY_LICENSES/")) {
-        return [{ source: childPath, relative: childRelative }];
-      }
-      return [];
-    }))).flat();
-  }
-  return visit(sourceRoot, "");
-}
-
-async function verifyNativeRuntimeCompatibility(gameDir) {
-  const expected = state.manifest?.native_runtime?.supported_exe_sha256;
-  if (!expected) return;
-  const exePath = joinPath(gameDir, "Torment.exe");
-  let bytes;
-  try { bytes = await Neutralino.filesystem.readBinaryFile(exePath); }
-  catch { throw new Error("Nie można odczytać Torment.exe. Runtime odczytu wymaga PST:EE 3.2.2.0 x64."); }
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const actual = [...digest].map((value) => value.toString(16).padStart(2, "0")).join("");
-  if (actual !== expected.toLowerCase()) throw new Error("Runtime odczytu obsługuje PST:EE 3.2.2.0 x64. Wersja Torment.exe w tym folderze jest inna; nie instaluję loadera.");
-}
-
-async function prepareNativeRuntimeState(gameDir, backupRoot, statePath, files) {
-  let installState;
-  if (await exists(statePath)) {
-    try { installState = JSON.parse(await Neutralino.filesystem.readFile(statePath)); }
-    catch { throw new Error("Nie można odczytać kopii stanu runtime'u; pliki gry nie zostały zmienione."); }
-    if (!Array.isArray(installState.files)) throw new Error("Plik stanu runtime'u jest nieprawidłowy; pliki gry nie zostały zmienione.");
-    const tracked = new Set(installState.files.map((file) => file.relative));
-    const additional = await files.reduce(async (pending, file) => {
-      const collected = await pending;
-      if (tracked.has(file.relative)) return collected;
-      const target = joinPath(gameDir, ...file.relative.split("/"));
-      const existed = await exists(target);
-      if (existed) {
-        const backup = joinPath(backupRoot, ...file.relative.split("/"));
-        const parent = backup.slice(0, backup.lastIndexOf("\\"));
-        if (parent) await Neutralino.filesystem.createDirectory(parent);
-        await Neutralino.filesystem.copy(target, backup, { recursive: false, overwrite: true, skip: false });
-      }
-      return [...collected, { relative: file.relative, existed }];
-    }, Promise.resolve([]));
-    if (additional.length) {
-      installState = { ...installState, files: [...installState.files, ...additional] };
-      await Neutralino.filesystem.writeFile(statePath, JSON.stringify(installState, null, 2));
-    }
-  } else {
-    await Neutralino.filesystem.createDirectory(backupRoot);
-    const originals = await files.reduce(async (pending, file) => {
-      const collected = await pending;
-      const target = joinPath(gameDir, ...file.relative.split("/"));
-      const existed = await exists(target);
-      if (existed) {
-        const backup = joinPath(backupRoot, ...file.relative.split("/"));
-        const parent = backup.slice(0, backup.lastIndexOf("\\"));
-        if (parent) await Neutralino.filesystem.createDirectory(parent);
-        await Neutralino.filesystem.copy(target, backup, { recursive: false, overwrite: true, skip: false });
-      }
-      return [...collected, { relative: file.relative, existed }];
-    }, Promise.resolve([]));
-    installState = { schema_version: 1, files: originals };
-    await Neutralino.filesystem.writeFile(statePath, JSON.stringify(installState, null, 2));
-    appendLog("Zapisano kopie istniejących plików runtime'u.");
-  }
-  return installState;
-}
-
-async function snapshotNativeRuntimeFiles(gameDir, pendingRoot, files) {
-  await Neutralino.filesystem.createDirectory(pendingRoot);
-  const snapshot = await files.reduce(async (pending, file) => {
-    const collected = await pending;
-    const target = joinPath(gameDir, ...file.relative.split("/"));
-    const existed = await exists(target);
-    if (existed) {
-      const backup = joinPath(pendingRoot, ...file.relative.split("/"));
-      const parent = backup.slice(0, backup.lastIndexOf("\\"));
-      if (parent) await Neutralino.filesystem.createDirectory(parent);
-      await Neutralino.filesystem.copy(target, backup, { recursive: false, overwrite: true, skip: false });
-    }
-    return [...collected, { relative: file.relative, existed }];
-  }, Promise.resolve([]));
-  await Neutralino.filesystem.writeFile(joinPath(pendingRoot, "snapshot.json"), JSON.stringify(snapshot));
-  return snapshot;
-}
-
-async function rollbackNativeRuntimeFiles(gameDir, pendingRoot, snapshot) {
-  for (const file of snapshot) {
-    const target = joinPath(gameDir, ...file.relative.split("/"));
-    if (file.existed) {
-      const backup = joinPath(pendingRoot, ...file.relative.split("/"));
-      const parent = target.slice(0, target.lastIndexOf("\\"));
-      if (parent) await Neutralino.filesystem.createDirectory(parent);
-      await Neutralino.filesystem.copy(backup, target, { recursive: false, overwrite: true, skip: false });
-    } else if (await exists(target)) {
-      await Neutralino.filesystem.remove(target);
-    }
-  }
-}
-
-async function installNativeRuntime(gameDir) {
+async function installNativeRuntime(gameDir, sourceRootOverride = "") {
   const runtime = state.manifest?.native_runtime;
-  if (!runtime || !state.validation.payloadSource) return;
-  const sourceRoot = joinPath(state.validation.payloadSource, runtime.source_dir);
-  if (!(await exists(sourceRoot))) throw new Error("Brak plików wbudowanego runtime'u PST:EE.");
-  const files = await nativeRuntimeFiles(sourceRoot);
-  if (!files.some((file) => file.relative === "version.dll") || !files.some((file) => file.relative === "pst_forever.dll")) {
-    throw new Error("Paczka runtime'u PST:EE jest niekompletna.");
-  }
-  const backupRoot = joinPath(gameDir, "PlanescapeVoiceStudio", "runtime-backup");
-  const statePath = joinPath(backupRoot, "install-state.json");
-  await prepareNativeRuntimeState(gameDir, backupRoot, statePath, files);
-  const pendingRoot = joinPath(backupRoot, "pending-install");
-  const snapshot = await snapshotNativeRuntimeFiles(gameDir, pendingRoot, files);
+  const sourceRoot = sourceRootOverride || (runtime && state.validation.payloadSource
+    ? joinPath(state.validation.payloadSource, runtime.source_dir)
+    : "");
+  if (!sourceRoot) throw new Error("Nie znaleziono źródeł runtime’u odczytu obok launchera.");
   appendLog("Instaluję wbudowany runtime PST:EE…");
-  try {
-    for (let index = 0; index < files.length; index += 1) {
-      const file = files[index];
-      const target = joinPath(gameDir, ...file.relative.split("/"));
-      const parent = target.slice(0, target.lastIndexOf("\\"));
-      if (parent) await Neutralino.filesystem.createDirectory(parent);
-      await Neutralino.filesystem.copy(file.source, target, { recursive: false, overwrite: true, skip: false });
-      setProgress({ percent: Math.round(((index + 1) / files.length) * 100), title: "Instaluję runtime odczytu", status: `${index + 1} / ${files.length}` });
-    }
-  } catch (error) {
-    try { await rollbackNativeRuntimeFiles(gameDir, pendingRoot, snapshot); }
-    catch (rollbackError) {
-      throw new Error(`Instalacja runtime'u nie powiodła się, a cofnięcie zmian wymaga uwagi: ${String(rollbackError?.message || rollbackError)}`);
-    }
-    throw error;
-  } finally {
-    if (await exists(pendingRoot)) await Neutralino.filesystem.remove(pendingRoot);
-  }
-  appendLog(`Runtime PST:EE zainstalowany: ${files.length} plików.`, "ok");
-}
-
-function safeRuntimePathParts(relative) {
-  if (typeof relative !== "string" || !relative || /[\0:]/.test(relative) || /^[\\/]/.test(relative)) {
-    throw new Error("Nieprawidłowa ścieżka w kopii runtime'u; pliki nie zostały zmienione.");
-  }
-  const parts = relative.split(/[\\/]+/);
-  if (parts.some((part) => !part || part === "." || part === "..")) {
-    throw new Error("Nieprawidłowa ścieżka w kopii runtime'u; pliki nie zostały zmienione.");
-  }
-  return parts;
-}
-
-async function containedRuntimePath(root, parts) {
-  const rootPath = await Neutralino.filesystem.getAbsolutePath(root);
-  const targetPath = await Neutralino.filesystem.getAbsolutePath(joinPath(root, ...parts));
-  const normalizedRoot = normalizePath(rootPath).replace(/\//g, "\\").toLowerCase();
-  const normalizedTarget = normalizePath(targetPath).replace(/\//g, "\\").toLowerCase();
-  if (!normalizedTarget.startsWith(`${normalizedRoot}\\`)) {
-    throw new Error("Ścieżka kopii runtime'u wychodzi poza dozwolony katalog; pliki nie zostały zmienione.");
-  }
-  return targetPath;
+  await window.SigilVoiceSettings.installPreservingSettings(
+    LauncherNative.os,
+    gameDir,
+    sourceRoot,
+    state.runtimeBackupAvailable,
+  );
 }
 
 async function restoreNativeRuntime(gameDir) {
-  const backupRoot = joinPath(gameDir, "PlanescapeVoiceStudio", "runtime-backup");
-  const statePath = joinPath(backupRoot, "install-state.json");
-  if (!(await exists(statePath))) return;
-  let installState;
-  try { installState = JSON.parse(await Neutralino.filesystem.readFile(statePath)); }
-  catch { throw new Error("Nie można odczytać kopii stanu runtime'u; nie usuwam jego plików."); }
-  if (!Array.isArray(installState.files)) throw new Error("Plik stanu runtime'u jest nieprawidłowy; nie usuwam plików.");
-  const validatedFiles = await Promise.all(installState.files.map(async (file) => {
-    if (!file || typeof file.existed !== "boolean") throw new Error("Plik stanu runtime'u jest nieprawidłowy; nie usuwam plików.");
-    const parts = safeRuntimePathParts(file.relative);
-    const target = await containedRuntimePath(gameDir, parts);
-    const backup = await containedRuntimePath(backupRoot, parts);
-    return { existed: file.existed, relative: parts.join("/"), target, backup };
-  }));
   appendLog("Przywracam pliki runtime'u sprzed instalacji…");
-  for (let index = 0; index < validatedFiles.length; index += 1) {
-    const file = validatedFiles[index];
-    const { target, backup } = file;
-    if (file.existed) {
-      if (!(await exists(backup))) throw new Error(`Brakuje kopii zapasowej ${file.relative}; plików runtime'u nie usunięto.`);
-      await Neutralino.filesystem.createDirectory(target.slice(0, target.lastIndexOf("\\")));
-      await Neutralino.filesystem.copy(backup, target, { recursive: false, overwrite: true, skip: false });
-    } else if (await exists(target)) {
-      await Neutralino.filesystem.remove(target);
-    }
-    setProgress({ percent: Math.round(((index + 1) / validatedFiles.length) * 100), title: "Przywracam pliki runtime'u", status: `${index + 1} / ${validatedFiles.length}` });
-  }
-  await Neutralino.filesystem.remove(statePath);
-  appendLog("Przywrócono pliki runtime'u sprzed instalacji.", "ok");
+  await LauncherNative.os.restoreNativeRuntime(gameDir);
 }
 
+async function runRuntimeAction(mode) {
+  if (state.running || !state.gameDir || !state.validation.checked || !state.validation.key || !state.validation.tlk) return;
+  if (mode === "install" && !state.runtimeAvailable) return;
+  setRunning(true, mode === "restore" ? "uninstall" : "install");
+  beginProgress(mode === "restore" ? "uninstall" : "install");
+  try {
+    if (mode === "restore") {
+      await restoreNativeRuntime(state.gameDir);
+      state.runtimeBackupAvailable = false;
+      setProgress({ indeterminate: false, percent: 100, title: t("runtimeRestoreSuccess"), status: t("progressDone"), mode: "complete" });
+      appendLog(t("runtimeRestoreSuccess"), "ok");
+    } else {
+      await installNativeRuntime(state.gameDir, joinPath(LAUNCHER_DIR, "PST_Voice_Runtime/sigil-voice-runtime"));
+      state.runtimeBackupAvailable = true;
+      setProgress({ indeterminate: false, percent: 100, title: t("runtimeInstallSuccess"), status: t("progressDone"), mode: "complete" });
+      appendLog(t("runtimeInstallSuccess"), "ok");
+    }
+  } catch (error) {
+    const message = String(error?.message || error || t("unknownError"));
+    appendLog(message, "error");
+    setProgress({ indeterminate: false, percent: 0, title: t("installFailed", { message }), status: t("progressError"), mode: "error" });
+  } finally {
+    setRunning(false);
+    await validateGameDir(state.gameDir);
+  }
+}
 async function ensureEngine(gameDir) {
   appendLog(t("engineReady"));
   setProgress({ indeterminate: true, title: t("progressPreparingEngine"), status: t("engineReady") });
@@ -919,7 +930,7 @@ async function ensureEngine(gameDir) {
   if (!response.ok) throw new Error(`Nie można odczytać silnika WeiDU (${response.status}).`);
   const buffer = await response.arrayBuffer();
   if (buffer.byteLength < 100_000) throw new Error("Plik silnika WeiDU jest niekompletny.");
-  await Neutralino.filesystem.writeBinaryFile(enginePath, buffer);
+  await LauncherNative.filesystem.writeBinaryFile(enginePath, buffer);
   return enginePath;
 }
 
@@ -928,18 +939,18 @@ async function readWeiduLog() {
   if (state.logReadInFlight) return;
   state.logReadInFlight = true;
   try {
-    const text = await Neutralino.filesystem.readFile(state.logPath);
-    const lines = text.replace(/\r/g, "").split("\n");
-    while (lines.length && !lines[lines.length - 1]) lines.pop();
-    for (let index = state.logLineCount; index < lines.length; index += 1) {
-      const line = lines[index].trim();
-      if (line) {
-        const debugCount = (state.weiduDebugLineCounts.get(line) || 0) + 1;
-        state.weiduDebugLineCounts.set(line, debugCount);
-        if (debugCount > (state.weiduStreamLineCounts.get(line) || 0)) processWeiDULogLine(line);
-      }
+    const stats = await LauncherNative.filesystem.getStats(state.logPath);
+    if (stats.size < state.logFileOffset) {
+      state.logFileOffset = 0;
+      state.logPendingText = "";
     }
-    state.logLineCount = lines.length;
+    const unreadBytes = stats.size - state.logFileOffset;
+    if (unreadBytes <= 0) return;
+    const text = await LauncherNative.filesystem.readFile(state.logPath, { pos: state.logFileOffset, size: unreadBytes });
+    state.logFileOffset = stats.size;
+    const lines = `${state.logPendingText}${text}`.split(/\r?\r\n/);
+    state.logPendingText = lines.pop() || "";
+    for (const line of lines) processWeiduDebugLine(line);
   } catch {
     // The log file may not exist until WeiDU writes its first line.
   } finally {
@@ -947,65 +958,69 @@ async function readWeiduLog() {
   }
 }
 
+function processWeiduDebugLine(value) {
+  const line = String(value).trim();
+  if (!line) return;
+  const debugCount = (state.weiduDebugLineCounts.get(line) || 0) + 1;
+  state.weiduDebugLineCounts.set(line, debugCount);
+  if (debugCount > (state.weiduStreamLineCounts.get(line) || 0)) processWeiDULogLine(line);
+}
+
+function flushWeiduDebugOutput() {
+  processWeiduDebugLine(state.logPendingText);
+  state.logPendingText = "";
+}
+
 async function runWeiDU(gameDir, args) {
   const engineName = state.manifest.tp2_file.replace(/\.tp2$/i, ".exe");
   const enginePath = joinPath(gameDir, engineName);
   const debugPath = joinPath(gameDir, engineName.replace(/\.exe$/i, ".DEBUG").toUpperCase());
-  const command = [quoteArg(enginePath), ...args.map(quoteArg)].join(" ");
-  try { await Neutralino.filesystem.remove(debugPath); } catch {}
+  try { await LauncherNative.filesystem.remove(debugPath); } catch {}
   state.logPath = debugPath;
-  state.logLineCount = 0;
+  state.logFileOffset = 0;
+  state.logPendingText = "";
   state.installedComponents = 0;
+  state.audioFilesCopied = 0;
+  state.audioFilesSeen = new Set();
   state.weiduOutputBuffer = { stdOut: "", stdErr: "" };
   state.weiduStreamLineCounts = new Map();
   state.weiduDebugLineCounts = new Map();
   state.logReadInFlight = false;
-  state.logTimer = setInterval(() => { void readWeiduLog(); }, 350);
-  let processId = null;
-  let pendingEvents = [];
-  let processExited = false;
-  let resolveExit;
-  const exitPromise = new Promise((resolve) => { resolveExit = resolve; });
-  const onProcess = (event) => {
+  state.logTimer = setInterval(() => { void readWeiduLog(); }, 600);
+  byId("cancelButton").disabled = true;
+  setText("progressState", t("cancelAfterWeiDU"));
+  const onOutput = (event) => {
     const detail = event.detail || {};
-    if (processId === null) {
-      pendingEvents.push(detail);
-      return;
-    }
-    if (detail.id !== processId) return;
-    if (detail.action === "stdOut") appendWeiDUOutput(detail.data || "");
-    if (detail.action === "stdErr") appendWeiDUOutput(detail.data || "", "error");
-    if (detail.action === "exit") {
-      processExited = true;
-      flushWeiDUOutput();
-      resolveExit({ exitCode: Number(detail.data) || 0, stdOut: "", stdErr: "" });
-    }
+    appendWeiDUOutput(detail.data || "", detail.stream === "stderr" ? "error" : "");
   };
   try {
-    await Neutralino.events.on("spawnedProcess", onProcess);
-    const process = await Neutralino.os.spawnProcess(command, { cwd: gameDir });
-    processId = process.id;
-    state.weiduProcessId = processId;
-    for (const event of pendingEvents) onProcess({ detail: event });
-    pendingEvents = [];
+    await LauncherNative.events.on("weidu-output", onOutput);
+    state.weiduProcessId = "running";
     setProgress({ indeterminate: true, title: t("progressInstalling"), status: t("progressWait") });
-    try {
-      await Neutralino.os.updateSpawnedProcess(processId, "stdIn", "\n\n\n\n");
-      if (!processExited) await Neutralino.os.updateSpawnedProcess(processId, "stdInEnd");
-    } catch (error) {
-      if (!processExited) appendLog(`WeiDU zakończył przyjmowanie danych wejściowych: ${String(error?.message || error)}`);
-    }
-    const result = await exitPromise;
+    const exitCode = await LauncherNative.os.runWeiDU(enginePath, args, gameDir);
     await readWeiduLog();
-    return result;
+    flushWeiduDebugOutput();
+    updateAudioCopyProgress(true);
+    return { exitCode: Number(exitCode) || 0, stdOut: "", stdErr: "" };
   } finally {
-    try { await Neutralino.events.off("spawnedProcess", onProcess); }
+    try { await LauncherNative.events.off("weidu-output", onOutput); }
     catch (error) { appendLog(String(error?.message || error), "error"); }
     flushWeiDUOutput();
     state.weiduProcessId = null;
     clearInterval(state.logTimer);
     state.logTimer = null;
   }
+}
+
+async function cancelAction() {
+  if (!state.running || state.cancelRequested) return;
+  state.cancelRequested = true;
+  byId("cancelButton").disabled = true;
+  setText("progressState", t("cancelRequested"));
+}
+
+function throwIfCancelled() {
+  if (state.cancelRequested) throw new Error(state.language === "pl" ? "Instalacja została anulowana." : "Installation was cancelled.");
 }
 
 async function runAction(mode) {
@@ -1017,25 +1032,24 @@ async function runAction(mode) {
   const selectedKeys = [...state.selected];
   state.selectedComponentsTotal = mode === "install" ? selectedKeys.length : Math.max(1, state.manifest.components.length);
   setRunning(true, mode);
+  state.cancelRequested = false;
   beginProgress(mode);
   let failed = false;
   try {
-    if (mode === "install" && selectedKeys.includes(state.manifest?.native_runtime?.component)) {
-      appendLog("Sprawdzam obsługiwaną wersję PST:EE…");
-      await verifyNativeRuntimeCompatibility(gameDir);
-      appendLog("PST:EE 3.2.2.0 x64 jest obsługiwane.", "ok");
-    }
     await copyPayloadToGame(gameDir);
+    throwIfCancelled();
     await ensureEngine(gameDir);
+    throwIfCancelled();
     const ids = selectedKeys.map((key) => state.manifest.components.indexOf(key)).filter((index) => index >= 0);
     if (mode === "install" && !ids.length) throw new Error(t("noteSelectComponent"));
-    const baseArgs = ["--use-lang", "pl_PL", "--language", "0", "--no-exit-pause"];
+    const baseArgs = ["--use-lang", "pl_PL", "--language", "0", "--no-exit-pause", "--noautoupdate"];
     if (mode === "uninstall") {
       appendLog(t("startingWeiDU"));
       setText("progressTitle", t("progressUninstalling"));
       const result = await runWeiDU(gameDir, [...baseArgs, "--uninstall"]);
+      throwIfCancelled();
       if (result.exitCode !== 0) {
-        const detail = (result.stdErr || result.stdOut || `WeiDU exit code ${result.exitCode}`).trim().split(/\r?\n/).slice(-3).join(" ");
+        const detail = (result.stdErr || result.stdOut || `WeiDU exit code ${result.exitCode}`).trim().split(/\r?\r\n/).slice(-3).join(" ");
         throw new Error(detail || `WeiDU exit code ${result.exitCode}`);
       }
       await restoreNativeRuntime(gameDir);
@@ -1046,8 +1060,9 @@ async function runAction(mode) {
         appendLog(t("startingWeiDU"));
         setText("progressTitle", t("progressUninstalling"));
         const removed = await runWeiDU(gameDir, [...baseArgs, "--uninstall"]);
+        throwIfCancelled();
         if (removed.exitCode !== 0) {
-          const detail = (removed.stdErr || removed.stdOut || `WeiDU exit code ${removed.exitCode}`).trim().split(/\r?\n/).slice(-3).join(" ");
+          const detail = (removed.stdErr || removed.stdOut || `WeiDU exit code ${removed.exitCode}`).trim().split(/\r?\r\n/).slice(-3).join(" ");
           throw new Error(detail || `WeiDU exit code ${removed.exitCode}`);
         }
         if (!selectedKeys.includes(state.manifest?.native_runtime?.component)) await restoreNativeRuntime(gameDir);
@@ -1057,9 +1072,11 @@ async function runAction(mode) {
       appendLog(t("startingWeiDU"));
       setText("progressTitle", t("progressInstalling"));
       try {
+        throwIfCancelled();
         const result = await runWeiDU(gameDir, [...baseArgs, "--force-install-list", ...ids.map(String)]);
+        throwIfCancelled();
         if (result.exitCode !== 0) {
-          const detail = (result.stdErr || result.stdOut || `WeiDU exit code ${result.exitCode}`).trim().split(/\r?\n/).slice(-3).join(" ");
+          const detail = (result.stdErr || result.stdOut || `WeiDU exit code ${result.exitCode}`).trim().split(/\r?\r\n/).slice(-3).join(" ");
           throw new Error(detail || `WeiDU exit code ${result.exitCode}`);
         }
       } catch (error) {
@@ -1090,18 +1107,18 @@ async function runAction(mode) {
 async function closeApp() {
   if (state.running) {
     try {
-      await Neutralino.os.showMessageBox(t("cantCloseTitle"), t("cantCloseBody"));
+      await LauncherNative.os.showMessageBox(t("cantCloseTitle"), t("cantCloseBody"));
     } catch {}
     return;
   }
-  await Neutralino.app.exit();
+  await LauncherNative.app.exit();
 }
 
 function bindEvents() {
   document.querySelectorAll("[data-language]").forEach((button) => {
     button.addEventListener("click", () => switchLanguage(button.dataset.language));
   });
-  byId("minimizeButton").addEventListener("click", () => { Neutralino.window.minimize().catch(() => {}); });
+  byId("minimizeButton").addEventListener("click", () => { LauncherNative.window.minimize().catch(() => {}); });
   byId("closeButton").addEventListener("click", () => { void closeApp(); });
   byId("browseButton").addEventListener("click", () => { void browseFolder(); });
   byId("gamePath").addEventListener("input", debounceValidation);
@@ -1113,19 +1130,43 @@ function bindEvents() {
   });
   byId("installButton").addEventListener("click", () => { void runAction("install"); });
   byId("uninstallButton").addEventListener("click", () => { void runAction("uninstall"); });
-  byId("siteLink").addEventListener("click", () => { Neutralino.os.open(state.manifest?.site_url || "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/").catch(() => {}); });
-  byId("issuesLink").addEventListener("click", () => { Neutralino.os.open(state.manifest?.issues_url || "https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml").catch(() => {}); });
-  if (window.Neutralino?.events?.on) {
-    Neutralino.events.on("windowClose", () => { void closeApp(); });
+  byId("installRuntimeButton").addEventListener("click", () => { void runRuntimeAction("install"); });
+  byId("restoreRuntimeButton").addEventListener("click", () => { void runRuntimeAction("restore"); });
+  byId("saveVoiceSettingsButton").addEventListener("click", () => { void saveVoiceSettings(); });
+  byId("voiceSettingsPanel").addEventListener("input", (event) => {
+    if (event.target?.dataset?.voiceSetting === "narrationDelayMs") {
+      const delay = window.SigilVoiceSettings.read(byId("voiceSettingsPanel")).narrationDelayMs;
+      setText("voiceSettingDelayValue", String(delay) + " ms");
+    }
+  });
+  byId("cancelButton").addEventListener("click", () => { void cancelAction(); });
+  byId("siteLink").addEventListener("click", () => { LauncherNative.os.open(state.manifest?.site_url || "https://blodytrav3l3r.github.io/planescape-torment-polish-voices/").catch(() => {}); });
+  byId("issuesLink").addEventListener("click", () => { LauncherNative.os.open(state.manifest?.issues_url || "https://github.com/blodytrav3l3r/planescape-torment-polish-voices/issues/new?template=audio-bug.yml").catch(() => {}); });
+  if (window.LauncherNative?.events?.on) {
+    LauncherNative.events.on("windowClose", () => { void closeApp(); });
+    LauncherNative.events.on("launcher-log", (event) => {
+      const detail = event.detail || {};
+      if (detail.message) appendLog(detail.message, detail.kind || "");
+      else if (detail.key) appendLog(t(detail.key, { name: detail.item || "" }));
+    });
+    LauncherNative.events.on("launcher-progress", (event) => {
+      const detail = event.detail || {};
+      setProgress({
+        indeterminate: Boolean(detail.indeterminate),
+        percent: Number(detail.percent) || 0,
+        title: t(detail.title_key || "progressCopying"),
+        status: detail.status || t(detail.status_key || "copyingMod", { name: detail.item || "" }),
+      });
+    });
   }
 }
 
 async function detectInitialGameDir() {
   let saved = "";
-  try { saved = await Neutralino.storage.getData("gameDir"); } catch {}
+  try { saved = await LauncherNative.storage.getData("gameDir"); } catch {}
   const candidates = [
     saved,
-    NL_PATH,
+    LAUNCHER_DIR,
     "C:\\GOG Games\\Planescape Torment Enhanced Edition",
     "C:\\Program Files (x86)\\GOG Galaxy\\Games\\Planescape Torment Enhanced Edition",
     "C:\\GOG Games\\Planescape Torment Enhanced Edition",
@@ -1145,16 +1186,17 @@ async function detectInitialGameDir() {
 }
 
 async function start() {
-  Neutralino.init();
+  LauncherNative.init();
+  LAUNCHER_DIR = await LauncherNative.app.getPath();
   bindEvents();
   try {
     let storedLanguage = "";
-    try { storedLanguage = await Neutralino.storage.getData("language"); } catch {}
+    try { storedLanguage = await LauncherNative.storage.getData("language"); } catch {}
     state.language = storedLanguage === "en" ? "en" : "pl";
     await loadManifest();
     applyLanguage();
     try {
-      await Neutralino.window.setDraggableRegion("titlebar", {
+      await LauncherNative.window.setDraggableRegion("titlebar", {
         exclude: [byId("minimizeButton"), byId("closeButton"), document.querySelector(".language-switch")],
       });
     } catch {}

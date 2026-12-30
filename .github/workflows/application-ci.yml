@@ -54,7 +54,29 @@ jobs:
         run: |
           for file in web/*.js; do node --check "$file"; done
           node --check launcher/resources/app.js
+          node --check launcher/resources/js/tauri-bridge.js
           node --check launcher/scripts/prepare-assets.mjs
 
       - name: Run frontend behavior tests
         run: node --test tests/*.cjs
+
+  launcher-rust:
+    name: Rust launcher check
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check Rust formatting
+        working-directory: launcher/src-tauri
+        run: cargo fmt --all -- --check
+
+      - name: Check Tauri backend
+        working-directory: launcher
+        run: cargo check --manifest-path src-tauri/Cargo.toml

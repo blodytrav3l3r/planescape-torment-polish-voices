@@ -57,16 +57,21 @@ def build_project_audio_status_index(
     cached_entries: dict[str, AudioStatusCacheEntry],
     dependencies: AudioStatusDependencies,
     progress_callback: Callable[[int, int], None] | None = None,
+    summary_only: bool = False,
 ) -> tuple[dict[str, AudioStatus], dict[str, AudioStatusCacheEntry]]:
     progress_total = len(requested_lines)
     progress_batch = max(1, progress_total // 100)
     if progress_callback:
         progress_callback(0, progress_total)
-    context = _prepare_build_context(state, requested_lines, progress_total, progress_batch, dependencies, progress_callback)
+    context = _prepare_build_context(
+        state, requested_lines, progress_total, progress_batch, dependencies, progress_callback, summary_only,
+    )
     next_entries = {**cached_entries}
     indexed_entries = []
     for index, line in enumerate(requested_lines, start=1):
-        status, cache_update, context = _build_line_status(line, context, cached_entries, dependencies)
+        status, cache_update, context = _build_line_status(
+            line, context, cached_entries, dependencies, summary_only,
+        )
         indexed_entries.append((line["id"], status))
         if cache_update is not None:
             next_entries[line["id"]] = cache_update
@@ -86,24 +91,43 @@ def _prepare_build_context(
     progress_batch: int,
     dependencies: AudioStatusDependencies,
     progress_callback: Callable[[int, int], None] | None,
+    summary_only: bool,
 ) -> _BuildContext:
-    preparation_progress = round(progress_total * 0.15)
+    model_progress_end = round(progress_total * 0.15)
+    preparation_progress = round(progress_total * 0.25)
     selected_engine = state.get("tts_engine", "voxcpm2")
     legacy_allowed = state.get("legacy_audio_engine", selected_engine) == selected_engine
-    model_records = None if legacy_allowed else dependencies.selected_model_records_for_lines(requested_lines, selected_engine)
-    lines_needing_profiles = requested_lines if legacy_allowed else [
-        line for line in requested_lines if model_records and model_records.get(line["id"], ({}, None))[1]
-    ]
+    model_records = None
+    if not legacy_allowed:
+        model_records = dependencies.selected_model_records_for_lines(
+            requested_lines,
+            selected_engine,
+            **({"progress_callback": lambda completed, total: progress_callback(
+                round(completed * model_progress_end / max(1, total)), progress_total,
+            )} if progress_callback else {}),
+        )
+    if legacy_allowed:
+        lines_needing_profiles = requested_lines
+    else:
+        lines_needing_profiles = []
+        for line in requested_lines:
+            record, model_path = (model_records or {}).get(line["id"], ({}, None))
+            if model_path is not None and (not summary_only or record.get("approved") is not True):
+                lines_needing_profiles.append(line)
     segments_by_line: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     requested_speakers = set()
+    segment_progress_start = model_progress_end if not legacy_allowed else 0
     for index, line in enumerate(lines_needing_profiles, start=1):
         effective_text = dependencies.effective_polish_text(line, state)
         segments = dependencies.line_voice_segments(line, effective_text)
         segments_by_line[line["id"]] = (effective_text, segments)
         requested_speakers.update(segment.get("speaker_id", dependencies.narrator_profile_id) for segment in segments)
         if progress_callback and (index % progress_batch == 0 or index == len(lines_needing_profiles)):
-            progress_callback(round(index * preparation_progress / max(1, len(lines_needing_profiles))), progress_total)
-    profile_progress_end = round(progress_total * 0.25)
+            segmentProgress = segment_progress_start + round(
+                index * (preparation_progress - segment_progress_start) / max(1, len(lines_needing_profiles)),
+            )
+            progress_callback(segmentProgress, progress_total)
+    profile_progress_end = round(progress_total * 0.40)
     profile_signatures = dependencies.profile_signature_snapshot(
         requested_speakers,
         state,
@@ -129,6 +153,7 @@ def _build_line_status(
     context: _BuildContext,
     cached_entries: dict[str, AudioStatusCacheEntry],
     dependencies: AudioStatusDependencies,
+    summary_only: bool,
 ) -> tuple[AudioStatus, AudioStatusCacheEntry | None, _BuildContext]:
     state = context.state
     record = (context.model_records or {}).get(line["id"], ({}, None))
@@ -138,6 +163,9 @@ def _build_line_status(
         status = cached_entry[1] if cached_entry and cached_entry[0] == line_key else _empty_status()
         cache_update = None if cached_entry and cached_entry[0] == line_key else (line_key, status)
         return status, cache_update, context
+    if summary_only and not context.legacy_allowed and record[0].get("approved") is True:
+        saved = not dependencies.is_silent_strref(line, state) and record[1].is_file()
+        return {"saved": saved, "current": False, "approved": saved}, None, context
     text, segments = context.segments_by_line[line["id"]]
     speaker_ids = sorted({segment.get("speaker_id", dependencies.narrator_profile_id) for segment in segments})
     line_profiles = {speaker_id: context.profile_signatures.get(speaker_id) for speaker_id in speaker_ids}

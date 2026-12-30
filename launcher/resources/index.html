@@ -7,13 +7,14 @@
     <title>Instalator polskiego audio — Planescape: Torment EE</title>
     <link rel="icon" href="./assets/sigil-voices-mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="./styles.css">
-    <script src="./js/neutralino.js" defer></script>
+    <script src="./js/tauri-bridge.js" defer></script>
     <script src="./install-progress.js" defer></script>
+    <script src="./voice-settings.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
   <body>
     <div class="app-shell">
-      <header class="titlebar" id="titlebar">
+      <header class="titlebar" id="titlebar" data-tauri-drag-region>
         <div class="titlebar-brand">
           <img src="./assets/sigil-voices-mark.svg" alt="" width="24" height="24">
           <span>INSTALATOR <i>·</i> PLANESCAPE: TORMENT EE</span>
@@ -126,6 +127,8 @@
                 <p id="actionHint" data-i18n="installCopy">Po wybraniu folderu gry i komponentów uruchom instalator.</p>
               </div>
               <div class="action-buttons">
+                <button type="button" class="button button-quiet" id="installRuntimeButton" hidden data-i18n="installRuntimeButton">Zainstaluj runtime odczytu</button>
+                <button type="button" class="button button-quiet" id="restoreRuntimeButton" hidden data-i18n="restoreRuntimeButton">Przywróć poprzednie pliki runtime’u</button>
                 <button type="button" class="button button-quiet" id="uninstallButton" hidden data-i18n="uninstallButton">Odinstaluj mod</button>
                 <button type="button" class="button button-gold" id="installButton" disabled data-i18n="installButton">Zainstaluj mod</button>
               </div>
@@ -139,11 +142,97 @@
               <div class="progress-track" id="progressTrack" role="progressbar" aria-label="Postęp instalacji" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                 <span id="progressFill"></span>
               </div>
+              <div class="progress-actions">
+                <button type="button" class="button button-quiet" id="cancelButton" hidden data-i18n="cancelInstall">Anuluj instalację</button>
+              </div>
               <div class="log-heading">
                 <span class="label" data-i18n="logLabel">LOG INSTALATORA</span>
                 <span id="logCount">0</span>
               </div>
               <ol class="log-list" id="logList" role="log" aria-live="polite" aria-relevant="additions text"></ol>
+            </div>
+          </section>
+
+          <section class="panel" id="voiceSettingsPanel" aria-labelledby="voiceSettingsHeading" hidden>
+            <div class="panel-heading">
+              <div>
+                <span class="label" data-i18n="voiceSettingsEyebrow">USTAWIENIA RUNTIME’U</span>
+                <h3 id="voiceSettingsHeading" data-i18n="voiceSettingsTitle">Zarządzanie głosami w grze</h3>
+              </div>
+              <span class="status-chip" id="voiceSettingsStatus"></span>
+            </div>
+            <p class="panel-copy" data-i18n="voiceSettingsCopy">Dialogi i odpowiedzi instaluje się z wybranych komponentów. Te przełączniki sterują dodatkowymi głosami tekstu w grze.</p>
+            <p class="field-note" id="voiceSettingsNote" role="status"></p>
+            <div class="component-grid voice-settings-grid">
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="examine">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingExamine">Czytaj punkty informacji</strong><small data-i18n="voiceSettingExamineDesc">Odtwarzaj opis po kliknięciu punktu informacji w świecie.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="cut">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingCut">Przerywaj poprzednią kwestię</strong><small data-i18n="voiceSettingCutDesc">Nowy dialog lub głos tekstu zatrzymuje poprzednie nagranie.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="quests">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingQuests">Czytaj zadania</strong><small data-i18n="voiceSettingQuestsDesc">Odtwarzaj aktualnie wybrany wpis zadania głosem Bezimiennego.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="journal">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingJournal">Czytaj wpisy dziennika</strong><small data-i18n="voiceSettingJournalDesc">Odtwarzaj wybrany wpis dziennika.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="bestiary">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingBestiary">Czytaj bestiariusz</strong><small data-i18n="voiceSettingBestiaryDesc">Odtwarzaj wybrany opis stworzenia głosem narratora.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="items">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingItems">Czytaj opisy przedmiotów</strong><small data-i18n="voiceSettingItemsDesc">Czytaj opis, pomijając liczby i parametry.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="spells">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingSpells">Czytaj opisy zaklęć</strong><small data-i18n="voiceSettingSpellsDesc">Odtwarzaj opis zaklęcia głosem narratora.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="biography">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingBiography">Czytaj biografie</strong><small data-i18n="voiceSettingBiographyDesc">Postać czyta własną biografię na ekranie postaci.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="characterHelp">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingCharacterHelp">Czytaj opisy cech i umiejętności</strong><small data-i18n="voiceSettingCharacterHelpDesc">Odtwarzaj opisy pomocy na ekranie postaci.</small></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="narration">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingNarration">Panel czytania nowych wpisów</strong><small data-i18n="voiceSettingNarrationDesc">Kolejka odczytu nowych wpisów dziennika i bestiariusza.</small></span>
+              </label>
+            </div>
+            <div class="voice-panel-options">
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="narrationJournal">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingNarrationJournal">Nowe wpisy dziennika</strong></span>
+              </label>
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="narrationBestiary">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingNarrationBestiary">Nowe wpisy bestiariusza</strong></span>
+              </label>
+              <label class="voice-delay-field">
+                <span class="component-copy"><strong data-i18n="voiceSettingDelay">Opóźnienie panelu czytania</strong><small data-i18n="voiceSettingDelayDesc">Czas oczekiwania przed odczytem; od 0 do 10 sekund.</small></span>
+                <span class="voice-delay-control"><input type="range" min="0" max="10000" step="250" value="3000" data-voice-setting="narrationDelayMs" aria-label="Opóźnienie panelu czytania" data-i18n-aria-label="voiceSettingDelay"><output id="voiceSettingDelayValue">3000 ms</output></span>
+              </label>
+            </div>
+            <div class="voice-settings-actions">
+              <button type="button" class="button button-gold" id="saveVoiceSettingsButton" data-i18n="voiceSettingsSave">Zapisz ustawienia głosu</button>
             </div>
           </section>
 

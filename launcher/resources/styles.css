@@ -159,6 +159,13 @@ h2 { margin: 8px 0 9px; font-family: var(--display); font-size: clamp(1.55rem, 2
 .component-copy { display: grid; gap: 2px; min-width: 0; }
 .component-copy strong { color: var(--paper); font-family: var(--serif); font-size: .98rem; font-weight: 400; line-height: 1.25; }
 .component-copy small { color: var(--muted); font-size: .67rem; line-height: 1.4; }
+.voice-settings-grid { margin-top: 12px; }
+.voice-panel-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.voice-delay-field { display: grid; gap: 8px; padding: 10px 11px; border: 1px solid rgba(238, 233, 223, .13); background: rgba(17, 16, 15, .38); }
+.voice-delay-control { display: flex; align-items: center; gap: 12px; }
+.voice-delay-control input { min-width: 0; width: 100%; accent-color: var(--gold-bright); }
+.voice-delay-control output { min-width: 5.2em; color: var(--gold-bright); font-size: .72rem; font-variant-numeric: tabular-nums; text-align: right; }
+.voice-settings-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 .component-tag { grid-column: 2; width: fit-content; margin-top: 2px; padding: 1px 5px; border: 1px solid rgba(201, 169, 111, .27); color: #c5b99f; font-size: .51rem; letter-spacing: .1em; }
 .component-tag.is-experimental { border-color: rgba(166, 78, 50, .48); color: #d8a68f; }
 
@@ -179,6 +186,7 @@ h2 { margin: 8px 0 9px; font-family: var(--display); font-size: clamp(1.55rem, 2
 .progress-track.is-running span { width: 100%; background: linear-gradient(90deg, rgba(128, 107, 159, .35), var(--gold-bright), rgba(128, 107, 159, .35)); background-size: 220% 100%; animation: progressSweep 1.8s linear infinite; }
 .progress-track.is-complete span { width: 100%; background: var(--gold-bright); }
 .progress-track.is-error span { background: var(--ember); }
+.progress-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 @keyframes progressSweep { from { background-position: 120% 0; } to { background-position: -120% 0; } }
 
 .log-heading { display: flex; align-items: center; justify-content: space-between; margin: 12px 0 5px; }
@@ -212,7 +220,7 @@ h2 { margin: 8px 0 9px; font-family: var(--display); font-size: clamp(1.55rem, 2
   .sidebar-inner { height: auto; }
   .sidebar-lede, .steps, .sidebar-foot { display: none; }
   .content { overflow: visible; }
-  .check-grid, .component-grid { grid-template-columns: 1fr; }
+  .check-grid, .component-grid, .voice-panel-options { grid-template-columns: 1fr; }
   .path-row { flex-direction: column; }
 }
 @media (prefers-reduced-motion: reduce) {

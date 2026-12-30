@@ -75,8 +75,12 @@ $browserJob = Start-Job -ArgumentList $studioUrl -ScriptBlock {
         try {
             $response = Invoke-WebRequest -Uri $Url -TimeoutSec 2 -UseBasicParsing
             if ($response.StatusCode -eq 200) {
-                Start-Process $Url
-                return
+                try {
+                    Start-Process -FilePath $Url -ErrorAction Stop | Out-Null
+                } catch {
+                    break
+                }
+                break
             }
         } catch {
             # The server is still starting; retry until its root page is available.

@@ -191,10 +191,58 @@ def test_bulk_review_progress_endpoint_reports_approved_count_while_running(monk
     finally:
         finish_second_review.set()
 
+    deadline = time.monotonic() + 2
     finished = client.get(f"/api/review/bulk/{operation_id}")
+    while finished.json().get("status") == "running" and time.monotonic() < deadline:
+        time.sleep(0.01)
+        finished = client.get(f"/api/review/bulk/{operation_id}")
     assert finished.status_code == 200
     assert finished.json()["status"] == "completed"
     assert finished.json()["result"] == {"approved": 2, "skipped": 0, "requested": 2}
+
+
+def test_tts_engine_cannot_change_while_bulk_review_is_queued(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = server.LINES[0]
+    submitted = []
+
+    class CaptureExecutor:
+        def submit(self, worker, *args):
+            submitted.append((worker, args))
+
+    monkeypatch.setattr(server, "REVIEW_BULK_JOBS", {})
+    monkeypatch.setattr(server, "REVIEW_BULK_EXECUTOR", CaptureExecutor())
+    monkeypatch.setattr(server.LOCAL_MODEL_INSTALL_MANAGER, "snapshot", lambda: {"status": "idle"})
+    client = TestClient(server.app, base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"})
+
+    queued = client.post("/api/review/bulk", json={"scope": "ids", "line_ids": [line["id"]], "track_progress": True})
+    assert queued.status_code == 202
+    assert len(submitted) == 1
+
+    changed = client.put("/api/model/engine", json={"engine_id": "drama3-q3"})
+
+    assert changed.status_code == 409
+    assert "zbiorczego zatwierdzania" in changed.json()["detail"]
+
+
+def test_bulk_review_rechecks_saved_audio_after_text_changes_while_queued(monkeypatch, tmp_path):
+    reset_state(monkeypatch, tmp_path)
+    line = server.LINES[0]
+    queued_state = server.state_snapshot()
+    queued_state = {**queued_state, "polish_text_overrides": {line["id"]: "old text"}}
+    current_state = {**queued_state, "polish_text_overrides": {line["id"]: "new text"}}
+    monkeypatch.setattr(server, "STATE", current_state)
+    monkeypatch.setattr(
+        server,
+        "has_saved_generated_audio",
+        lambda candidate, state: state.get("polish_text_overrides", {}).get(candidate["id"]) == "old text",
+    )
+    monkeypatch.setattr(server, "review_model_audio", lambda *_args: None)
+
+    result = server.perform_bulk_audio_review([line], state=queued_state)
+
+    assert result == {"approved": 0, "skipped": 1, "requested": 1}
+    assert line["id"] not in server.state_snapshot()["approved_ids"]
 
 
 def test_bulk_review_counts_only_audio_with_saved_approval_metadata(monkeypatch, tmp_path):
@@ -654,7 +702,7 @@ def test_package_build_persists_current_item_at_progress_checkpoint(monkeypatch,
     monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
     monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: {"id": job_id, "state": "running", "completed": 25}})
 
-    server.update_package_job_current(job_id, {"strref": 1234, "speaker": "Dakkon"})
+    server.record_package_job_event(job_id, None, current={"strref": 1234, "speaker": "Dakkon"})
 
     persisted = server.read_package_job(job_id)
     assert persisted["current"] == {"strref": 1234, "speaker": "Dakkon"}
@@ -726,6 +774,7 @@ def test_audio_change_invalidates_package_snapshot(monkeypatch, tmp_path):
 
 def test_placeholder_strref_can_be_excluded_from_package(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "nameless_rows", lambda: {})
     line = next(line for line in server.LINES if line["strref"] == 2844)
 
     response = server.update_translation(line["id"], {"excluded": True})
@@ -852,7 +901,7 @@ def test_standalone_nameless_build_archives_only_nameless_component(monkeypatch,
     monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "missing-weidu.exe")
     monkeypatch.setattr(server, "nameless_rows", lambda: {242: {"polish": "Witaj, Bezimienny."}})
     monkeypatch.setattr(server, "selected_nameless_audio", lambda rows, state, source, version: [(242, tmp_path / "answer.ogg")])
-    monkeypatch.setattr(server, "write_nameless_assets", lambda root, rows, selected, job_id=None: ((root / "audio").mkdir(parents=True, exist_ok=True), (root / "audio" / "PN0000F2.wav").write_bytes(b"nameless-audio"), (root / "M_PNCLK.lua").write_text("lua", encoding="utf-8")))
+    monkeypatch.setattr(server, "write_nameless_assets", lambda root, rows, selected, job_id=None: ((root / "audio").mkdir(parents=True, exist_ok=True), (root / "audio" / "PN0000F2.wav").write_bytes(b"nameless-audio"), (root / "M_PNCLK.lua").write_text('pstNamelessSounds[242] = "PN0000F2"', encoding="utf-8")))
     monkeypatch.setattr(server, "start_package_worker", lambda job_id: threading.Thread(target=server.build_package_archive, args=(job_id,), daemon=True).start())
 
     response = api_client().post("/api/package/build", json={"version": "0.1.0", "package_scope": "nameless", "audio_source": "drama3-w4a8", "nameless_preview": True, "include_weidu_exe": False}, headers={"Origin": "http://127.0.0.1:8765"})
@@ -872,14 +921,14 @@ def test_standalone_nameless_build_archives_only_nameless_component(monkeypatch,
         assert "setup-PST_Nameless.exe" not in names
         assert "PST_Voices_Launcher.exe" not in names
         assert "launcher-manifest.json" not in names
-        assert "PST_Nameless/audio/PN0000F2.wav" in names
-        assert "PST_Nameless/M_PNCLK.lua" in names
+        assert "PST_Nameless/nameless/audio/PN0000F2.wav" in names
+        assert "PST_Nameless/nameless/M_PNCLK.lua" in names
         assert "PST_Nameless/M_PNPRV.lua" not in names
         assert "PST_PL_Voices/audio" not in "\n".join(names)
         tp2 = archive.read("setup-PST_Nameless.tp2").decode("utf-8")
         manifest = json.loads(archive.read("PST_Nameless/release-manifest.json"))
         assert "STRING_SET 242 @242" in tp2
-        assert "COPY ~PST_Nameless/M_PNCLK.lua~" in tp2
+        assert "COPY ~PST_Nameless/nameless/M_PNCLK.lua~" in tp2
         assert "~pstNamelessReplyClick(~" in tp2
         assert "REQUIRE_COMPONENT ~setup-PST_Nameless.tp2~ 0" in tp2
         assert "SetPrivateProfileString('Program Options','Strref On',1)" in tp2
@@ -926,6 +975,47 @@ def test_launcher_manifest_uses_component_order_for_each_package_scope():
         assert manifest["components"] == components
         assert manifest["payload"] == [f"setup-{mod_root}.tp2", mod_root]
         assert manifest["installer_type"] == "launcher"
+
+
+def test_sigil_v2_release_scope_is_a_standalone_read_aloud_package(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
+    release = {
+        "package_scope": "sigil", "version": "1.0.0", "revoiced_read_aloud_count": 12,
+        "revoiced_dialogue_count": 0, "nameless_preview": False, "game_strref_toggle": False,
+    }
+
+    assert server.package_mod_root("sigil") == "PST_Sigil_V2"
+    assert server.package_component_keys(release) == ["revoiced_read_aloud"]
+    manifest = server.launcher_manifest_payload(release, ["revoiced_read_aloud"], 12)
+    assert manifest["mod_root"] == "PST_Sigil_V2"
+    assert manifest["components"] == ["revoiced_read_aloud"]
+    validated = server.validate_package_release({
+        "package_scope": "sigil", "version": "1.0.0", "include_weidu_exe": False,
+    })
+    assert validated["package_scope"] == "sigil"
+    assert validated["nameless_preview"] is False
+    assert validated["game_strref_toggle"] is False
+
+
+def test_sigil_v2_release_archives_use_their_own_root_and_history_validation(monkeypatch, tmp_path):
+    package_dir = tmp_path / "packages"
+    package_dir.mkdir()
+    monkeypatch.setattr(server, "PACKAGE_DIR", package_dir)
+    work = tmp_path / "work"
+    root = work / "PST_Sigil_V2"
+    root.mkdir(parents=True)
+    (root / "release-manifest.json").write_text(json.dumps({
+        "version": "1.0.0", "package_scope": "sigil", "files": [],
+    }), encoding="utf-8")
+
+    archive_path = server.archive_package(work, package_scope="sigil")
+    release = {
+        "archive": archive_path.name, "version": "1.0.0", "package_scope": "sigil",
+        "include_weidu_exe": False, "bytes": archive_path.stat().st_size,
+    }
+
+    assert archive_path.name.startswith("PST_Sigil_V2_")
+    assert server.package_release_archive_check(release)["status"] == "ok"
 
 
 def test_character_only_scope_has_its_own_release_version_and_excludes_nameless_preview(monkeypatch, tmp_path):
@@ -995,6 +1085,68 @@ def test_nameless_package_readiness_uses_only_approved_nameless_audio(monkeypatc
     assert response.json()["ready"] is True
     assert response.json()["included"] == 1
     assert response.json()["protected_originals"] == 0
+
+
+def test_nameless_package_readiness_reports_each_eligible_response_without_audio(monkeypatch, tmp_path):
+    state = {"tts_engine": "drama3-w4a8", "nameless_responses": {}}
+    rows = {
+        242: {"strref": 242, "polish": "Witaj."},
+        243: {"strref": 243, "polish": "Chodźmy."},
+    }
+    monkeypatch.setattr(server, "STATE", state)
+    monkeypatch.setattr(server, "nameless_rows", lambda: rows)
+    monkeypatch.setattr(server, "selected_nameless_audio", lambda *_args: [(242, tmp_path / "approved.ogg")])
+
+    readiness = server.nameless_package_readiness(state, include_weidu_exe=False)
+
+    assert readiness["total"] == 2
+    assert readiness["included"] == 1
+    assert readiness["missing_audio"] == 1
+    assert readiness["missing_audio_strrefs"] == [243]
+    assert readiness["ready"] is False
+
+
+def test_nameless_package_readiness_allows_empty_eligible_scope(monkeypatch):
+    state = {"tts_engine": "drama3-w4a8", "nameless_responses": {}}
+    monkeypatch.setattr(server, "nameless_rows", lambda: {})
+    monkeypatch.setattr(server, "selected_nameless_audio", lambda *_args: [])
+
+    readiness = server.nameless_package_readiness(state, include_weidu_exe=False)
+
+    assert readiness["total"] == 0
+    assert readiness["included"] == 0
+    assert readiness["missing_audio"] == 0
+    assert readiness["ready"] is True
+
+
+def test_full_package_readiness_includes_nameless_and_project_line_counts(monkeypatch):
+    base = {
+        "ready": True, "total": 2, "included": 2, "excluded": 0, "silent": 0,
+        "protected_originals": 0, "missing_text": 0, "missing_audio": 0,
+        "missing_audio_strrefs": [], "revoiced_included": 0, "revoiced_read_aloud": 0,
+        "sigil_catalog_included": 0, "sigil_catalog_read_aloud": 0,
+        "native_runtime_included": False, "blockers": [],
+    }
+    state = {"package_audio_source": "active"}
+    rows = {
+        242: {"strref": 242, "polish": "Witaj."},
+        243: {"strref": 243, "polish": "Chodźmy."},
+    }
+    monkeypatch.setattr(server, "state_snapshot", lambda: state)
+    monkeypatch.setattr(server, "package_readiness", lambda *_args, **_kwargs: base)
+    monkeypatch.setattr(server, "canonical_package_lines", lambda: [{"strref": 242}, {"strref": 243}])
+    monkeypatch.setattr(server, "LINES", [{"strref": 242}, {"strref": 242}, {"strref": 243}])
+    monkeypatch.setattr(server, "nameless_rows", lambda: rows)
+    monkeypatch.setattr(server, "selected_nameless_audio", lambda *_args: [(242, __file__)])
+
+    readiness = server.package_scope_readiness("full", "active", False)
+
+    assert readiness["dialogue_unique_strrefs"] == 2
+    assert readiness["dialogue_project_lines"] == 3
+    assert readiness["nameless_total"] == 2
+    assert readiness["nameless_included"] == 1
+    assert readiness["nameless_missing_audio"] == 1
+    assert readiness["ready"] is False
 
 
 def test_open_package_folder_opens_only_the_managed_packages_directory(monkeypatch, tmp_path):
@@ -1152,6 +1304,7 @@ def test_game_audio_conversion_reads_large_sources_in_bounded_chunks(monkeypatch
 
 def test_package_build_starts_without_running_full_readiness_scan_in_request(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "nameless_rows", lambda: {})
     package_root = tmp_path / "packages"
     monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
     monkeypatch.setattr(server, "PACKAGE_JOBS", {})
@@ -1166,7 +1319,7 @@ def test_package_build_starts_without_running_full_readiness_scan_in_request(mon
     client_request_id = "a" * 32
     response = api_client().post("/api/package/build", json={"version": "1.0.0", "client_request_id": client_request_id}, headers={"Origin": "http://127.0.0.1:8765"})
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.json()
     job = server.package_build_status(response.json()["job_id"])
     assert job["state"] == "queued"
     assert job["total"] == len(server.canonical_package_lines())
@@ -1176,6 +1329,7 @@ def test_package_build_starts_without_running_full_readiness_scan_in_request(mon
 
 def test_package_build_isolated_worker_failure_stays_visible_to_api(monkeypatch, tmp_path):
     reset_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "nameless_rows", lambda: {})
     package_root = tmp_path / "packages"
     package_root.mkdir()
     monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
@@ -1574,6 +1728,10 @@ def test_lightweight_character_roster_preserves_counts_but_omits_voice_details(m
     client = api_client()
 
     full_characters = client.get("/api/characters").json()
+    monkeypatch.setattr(
+        server, "state_snapshot",
+        lambda: (_ for _ in ()).throw(AssertionError("roster should use the lightweight state snapshot")),
+    )
     roster_response = client.get("/api/characters/roster")
 
     assert roster_response.status_code == 200
@@ -1692,7 +1850,7 @@ def test_dialogue_page_computes_audio_review_state_once_per_card(monkeypatch, tm
 def test_summary_can_skip_model_audio_catalog_for_startup(monkeypatch):
     monkeypatch.setattr(
         server, "project_audio_status_index",
-        lambda _state, lines=None, progress_callback=None: {
+        lambda _state, lines=None, progress_callback=None, **_kwargs: {
             line["id"]: {"saved": False, "current": False, "approved": False}
             for line in (server.LINES if lines is None else lines)
         },

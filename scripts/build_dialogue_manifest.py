@@ -39,7 +39,7 @@ LOAD_TRA = re.compile(r"\bLOAD_TRA\s+~([^~]+)~", re.IGNORECASE)
 COPY_AUDIO = re.compile(r"\bCOPY\s+~[^~]*?/audio/([^~/]+)~", re.IGNORECASE)
 BEGIN_COMPONENT = re.compile(r"^\s*BEGIN\s+@?(\d+)", re.IGNORECASE)
 STRING_SET = re.compile(r"\bSTRING_SET\s+#?(\d+)\s+@(\d+)\b", re.IGNORECASE)
-PLACEHOLDER_POLISH = re.compile(r"^[\s\[(]*(?:[.·…\-]+|(?:null|empty|blank)(?:[_ ](?:node|mode))?|no text|test|temp(?:orary)? line)[\s\])]*$", re.IGNORECASE)
+PLACEHOLDER_POLISH = re.compile(r"^[\s\[(]*(?:[\W_]+|<\s*no text\s*>|(?:null|empty|blank)(?:[_ ](?:node|mode))?|no text|test|temp(?:orary)?(?:\s+line)?|tbd|todo|n\s*/\s*a|(?:brak(?:\s+(?:polskiego\s+)?audio|\s+nagrania|\s+tekstu)?|bez\s+(?:polskiego\s+)?audio|audio\s+brak|no\s+audio|missing\s+audio|audio\s+missing|missing\s+text)|(?:this\s+is\s+a\s+)?placeholder(?:\s+text)?|)[\s\])!?.,…]*$", re.IGNORECASE)
 
 
 def load_config() -> tuple[dict[str, Any], Path]:
@@ -132,14 +132,14 @@ def _hash_structural_inputs(paths: dict[str, Path | str], config_path: Path) -> 
 
 def _dialogue_biff_inventory(game_root: Path, key_path: Path) -> list[tuple[str, int | None, int | None]]:
     key_data = key_path.read_bytes()
-    _, resource_count, bif_offset, resource_offset = struct.unpack_from("<IIII", key_data, 8)
+    bif_count, resource_count, bif_offset, resource_offset = validate_key_tables(key_data)
     resources_by_bif = index_dlg_resources(key_data, resource_count, resource_offset)
     inventory = []
     for bif_index in sorted(resources_by_bif):
+        if bif_index >= bif_count:
+            raise ValueError("Nieprawidłowy indeks archiwum w chitin.key.")
         bif_name = read_bif_name(key_data, bif_offset, bif_index)
-        bif_path = game_root / Path(bif_name)
-        if not bif_path.is_file():
-            bif_path = game_root / "data" / Path(bif_name).name
+        bif_path = resolve_game_bif_path(game_root, bif_name)
         try:
             metadata = bif_path.stat()
             inventory.append((bif_name.casefold(), metadata.st_size, metadata.st_mtime_ns))
@@ -387,24 +387,51 @@ def load_dialog_resources(game_root: Path) -> dict[int, list[str]]:
     """Index actor-response StrRefs by DLG resource from the installed game KEY/BIFF files."""
     key_path = game_root / "chitin.key"
     data = key_path.read_bytes()
-    if data[:8] != b"KEY V1  ":
-        raise ValueError(f"Nieobsługiwany lub uszkodzony plik KEY: {key_path}")
-    bif_count, resource_count, bif_offset, resource_offset = struct.unpack_from("<IIII", data, 8)
+    bif_count, resource_count, bif_offset, resource_offset = validate_key_tables(data)
     bif_names = [read_bif_name(data, bif_offset, index) for index in range(bif_count)]
     resources_by_bif = index_dlg_resources(data, resource_count, resource_offset)
     references: dict[int, set[str]] = defaultdict(set)
     for bif_index, resources in resources_by_bif.items():
-        bif_path = game_root / Path(bif_names[bif_index])
-        if not bif_path.is_file():
-            bif_path = game_root / "data" / Path(bif_names[bif_index]).name
+        if bif_index >= len(bif_names):
+            raise ValueError("Nieprawidłowy indeks archiwum w chitin.key.")
+        bif_path = resolve_game_bif_path(game_root, bif_names[bif_index])
         for strref, resref in read_bif_dialog_refs(bif_path, resources):
             references[strref].add(resref)
     return {strref: sorted(resrefs) for strref, resrefs in references.items()}
 
 
 def read_bif_name(key_data: bytes, bif_offset: int, index: int) -> str:
-    _, name_offset, name_length, _ = struct.unpack_from("<IIHH", key_data, bif_offset + index * 12)
+    entry_offset = bif_offset + index * 12
+    if index < 0 or entry_offset < 0 or entry_offset + 12 > len(key_data):
+        raise ValueError("Niepełna tabela archiwów w chitin.key.")
+    _, name_offset, name_length, _ = struct.unpack_from("<IIHH", key_data, entry_offset)
+    if name_offset + name_length > len(key_data):
+        raise ValueError("Nieprawidłowa nazwa archiwum w chitin.key.")
     return key_data[name_offset : name_offset + name_length].rstrip(b"\0").decode("ascii", errors="replace")
+
+
+def validate_key_tables(key_data: bytes) -> tuple[int, int, int, int]:
+    if len(key_data) < 24 or key_data[:8] != b"KEY V1  ":
+        raise ValueError("Nieobsługiwany lub uszkodzony plik KEY.")
+    bif_count, resource_count, bif_offset, resource_offset = struct.unpack_from("<IIII", key_data, 8)
+    if bif_offset + bif_count * 12 > len(key_data) or resource_offset + resource_count * 14 > len(key_data):
+        raise ValueError("Niepełne tabele w chitin.key.")
+    return bif_count, resource_count, bif_offset, resource_offset
+
+
+def resolve_game_bif_path(game_root: Path, bif_name: str) -> Path:
+    relative = Path(bif_name)
+    root = game_root.resolve()
+    if relative.is_absolute() or relative.drive or ".." in relative.parts:
+        raise ValueError("Nieprawidłowa ścieżka archiwum w chitin.key.")
+    direct = (root / relative).resolve()
+    fallback = (root / "data" / relative.name).resolve()
+    try:
+        direct.relative_to(root)
+        fallback.relative_to(root)
+    except ValueError as error:
+        raise ValueError("Ścieżka archiwum wychodzi poza katalog gry.") from error
+    return direct if direct.is_file() else fallback
 
 
 def index_dlg_resources(key_data: bytes, count: int, offset: int) -> dict[int, list[tuple[str, int]]]:

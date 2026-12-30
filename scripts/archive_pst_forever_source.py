@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import gzip
-import shutil
+import io
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 SOURCE_PATHS = (
@@ -23,26 +24,34 @@ SOURCE_PATHS = (
 
 
 def archive_source(repo: Path, commit: str, destination: Path) -> None:
-    process = subprocess.Popen(
-        ["git", "-C", str(repo), "archive", "--format=tar", commit, *SOURCE_PATHS],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if process.stdout is None or process.stderr is None:
-        raise RuntimeError("Could not start git archive.")
+    actual_commit = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    if actual_commit != commit:
+        raise RuntimeError(f"Expected source commit {commit}, found {actual_commit}.")
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--cached", "-z", "--", *SOURCE_PATHS],
+        check=True, capture_output=True,
+    ).stdout
+    files = {path.decode("utf-8") for path in listing.split(b"\0") if path}
+    files.add("src/core/runtime_mode.h")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with destination.open("wb") as raw_output:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw_output, compresslevel=9, mtime=0) as compressed:
-                shutil.copyfileobj(process.stdout, compressed, length=1024 * 1024)
-        error = process.stderr.read().decode("utf-8", errors="replace").strip()
-        if process.wait() != 0:
-            raise RuntimeError(error or "git archive failed.")
-    except Exception:
-        process.kill()
-        process.wait()
+    with destination.open("wb") as raw_output:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_output, compresslevel=9, mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w") as archive:
+                for relative in sorted(files):
+                    source_path = repo / relative
+                    if not source_path.is_file():
+                        raise RuntimeError(f"Source file is missing: {relative}.")
+                    data = source_path.read_bytes()
+                    info = tarfile.TarInfo(relative.replace("\\", "/"))
+                    info.size = len(data)
+                    info.mode = 0o644
+                    info.mtime = 0
+                    archive.addfile(info, io.BytesIO(data))
+    if not destination.is_file() or destination.stat().st_size == 0:
         destination.unlink(missing_ok=True)
-        raise
+        raise RuntimeError("Source archive is empty.")
 
 
 def main() -> int:
