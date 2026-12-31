@@ -1,0 +1,9 @@
+[package]
+name = "pst-game-resources"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "pst-game-resources"
+path = "src/main.rs"
+

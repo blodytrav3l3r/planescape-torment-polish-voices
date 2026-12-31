@@ -8,6 +8,7 @@ import json
 import os
 import re
 import struct
+import sys
 import tempfile
 import tomllib
 from collections import Counter, defaultdict
@@ -16,6 +17,8 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 CONFIG_PATHS = (ROOT / "config" / "local.toml",)
 GROUP_NAMES = {
     "companions": "Towarzysze",
@@ -385,6 +388,21 @@ def load_string_assignments(tp2_path: Path) -> dict[int, list[dict[str, Any]]]:
 
 def load_dialog_resources(game_root: Path) -> dict[int, list[str]]:
     """Index actor-response StrRefs by DLG resource from the installed game KEY/BIFF files."""
+    from app.game_resources import run_native
+
+    native = run_native("dialogue-refs", game_root)
+    if native is not None:
+        if not isinstance(native, dict):
+            raise RuntimeError("Parser Rust zwrócił nieprawidłowy indeks dialogów gry.")
+        references: dict[int, list[str]] = {}
+        for strref, resrefs in native.items():
+            if not isinstance(strref, str) or not strref.isdecimal() or not isinstance(resrefs, list):
+                raise RuntimeError("Parser Rust zwrócił nieprawidłowy indeks dialogów gry.")
+            if any(not isinstance(resref, str) for resref in resrefs):
+                raise RuntimeError("Parser Rust zwrócił nieprawidłowy indeks dialogów gry.")
+            references[int(strref)] = sorted(set(resrefs))
+        return references
+
     key_path = game_root / "chitin.key"
     data = key_path.read_bytes()
     bif_count, resource_count, bif_offset, resource_offset = validate_key_tables(data)

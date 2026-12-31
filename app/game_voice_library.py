@@ -1,10 +1,12 @@
 """Rank local Polish recordings without decoding or copying the audio."""
 from functools import lru_cache
 from pathlib import Path
+import math
 import re
 import struct
 from typing import Any
 
+from app.game_resources import run_native
 from app import game_voices
 
 REACTION = re.compile(
@@ -15,15 +17,30 @@ EVIDENCE_ORDER = {"cre": 0, "dlg": 0, "prefix": 1, "unknown": 2}
 
 
 def durations(root: Path) -> dict[str, float]:
+    root = root.resolve()
+
     def stamp(path: Path) -> tuple[int, int]:
         info = path.stat()
         return info.st_size, info.st_mtime_ns
 
-    return _durations(root, stamp(root / game_voices.ARCHIVE), stamp(root / "chitin.key"))
+    return dict(_durations(root, stamp(root / game_voices.ARCHIVE), stamp(root / "chitin.key")))
 
 
 @lru_cache(maxsize=2)
 def _durations(root: Path, archive_stamp: tuple, key_stamp: tuple) -> dict[str, float]:
+    native = run_native("voice-durations", root)
+    if native is not None:
+        if not isinstance(native, dict) or any(
+            not isinstance(name, str)
+            or isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float))
+            or not math.isfinite(seconds)
+            or seconds < 0
+            for name, seconds in native.items()
+        ):
+            raise RuntimeError("Parser Rust zwrócił nieprawidłowe długości nagrań.")
+        return {name: round(float(seconds), 2) for name, seconds in native.items()}
+
     resources = game_voices._resources(root)
     with (root / game_voices.ARCHIVE).open("rb") as stream:
         header = stream.read(20)

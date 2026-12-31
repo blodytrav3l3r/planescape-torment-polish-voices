@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager, redirect_stderr
 import gc
 import hashlib
+import inspect
 import ipaddress
 import io
 import json
@@ -25,7 +26,6 @@ import subprocess
 import tempfile
 import threading
 import tomllib
-import unicodedata
 import uuid
 import zipfile
 import ctypes
@@ -51,16 +51,19 @@ os.environ.setdefault("HF_HOME", str(HF_HOME_PATH))
 from app.atomic_files import interprocess_file_lock, replace_file_with_retry
 from app.audio_status import AudioStatusDependencies, build_project_audio_status_index
 from app.dialogue_synthesis import DialogueSynthesisDependencies, render_dialogue_line
+from app.dialogue_selection import filtered_original_dubbing_lines, validated_dubbing_bulk_filters
+from app.audio_review import AudioReviewDependencies, AudioReviewService
 from app import model_audio_storage
 from app.dialogue_query import DialogueQueryDependencies, query_dialogues
 from app.original_dubbing import original_sounds
+from app.reference_audio_files import reference_audio_inventory, reference_audio_path_within_root, reference_audio_request_index
 from app import hybrid_dubbing
 from app import revoiced_coverage
 from app.catalog_inventory import _gameCatalogItemHasUsableText
 from app.asr_runtime import AsrModelRuntime
 from app.audio_quality import analyze_audio, compare_transcripts
 from app.acting_cues import acting_cues_for_segments
-from app.voice_markup import GAME_NOTE_PATTERN, INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
+from app.voice_markup import INLINE_VOICE_STYLES, parse_inline_voice_styles, strip_inline_voice_styles
 import soundfile as sf
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from app import game_voices, game_voice_library, game_voice_mapping, player_responses
@@ -70,6 +73,66 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.voice_segments import prepareVhailorSpeechText, split_text_for_synthesis, split_voice_segments
+from app.speech_text import (
+    OMNIVOICE_NONVERBAL_TAGS,
+    OMNIVOICE_TAG_PATTERN,
+    _is_canonical_tts_text,
+    _replace_ellipsis,
+    acting_instruction,
+    apply_pronunciation_rules,
+    apply_pronunciation_rules_with_ids,
+    clean_omnivoice_text,
+    clean_target_tts_text,
+    clean_tts_text,
+    controlled_text,
+    pronunciation_rules_for_speaker,
+    speech_text_for_speaker,
+    voice_instruction,
+)
+from app.state_validation import (
+    StateValidationDependencies,
+    valid_sigil_content_state_key as _validSigilContentStateKey,
+    valid_voice_controls_shape,
+    valid_voice_design_sample_shape as _valid_voice_design_sample_shape,
+    valid_persisted_state_shape as _valid_persisted_state_shape,
+)
+from app.state_repository import (
+    STATE_LOCK,
+    StateRepository,
+    dialogue_snapshot as _dialogue_state_snapshot,
+    rollback_if_unchanged as _rollback_state_if_unchanged,
+    snapshot as _state_snapshot,
+    update as _update_state,
+    write_state_atomically,
+)
+from app.api.routers.game_voices import GameVoiceRouterDependencies, create_game_voice_router
+from app.api.routers.voice_references import (
+    ProfileReferenceRouterDependencies,
+    VoiceReferenceRouterDependencies,
+    create_profile_reference_router,
+    create_voice_reference_router,
+)
+from app.api.routers.voice_samples import VoiceSampleRouterDependencies, create_voice_sample_router
+from app.api.routers.dialogues import DialogueRouterDependencies, create_dialogue_router
+from app.api.routers.characters import CharacterRouterDependencies, create_character_router
+from app.api.routers.local_voice_files import LocalVoiceFileDependencies, create_local_voice_file_router
+from app.api.routers.locations import LocationRouterDependencies, create_location_router
+from app.api.routers.pronunciation import PronunciationRouterDependencies, create_pronunciation_router
+from app.api.routers.model_audio import ModelAudioDependencies, create_model_audio_router
+from app.api.routers.project_settings import ProjectSettingsDependencies, create_project_settings_router
+from app.api.routers.selection import SelectionDependencies, create_selection_router
+from app.api.routers.review import ReviewDependencies, create_review_router
+from app.api.routers.dialogue_edits import DialogueEditDependencies, create_dialogue_edit_router
+from app.api.routers.sigil import SigilDependencies, create_sigil_router
+from app.api.routers.nameless import NamelessReadDependencies, create_nameless_read_router
+from app.api.routers.drama_settings import DramaSettingsDependencies, create_drama_settings_router
+from app.location_config import (
+    replace_game_root_in_config as _replace_game_root_in_config,
+    replace_models_root_in_config as _replace_models_root_in_config,
+    validated_game_root as _validated_game_root,
+    write_local_game_root as _write_local_game_root,
+    write_local_models_root as _write_local_models_root,
+)
 from app.audio_storage import DEFAULT_AUDIO_OUTPUT_PROFILE, convert_audio_file, normalize_audio_output_profile, write_audio_file
 from app.tts_engines import ReverbTTSAdapter, VoxCPM2Adapter
 from app.omnivoice_model import LORA_ARCHIVE_MAX_BYTES, OMNIVOICE_REPOSITORY, OMNIVOICE_REVISION, import_lora_adapter_archive, inspect_lora_adapter, inspect_model, remove_lora_adapter, remove_lora_adapter_store, remove_model_files, validate_lora_adapter_store, validate_lora_adapter_store_removal, validate_removal_target, validate_runtime_target, validate_staging_target
@@ -177,35 +240,8 @@ MAX_PREVIEW_TEXT = 240
 MAX_ACTING_INSTRUCTION = 240
 ACTING_INTENTS = {"neutral", "happy", "sad", "angry", "afraid", "ironic", "tender", "curious", "reluctant", "disgusted", "determined"}
 ACTING_DELIVERIES = {"neutral", "whisper", "hiss", "raised", "calm", "firm", "trembling", "breathy", "crying", "laughing", "slow", "quick"}
-OMNIVOICE_NONVERBAL_TAGS = {"laughter", "sigh", "confirmation-en", "question-en", "question-ah", "question-oh", "question-ei", "question-yi", "surprise-ah", "surprise-oh", "surprise-wa", "surprise-yo", "dissatisfaction-hnn"}
 REVOICED_READ_ALOUD_CATEGORIES = frozenset({"examine", "journal", "quest", "biography", "bestiary", "character_help", "item", "spell"})
 REVOICED_DIALOGUE_CATEGORIES = frozenset({"dialogue", "restored_dialogue"})
-OMNIVOICE_TAG_PATTERN = re.compile(r"\[([^\]]+)\]")
-ACTING_INTENT_INSTRUCTIONS = {
-    "happy": "Convey warm, restrained happiness while keeping the character's identity.",
-    "sad": "Convey quiet sadness without exaggerating or losing clear Polish pronunciation.",
-    "angry": "Sound firmly angry and controlled, without shouting unless the text calls for it.",
-    "afraid": "Convey apprehension and tension while keeping the words clear.",
-    "ironic": "Use a subtly ironic, dry delivery without turning it into comedy.",
-    "tender": "Convey gentle tenderness and warmth without becoming sentimental.",
-    "curious": "Convey natural curiosity with light, conversational emphasis.",
-    "reluctant": "Convey reluctance without contempt, while keeping the words clear.",
-    "disgusted": "Convey restrained disgust without exaggeration or unclear diction.",
-    "determined": "Convey calm determination with confident, deliberate phrasing.",
-}
-ACTING_DELIVERY_INSTRUCTIONS = {
-    "whisper": "Speak in a quiet whisper.",
-    "hiss": "Use a restrained, breathy hissing delivery while keeping every Polish word clear.",
-    "raised": "Raise the voice with clear projection, without forcing the sound.",
-    "calm": "Speak calmly with an even, relaxed pace.",
-    "firm": "Speak with firm, deliberate emphasis.",
-    "trembling": "Use a slight vocal tremble, without caricature.",
-    "breathy": "Use a light, natural breathiness while keeping the words clear.",
-    "crying": "Sound tearful but keep the words clear; do not add sobs that are not in the text.",
-    "laughing": "Use a light smile or chuckle in the voice without adding words.",
-    "slow": "Speak at a slightly slower, deliberate pace.",
-    "quick": "Speak at a brisk but clearly intelligible pace.",
-}
 PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
 NAMELESS_PROFILE_ID = "nameless"
@@ -318,27 +354,6 @@ class GenerationProgressCapture:
         return getattr(self.stream, name)
 
 
-ENGINE_TAG_PATTERN = re.compile(r"<[^>]*>")
-EDITORIAL_ANNOTATION_PATTERN = re.compile(r"\[(?:temporary text|tymczasowy tekst)[^\]]*\]", re.IGNORECASE)
-ELLIPSIS_PATTERN = re.compile(r"(?:\.{2,}|…+)(?P<space>\s*)(?P<next>[^\W\d_])?", re.UNICODE)
-CLEAN_ESCAPED_MARKUP_PATTERN = re.compile(r"\\(?=[*_`])")
-CLEAN_MARKUP_PATTERN = re.compile(r"[*_`~\"“”„«»]")
-CLEAN_REPEATED_PUNCTUATION_PATTERN = re.compile(r"([,;:]){2,}")
-CLEAN_REPEATED_DASH_PATTERN = re.compile(r"[-–—]{2,}")
-CLEAN_PUNCTUATION_SPACE_PATTERN = re.compile(r"\s+([,.;:!?])")
-CLEAN_WHITESPACE_PATTERN = re.compile(r"\s+")
-CLEAN_ALLOWED_PUNCTUATION = frozenset(".,!?;:'()–—-")
-STRETCHED_WORD_START_PATTERN = re.compile(
-    r"(?<!\w)(?P<run>(?P<letter>[^\W\d_])(?P=letter){2,})(?P<rest>[^\W\d_]+)",
-    re.IGNORECASE | re.UNICODE,
-)
-STRETCHED_LETTER_SEPARATOR_PATTERN = re.compile(
-    r"(?<!\w)(?P<letter>[^\W\d_])(?P=letter){1,}[,;:]\s*",
-    re.IGNORECASE | re.UNICODE,
-)
-STRETCHED_LETTER_PATTERN = re.compile(r"([^\W\d_])\1{2,}", re.IGNORECASE | re.UNICODE)
-
-
 def load_manifest() -> dict[str, Any]:
     test_manifest = os.environ.get("PST_TEST_MANIFEST")
     if test_manifest:
@@ -375,227 +390,26 @@ def load_project_translations() -> dict[str, Any]:
     return {"translations": translations, "excluded_strrefs": [int(value) for value in excluded], "silent_strrefs": [int(value) for value in silent]}
 
 
-def valid_voice_controls_shape(controls: Any) -> bool:
-    if not isinstance(controls, dict):
-        return False
-    enum_values = {"mode": ("controlled", "faithful"), "accent": ("polish", "source"), "pitch": ("natural", "lower", "higher")}
-    if any(key in controls and (not isinstance(controls[key], str) or controls[key] not in values) for key, values in enum_values.items()):
-        return False
-    if any(key in controls and (not isinstance(controls[key], str) or len(controls[key]) > 240) for key in ("timbre", "style")):
-        return False
-    integer_ranges = {"inference_steps": (4, 50), "retry_badcase_max_times": (0, 5), "reverb_steps": (1, 32)}
-    if any(key in controls and (isinstance(controls[key], bool) or not isinstance(controls[key], int) or not low <= controls[key] <= high) for key, (low, high) in integer_ranges.items()):
-        return False
-    number_ranges = {"cfg_value": (1.0, 3.0), "retry_badcase_ratio_threshold": (1.0, 20.0), "reverb_speed": (0.7, 1.3)}
-    if any(key in controls and (isinstance(controls[key], bool) or not isinstance(controls[key], (int, float)) or not math.isfinite(controls[key]) or not low <= controls[key] <= high) for key, (low, high) in number_ranges.items()):
-        return False
-    return all(key not in controls or isinstance(controls[key], bool) for key in ("normalize", "retry_badcase", "reverb_remasking"))
-
-
 def valid_voice_design_sample_shape(sample: dict[str, Any]) -> bool:
-    description = sample.get("description")
-    spoken_text = sample.get("spoken_text")
-    transcript = sample.get("transcript")
-    return (
-        isinstance(description, str) and 0 < len(description.strip()) <= MAX_VOICE_DESCRIPTION
-        and isinstance(spoken_text, str) and 0 < len(spoken_text.strip()) <= MAX_SAMPLE_TEXT
-        and isinstance(transcript, str) and len(transcript) <= 4000
-        and isinstance(sample.get("transcript_verified"), bool)
-        and sample.get("model_id") == "openbmb/VoxCPM2"
-        and isinstance(sample.get("model_version"), str) and bool(sample["model_version"])
-        and sample.get("engine_id") == "voxcpm2"
-        and sample.get("language") == "pl"
-        and (not sample["transcript_verified"] or bool(transcript.strip()))
-    )
-
-
-def _validSigilContentStateKey(key: Any) -> bool:
-    return isinstance(key, str) and (key.isdigit() or bool(re.fullmatch(r"pst-ee:[a-f0-9]{16}:\d+", key)))
+    return _valid_voice_design_sample_shape(sample, MAX_VOICE_DESCRIPTION, MAX_SAMPLE_TEXT)
 
 
 def valid_persisted_state_shape(state: Any) -> bool:
-    if not isinstance(state, dict):
-        return False
-    expected_types = {
-        "selected_ids": list,
-        "approved_ids": list,
-        "legacy_approved_ids": list,
-        "legacy_audio_engine": str,
-        "voice_profiles": dict,
-        "drama3_reference_tuning": dict,
-        "drama3_reference_gender": dict,
-        "voice_samples": dict,
-        "local_voice_names": dict,
-        "acting_directions": dict,
-        "polish_text_overrides": dict,
-        "revoiced_categories": dict,
-        "sigil_categories": dict,
-        "sigil_text_overrides": dict,
-        "sigil_voice_routes": dict,
-        "sigil_acting_directions": dict,
-        "sigil_active_catalog_samples": dict,
-        "revoiced_voice_routes": dict,
-        "pronunciation_rules": list,
-        "excluded_strrefs": list,
-        "included_strrefs": list,
-        "replace_original_strrefs": list,
-        "tts_engine": str,
-        "global_inference_steps": int,
-        "voice_quality_version": int,
-        "audio_output_profile": dict,
-        "w4a8_resource_settings": dict,
-        "nameless_response_overrides": dict,
-        "nameless_voice_assignments": dict,
-    }
-    if any(key in state and not isinstance(state[key], expected_type) for key, expected_type in expected_types.items()):
-        return False
-    if state.get("tts_engine", "voxcpm2") not in TTS_ENGINES:
-        return False
-    if "legacy_audio_engine" in state and state["legacy_audio_engine"] not in TTS_ENGINES:
-        return False
-    global_steps = state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)
-    if isinstance(global_steps, bool) or not isinstance(global_steps, int) or not 4 <= global_steps <= 50:
-        return False
-    quality_version = state.get("voice_quality_version", 1)
-    if isinstance(quality_version, bool) or not isinstance(quality_version, int) or quality_version not in {1, 2, 3, 4, 5, 6, 7}:
-        return False
-    try:
-        normalize_audio_output_profile(state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
-        normalize_drama3_settings(state.get("drama3_settings", {}))
-        normalize_w4a8_resource_settings(state.get("w4a8_resource_settings", {}))
-        for tuning in state.get("drama3_reference_tuning", {}).values():
-            normalize_reference_tuning(tuning)
-        for gender in state.get("drama3_reference_gender", {}).values():
-            normalize_reference_gender(gender)
-    except ValueError:
-        return False
-    for key in ("selected_ids", "approved_ids"):
-        if not all(isinstance(line_id, str) for line_id in state.get(key, [])):
-            return False
-    for key in ("excluded_strrefs", "included_strrefs", "replace_original_strrefs"):
-        if not all(isinstance(value, (int, str)) and not isinstance(value, bool) and str(value).isdigit() for value in state.get(key, [])):
-            return False
-    categories = state.get("revoiced_categories", {})
-    allowed_revoiced_categories = {"restored_dialogue", "examine", "journal", "quest", "biography", "bestiary", "character_help", "item", "spell", "other", "unclassified"}
-    if any(not isinstance(key, str) or not key.isdigit() or not isinstance(value, str) or value not in allowed_revoiced_categories for key, value in categories.items()):
-        return False
-    voice_routes = state.get("revoiced_voice_routes", {})
-    known_voice_ids = {"narrator", "nameless", *CHARACTER_BY_ID.keys()}
-    if any(not isinstance(key, str) or not key.isdigit() or not isinstance(value, str) or value not in known_voice_ids for key, value in voice_routes.items()):
-        return False
-    sigilCategories = state.get("sigil_categories", {})
-    allowedSigilCategories = {"journal", "quest", "examine", "biography", "bestiary", "character_help", "item", "spell", "other", "unclassified"}
-    if any(not _validSigilContentStateKey(key) or not isinstance(value, str) or value not in allowedSigilCategories for key, value in sigilCategories.items()):
-        return False
-    sigilTextOverrides = state.get("sigil_text_overrides", {})
-    if any(not _validSigilContentStateKey(key) or not isinstance(value, str) for key, value in sigilTextOverrides.items()):
-        return False
-    sigilVoiceRoutes = state.get("sigil_voice_routes", {})
-    if any(not _validSigilContentStateKey(key) or not isinstance(value, str) or value not in known_voice_ids for key, value in sigilVoiceRoutes.items()):
-        return False
-    sigilActiveSamples = state.get("sigil_active_catalog_samples", {})
-    if any(not _validSigilContentStateKey(key) or not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value) for key, value in sigilActiveSamples.items()):
-        return False
-    for rule in state.get("pronunciation_rules", []):
-        if (
-            not isinstance(rule, dict)
-            or not isinstance(rule.get("id"), str)
-            or not isinstance(rule.get("term"), str)
-            or not isinstance(rule.get("spoken_as"), str)
-            or not rule["id"] or not rule["term"].strip() or not rule["spoken_as"].strip()
-            or (rule.get("speaker_id") is not None and not isinstance(rule.get("speaker_id"), str))
-            or ("enabled" in rule and not isinstance(rule["enabled"], bool))
-        ):
-            return False
-    if not all(isinstance(key, str) and isinstance(value, str) for key, value in state.get("polish_text_overrides", {}).items()):
-        return False
-    if not all(str(key).isdigit() and isinstance(value, bool) for key, value in state.get("nameless_response_overrides", {}).items()):
-        return False
-    if not all(str(key).isdigit() and isinstance(value, str)
-               for key, value in state.get("nameless_voice_assignments", {}).items()):
-        return False
-    if not all(
-        isinstance(filename, str)
-        and re.fullmatch(r"[A-Za-z0-9._-]{1,180}\.wav", filename, re.IGNORECASE)
-        and isinstance(name, str)
-        and 0 < len(name.strip()) <= 120
-        for filename, name in state.get("local_voice_names", {}).items()
-    ):
-        return False
-    for line_id, directions in state.get("acting_directions", {}).items():
-        if not isinstance(line_id, str) or not isinstance(directions, dict):
-            return False
-        for segment_index, direction in directions.items():
-            if (
-                not isinstance(segment_index, str)
-                or not segment_index.isdigit()
-                or not isinstance(direction, dict)
-                or not isinstance(direction.get("intent", "neutral"), str)
-                or direction.get("intent", "neutral") not in ACTING_INTENTS
-                or not isinstance(direction.get("delivery", "neutral"), str)
-                or direction.get("delivery", "neutral") not in ACTING_DELIVERIES
-                or not isinstance(direction.get("role"), str)
-                or direction.get("role") not in {"narrator", "character"}
-                or not isinstance(direction.get("speaker_id"), str)
-                or not isinstance(direction.get("segment_hash"), str)
-                or not re.fullmatch(r"[a-f0-9]{64}", direction.get("segment_hash", ""))
-                or not isinstance(direction.get("custom_instruction", ""), str)
-                or len(direction.get("custom_instruction", "")) > MAX_ACTING_INSTRUCTION
-            ):
-                return False
-    for strref, direction in state.get("sigil_acting_directions", {}).items():
-        if (
-            not _validSigilContentStateKey(strref)
-            or not isinstance(direction, dict)
-            or not isinstance(direction.get("speaker_id"), str)
-            or direction.get("speaker_id") not in known_voice_ids
-            or not isinstance(direction.get("text_sha256"), str)
-            or not re.fullmatch(r"[a-f0-9]{64}", direction.get("text_sha256", ""))
-            or not isinstance(direction.get("intent", "neutral"), str)
-            or direction.get("intent", "neutral") not in ACTING_INTENTS
-            or not isinstance(direction.get("delivery", "neutral"), str)
-            or direction.get("delivery", "neutral") not in ACTING_DELIVERIES
-            or not isinstance(direction.get("custom_instruction", ""), str)
-            or len(direction.get("custom_instruction", "")) > MAX_ACTING_INSTRUCTION
-        ):
-            return False
-    if not all(
-        isinstance(speaker_id, str)
-        and isinstance(profile, dict)
-        and isinstance(profile.get("kind"), str)
-        and profile.get("kind") in ("mod", "upload", "missing", "game_pl")
-        and (profile["kind"] != "game_pl" or isinstance(profile.get("game_resref"), str))
-        and ("trim_accepted_by_user" not in profile or isinstance(profile["trim_accepted_by_user"], bool))
-        and ("reference_confirmed_by_user" not in profile or isinstance(profile["reference_confirmed_by_user"], bool))
-        and ("uses_default_reference" not in profile or isinstance(profile["uses_default_reference"], bool))
-        and ("reference_language" not in profile or (isinstance(profile["reference_language"], str) and profile["reference_language"] in {"en", "pl", "de", "fr", "es", "it", "pt"}))
-        and all(isinstance(profile[key], str) for key in ("line_id", "filename", "transcript", "source_line_id", "source_sample_id", "source_sample_speaker_id") if key in profile)
-        and ("controls" not in profile or valid_voice_controls_shape(profile["controls"]))
-        for speaker_id, profile in state.get("voice_profiles", {}).items()
-    ):
-        return False
-    return all(
-        isinstance(speaker_id, str)
-        and isinstance(samples, list)
-        and all(
-            isinstance(sample, dict)
-            and isinstance(sample.get("id"), str)
-            and isinstance(sample.get("text"), str)
-            and ("name" not in sample or isinstance(sample["name"], str) and len(sample["name"]) <= 120)
-            and ("origin" not in sample or sample["origin"] in {"external", "active-reference", "voice-design"})
-            and ("filename" not in sample or isinstance(sample["filename"], str))
-            and ("created_at" not in sample or isinstance(sample["created_at"], str))
-            and ("preview" not in sample or isinstance(sample["preview"], bool))
-            and ("approved" not in sample or isinstance(sample["approved"], bool))
-            and ("controls" not in sample or valid_voice_controls_shape(sample["controls"]))
-            and all(isinstance(sample.get(key), str) for key in ("description", "spoken_text", "transcript") if key in sample)
-            and ("transcript_verified" not in sample or isinstance(sample["transcript_verified"], bool))
-            and all(isinstance(sample.get(key), str) for key in ("model_id", "model_version") if key in sample)
-            and (sample.get("origin") != "voice-design" or valid_voice_design_sample_shape(sample))
-            for sample in samples
-        )
-        for speaker_id, samples in state.get("voice_samples", {}).items()
+    dependencies = StateValidationDependencies(
+        tts_engines=TTS_ENGINES,
+        default_global_inference_steps=DEFAULT_GLOBAL_INFERENCE_STEPS,
+        default_audio_output_profile=DEFAULT_AUDIO_OUTPUT_PROFILE,
+        known_voice_ids={"narrator", "nameless", *CHARACTER_BY_ID.keys()},
+        acting_intents=ACTING_INTENTS,
+        acting_deliveries=ACTING_DELIVERIES,
+        max_acting_instruction=MAX_ACTING_INSTRUCTION,
+        normalize_audio_output_profile=normalize_audio_output_profile,
+        normalize_drama3_settings=normalize_drama3_settings,
+        normalize_w4a8_resource_settings=normalize_w4a8_resource_settings,
+        normalize_reference_tuning=normalize_reference_tuning,
+        normalize_reference_gender=normalize_reference_gender,
     )
+    return _valid_persisted_state_shape(state, dependencies, MAX_VOICE_DESCRIPTION, MAX_SAMPLE_TEXT)
 
 
 def is_local_mutation_origin(request: Request, origin: str | None) -> bool:
@@ -650,8 +464,8 @@ NAMELESS_CATALOG_CACHE: tuple[dict[int, dict], dict[int, dict]] | None = None
 NAMELESS_SUMMARY_CACHE_LOCK = threading.Lock()
 NAMELESS_SUMMARY_CACHE: tuple[dict[str, Any], int, dict[str, Any]] | None = None
 NAMELESS_AUDIO_INVENTORY_CACHE_LOCK = threading.Lock()
-# App writes invalidate the index immediately; the TTL catches audio changed outside the studio.
-NAMELESS_AUDIO_INVENTORY_CACHE_SECONDS = 120
+# App writes invalidate the index immediately; this TTL catches audio changed outside the studio.
+NAMELESS_AUDIO_INVENTORY_CACHE_SECONDS = 600
 CHARACTER_BY_ID = {character["speaker_id"]: character for character in MANIFEST["characters"]}
 LINES_BY_CHARACTER: dict[str, list[dict[str, Any]]] = {}
 LINES_BY_GROUP: dict[str, list[dict[str, Any]]] = {}
@@ -850,7 +664,7 @@ def read_state() -> dict[str, Any]:
 
 STATE = read_state()
 STATE_REVISION = 0
-STATE_LOCK = threading.RLock()
+STATE_REPOSITORY = StateRepository()
 PROJECT_AUDIO_STATUS_LOCK = threading.RLock()
 PROJECT_AUDIO_STATUS_BUILD_LOCK = threading.Lock()
 AUDIO_LIBRARY_INDEX_BUILD_LOCK = threading.Lock()
@@ -958,13 +772,10 @@ if PILOT_DIR.is_dir():
 def save_state(new_state: dict[str, Any]) -> None:
     global STATE, STATE_REVISION, MODEL_AUDIO_CATALOG_CACHE, MODEL_AUDIO_CATALOG_REVISION
     legacy_changed = any(STATE.get(key) != new_state.get(key) for key in ("legacy_audio_engine", "legacy_approved_ids"))
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = STATE_PATH.with_suffix(".tmp")
-    temporary_path.write_text(json.dumps(new_state, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary_path.replace(STATE_PATH)
+    write_state_atomically(STATE_PATH, new_state)
     with STATE_LOCK:
         STATE = new_state
-        STATE_REVISION += 1
+        STATE_REVISION = STATE_REPOSITORY.advance_revision()
     if legacy_changed:
         with PROJECT_AUDIO_STATUS_LOCK:
             MODEL_AUDIO_CATALOG_CACHE = None
@@ -972,66 +783,19 @@ def save_state(new_state: dict[str, Any]) -> None:
 
 
 def state_snapshot() -> dict[str, Any]:
-    with STATE_LOCK:
-        return copy.deepcopy(STATE)
+    return _state_snapshot(STATE, STATE_LOCK)
 
 
 def dialogue_state_snapshot(*, exclude_nameless_state: bool = False) -> dict[str, Any]:
-    omitted = {"legacy_approved_ids", "approved_ids", "selected_ids"}
-    if exclude_nameless_state:
-        omitted.update({
-            "nameless_responses", "nameless_response_overrides", "nameless_voice_assignments",
-            "nameless_directions", "nameless_text_overrides",
-        })
-    with STATE_LOCK:
-        dialogue_state = {
-            key: copy.deepcopy(value)
-            for key, value in STATE.items()
-            if key not in omitted
-        }
-        dialogue_state["approved_ids"] = frozenset(STATE["approved_ids"])
-        dialogue_state["selected_ids"] = frozenset(STATE["selected_ids"])
-        if exclude_nameless_state:
-            dialogue_state["legacy_approved_ids"] = frozenset(STATE.get("legacy_approved_ids", ()))
-        dialogue_state["_cache_revision"] = STATE_REVISION
-        return dialogue_state
+    return _dialogue_state_snapshot(STATE, STATE_LOCK, STATE_REPOSITORY.revision, exclude_nameless_state=exclude_nameless_state)
 
 
 def update_state(transform) -> dict[str, Any]:
-    with STATE_LOCK:
-        new_state = transform(copy.deepcopy(STATE))
-        save_state(new_state)
-        return copy.deepcopy(new_state)
+    return _update_state(STATE, STATE_LOCK, transform, save_state)
 
 
 def _rollback_state_update_if_unchanged(previous: dict[str, Any], applied: dict[str, Any]) -> None:
-    missing = object()
-
-    def restore(previous_value: Any, applied_value: Any, current_value: Any) -> Any:
-        if previous_value == applied_value:
-            return current_value
-        if isinstance(previous_value, dict) or isinstance(applied_value, dict):
-            previous_map = previous_value if isinstance(previous_value, dict) else {}
-            applied_map = applied_value if isinstance(applied_value, dict) else {}
-            current_map = current_value if isinstance(current_value, dict) else {}
-            restored = current_map.copy()
-            for entry_key in set(previous_map) | set(applied_map):
-                entry_previous = previous_map.get(entry_key, missing)
-                entry_applied = applied_map.get(entry_key, missing)
-                entry_current = current_map.get(entry_key, missing)
-                entry_restored = restore(entry_previous, entry_applied, entry_current)
-                if entry_restored is missing:
-                    restored.pop(entry_key, None)
-                else:
-                    restored[entry_key] = entry_restored
-            return restored
-        return previous_value if current_value == applied_value else current_value
-
-    with STATE_LOCK:
-        current = copy.deepcopy(STATE)
-        next_state = restore(previous, applied, current)
-        if next_state != current:
-            save_state(next_state)
+    _rollback_state_if_unchanged(STATE, STATE_LOCK, previous, applied, save_state)
 
 
 def default_reference(speaker_id: str, state: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -1157,189 +921,6 @@ def migrate_voice_quality_defaults() -> None:
 
 
 migrate_voice_quality_defaults()
-
-
-def voice_instruction(controls: dict[str, Any]) -> str:
-    parts = [
-        "Read the Polish text clearly and exactly.",
-        "Speak with native standard Polish pronunciation and Polish articulation, not English pronunciation patterns."
-        if controls.get("accent", "polish") == "polish"
-        else "Speak in Polish and preserve the accent of the voice reference.",
-        "Preserve the reference speaker's vocal identity and timbre.",
-    ]
-    pitch = controls.get("pitch", "natural")
-    if pitch == "lower":
-        parts.append("Use a slightly lower pitch.")
-    elif pitch == "higher":
-        parts.append("Use a slightly higher pitch.")
-    for key in ("timbre", "style"):
-        value = re.sub(r"[()（）]", "", str(controls.get(key, ""))).strip()
-        if value:
-            parts.append(value)
-    return " ".join(parts)
-
-
-def controlled_text(text: str, controls: dict[str, Any]) -> str:
-    instruction = voice_instruction(controls)
-    return f"({instruction}){text}"
-
-
-def _is_canonical_tts_text(text: str) -> bool:
-    if not text:
-        return True
-    if not unicodedata.is_normalized("NFC", text) or text[0] == " " or text[-1] == " ":
-        return False
-    previous = ""
-    for character in text:
-        if character == " ":
-            if previous == " ":
-                return False
-        elif character.isspace():
-            return False
-        elif not (
-            character.isalnum()
-            or unicodedata.category(character).startswith("M")
-            or character in CLEAN_ALLOWED_PUNCTUATION
-        ):
-            return False
-        if character in ",.;:!?" and previous == " ":
-            return False
-        if character in "!?" and previous in "!?":
-            return False
-        if character in ",;:" and previous in ",;:":
-            return False
-        if character in "-–—" and previous in "-–—":
-            return False
-        if character == "." and previous == ".":
-            return False
-        previous = character
-    return True
-
-
-def clean_tts_text(text: str) -> str:
-    if _is_canonical_tts_text(text):
-        return text
-    cleaned = unicodedata.normalize("NFC", text)
-    cleaned = GAME_NOTE_PATTERN.sub(" ", cleaned)
-    cleaned = EDITORIAL_ANNOTATION_PATTERN.sub(" ", cleaned)
-    cleaned = ENGINE_TAG_PATTERN.sub(" ", cleaned)
-    cleaned = CLEAN_ESCAPED_MARKUP_PATTERN.sub("", cleaned)
-    cleaned = CLEAN_MARKUP_PATTERN.sub("", cleaned)
-    cleaned = ELLIPSIS_PATTERN.sub(_replace_ellipsis, cleaned)
-    cleaned = re.sub(r"[!?]{2,}", lambda match: "?" if "?" in match.group() else "!", cleaned)
-    cleaned = CLEAN_REPEATED_PUNCTUATION_PATTERN.sub(r"\1", cleaned)
-    cleaned = CLEAN_REPEATED_DASH_PATTERN.sub("—", cleaned)
-    cleaned = CLEAN_PUNCTUATION_SPACE_PATTERN.sub(r"\1", cleaned)
-    cleaned = "".join(
-        character
-        if character.isalnum() or character.isspace() or unicodedata.category(character).startswith("M") or character in CLEAN_ALLOWED_PUNCTUATION
-        else " "
-        for character in cleaned
-    )
-    cleaned = CLEAN_PUNCTUATION_SPACE_PATTERN.sub(r"\1", cleaned)
-    return CLEAN_WHITESPACE_PATTERN.sub(" ", cleaned).strip()
-
-
-def clean_target_tts_text(text: str) -> str:
-    without_separator_markers = STRETCHED_LETTER_SEPARATOR_PATTERN.sub("", text)
-    normalized_word_starts = STRETCHED_WORD_START_PATTERN.sub(
-        lambda match: match.group("letter") + match.group("rest"),
-        without_separator_markers,
-    )
-    normalized_repetitions = STRETCHED_LETTER_PATTERN.sub(r"\1", normalized_word_starts)
-    cleaned = clean_tts_text(normalized_repetitions)
-    cleaned = re.sub(r"(?<!\w)'(?=\w)|(?<=\w)'(?!\w)", "", cleaned)
-    cleaned = re.sub(r"^[.,;:!?]+\s*", "", cleaned)
-    return cleaned
-
-
-def pronunciation_rules_for_speaker(state: dict[str, Any], speaker_id: str) -> list[dict[str, Any]]:
-    profile = state.get("voice_profiles", {}).get(speaker_id) or {}
-    if profile.get("pronunciation_enabled", True) is False:
-        return []
-    rules = state.get("pronunciation_rules", [])
-    return [
-        rule for rule in rules
-        if isinstance(rule, dict) and rule.get("enabled", True)
-        and rule.get("speaker_id") in (None, speaker_id)
-    ]
-
-
-def apply_pronunciation_rules(text: str, rules: list[dict[str, Any]], speaker_id: str | None = None) -> str:
-    return apply_pronunciation_rules_with_ids(text, rules, speaker_id)[0]
-
-
-def apply_pronunciation_rules_with_ids(text: str, rules: list[dict[str, Any]], speaker_id: str | None = None) -> tuple[str, list[str]]:
-    applicable = [
-        rule for rule in rules
-        if isinstance(rule.get("term"), str) and rule["term"].strip()
-        and isinstance(rule.get("spoken_as"), str) and rule["spoken_as"].strip()
-        and rule.get("enabled", True) and rule.get("speaker_id") in (None, speaker_id)
-    ]
-    ordered = sorted(applicable, key=lambda rule: (-len(rule["term"]), rule["speaker_id"] is None, rule["term"].casefold(), rule.get("id", "")))
-    if not ordered:
-        return text, []
-    by_term = {}
-    for rule in ordered:
-        by_term.setdefault(rule["term"].casefold(), rule)
-    pattern = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(rule["term"]) for rule in ordered) + r")(?!\w)", re.IGNORECASE)
-    applied_ids = []
-
-    def replace(match: re.Match[str]) -> str:
-        rule = by_term[match.group(0).casefold()]
-        if rule["id"] not in applied_ids:
-            applied_ids.append(rule["id"])
-        spoken_as = rule["spoken_as"]
-        if match.group(0).isupper():
-            return spoken_as.upper()
-        if match.group(0)[:1].isupper():
-            return spoken_as[:1].upper() + spoken_as[1:]
-        return spoken_as
-
-    return pattern.sub(replace, text), applied_ids
-
-
-def speech_text_for_speaker(text: str, speaker_id: str, state: dict[str, Any]) -> str:
-    return apply_pronunciation_rules(text, pronunciation_rules_for_speaker(state, speaker_id), speaker_id)
-
-
-def clean_omnivoice_text(text: str) -> str:
-    tags: list[str] = []
-
-    def preserve_tag(match: re.Match[str]) -> str:
-        tag = match.group(1).strip().lower()
-        if tag not in OMNIVOICE_NONVERBAL_TAGS:
-            raise ValueError(f"Nieobsługiwany znacznik OmniVoice: [{match.group(1)}].")
-        placeholder = f"OMNIVOICETAGTOKEN{len(tags)}END"
-        tags.append(f"[{tag}]")
-        return placeholder
-
-    protected_text = OMNIVOICE_TAG_PATTERN.sub(preserve_tag, text)
-    cleaned = clean_tts_text(protected_text)
-    for index, tag in enumerate(tags):
-        cleaned = cleaned.replace(f"OMNIVOICETAGTOKEN{index}END", tag)
-    return cleaned
-
-
-def _replace_ellipsis(match: re.Match[str]) -> str:
-    punctuation = "," if match.group("next") and match.group("next").islower() else "."
-    return punctuation + match.group("space") + (match.group("next") or "")
-
-
-def acting_instruction(direction: dict[str, Any] | None) -> str:
-    if not direction:
-        return ""
-    parts = []
-    intent = direction.get("intent")
-    delivery = direction.get("delivery")
-    if intent in ACTING_INTENT_INSTRUCTIONS:
-        parts.append(ACTING_INTENT_INSTRUCTIONS[intent])
-    if delivery in ACTING_DELIVERY_INSTRUCTIONS:
-        parts.append(ACTING_DELIVERY_INSTRUCTIONS[delivery])
-    custom = str(direction.get("custom_instruction", "")).strip()
-    if custom:
-        parts.append(custom)
-    return " ".join(parts)
 
 
 def sigil_catalog_acting_direction(
@@ -1741,16 +1322,15 @@ def read_model_audio(
     return model_audio_storage.read_audio(line, engine, version, root, TTS_ENGINES)
 
 
-def write_model_audio_record(path: Path, record: dict[str, Any]) -> None:
+def invalidate_model_audio_catalog() -> None:
     global MODEL_AUDIO_CATALOG_CACHE, MODEL_AUDIO_CATALOG_REVISION
+    with PROJECT_AUDIO_STATUS_LOCK:
+        MODEL_AUDIO_CATALOG_CACHE = None
+        MODEL_AUDIO_CATALOG_REVISION += 1
 
-    def invalidate_catalog() -> None:
-        global MODEL_AUDIO_CATALOG_CACHE, MODEL_AUDIO_CATALOG_REVISION
-        with PROJECT_AUDIO_STATUS_LOCK:
-            MODEL_AUDIO_CATALOG_CACHE = None
-            MODEL_AUDIO_CATALOG_REVISION += 1
 
-    model_audio_storage.write_record(path, record, invalidate_catalog)
+def write_model_audio_record(path: Path, record: dict[str, Any]) -> None:
+    model_audio_storage.write_record(path, record, invalidate_model_audio_catalog)
 
 
 def archive_model_audio(line: dict[str, Any], engine: str, source: Path, signature: str, text: str, version: str | None = None) -> str:
@@ -3034,67 +2614,6 @@ def reference_candidates(speaker_id: str, limit: int = 12) -> list[dict[str, Any
         }
         for _, _, line, quality in candidates[:limit]
     ]
-
-
-@lru_cache(maxsize=16)
-def reference_audio_request_index(relative_paths: tuple[str | None, ...]) -> tuple[tuple[Path, frozenset[str]], ...]:
-    requested: dict[Path, set[str]] = {}
-    for relative_text in relative_paths:
-        if not relative_text:
-            continue
-        relative = Path(relative_text.replace("/", os.sep).replace("\\", os.sep))
-        if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
-            continue
-        requested.setdefault(relative.parent, set()).add(os.path.normcase(relative.name))
-    return tuple((directory, frozenset(filenames)) for directory, filenames in requested.items())
-
-
-def reference_audio_inventory(lines: list[dict[str, Any]], root: Path) -> dict[str, str]:
-    relative_paths = tuple(
-        relative_text if isinstance(relative_text := line.get("original_audio"), str) and relative_text.strip() else None
-        for line in lines
-    )
-    requested = reference_audio_request_index(relative_paths)
-    try:
-        resolved_root = root.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return {}
-    inventory: dict[str, str] = {}
-    for relative_directory, filenames in requested:
-        try:
-            directory = (resolved_root / relative_directory).resolve()
-            if not directory.is_relative_to(resolved_root):
-                continue
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    normalized_name = os.path.normcase(entry.name)
-                    if normalized_name not in filenames:
-                        continue
-                    try:
-                        if entry.is_symlink():
-                            audio_path = Path(entry.path).resolve()
-                            if not audio_path.is_relative_to(resolved_root) or not audio_path.is_file():
-                                continue
-                            audio_path_text = str(audio_path)
-                        elif entry.is_file(follow_symlinks=False):
-                            audio_path_text = entry.path
-                        else:
-                            continue
-                    except (OSError, RuntimeError, ValueError):
-                        continue
-                    relative_name = os.path.normcase(os.path.normpath(os.path.join(str(relative_directory), entry.name)))
-                    inventory[relative_name] = audio_path_text
-        except (OSError, RuntimeError, ValueError):
-            continue
-    return inventory
-
-
-def reference_audio_path_within_root(path: str | Path, root: Path) -> Path | None:
-    try:
-        resolved = Path(path).resolve()
-        return resolved if resolved.is_relative_to(root) and resolved.is_file() else None
-    except (OSError, RuntimeError, ValueError):
-        return None
 
 
 def reference_audio_search_candidates(
@@ -4964,137 +4483,24 @@ def cleanup_package_workdir(work_dir: Path, job_id: str) -> None:
 
 
 def validated_game_root(raw_path: Any) -> Path:
-    if not isinstance(raw_path, str) or not raw_path.strip() or len(raw_path) > 2048:
-        raise HTTPException(status_code=400, detail="Podaj pełną ścieżkę do katalogu gry.")
-    if any(ord(character) < 32 for character in raw_path):
-        raise HTTPException(status_code=400, detail="Ścieżka zawiera niedozwolone znaki.")
-    try:
-        game_root = Path(raw_path.strip().strip('"')).expanduser().resolve(strict=True)
-    except (OSError, RuntimeError) as error:
-        raise HTTPException(status_code=400, detail="Nie znaleziono wskazanego katalogu gry.") from error
-    if not game_root.is_dir():
-        raise HTTPException(status_code=400, detail="Wskazana ścieżka nie jest katalogiem.")
     language = str(CONFIG.get("game", {}).get("language", "pl_PL"))
-    tlk_path = game_root / "lang" / language / "dialog.tlk"
-    if not tlk_path.is_file():
-        raise HTTPException(status_code=400, detail=f"W katalogu brakuje pliku lang/{language}/dialog.tlk.")
-    key_path = game_root / "chitin.key"
-    if not key_path.is_file():
-        raise HTTPException(status_code=400, detail="W katalogu brakuje pliku chitin.key.")
-    try:
-        read_tlk(tlk_path)
-        key_data = key_path.read_bytes()
-        if len(key_data) < 24 or key_data[:8] != b"KEY V1  ":
-            raise ValueError("Nieobsługiwany lub uszkodzony plik KEY.")
-        bif_count, resource_count, bif_offset, resource_offset = struct.unpack_from("<IIII", key_data, 8)
-        if bif_offset + bif_count * 12 > len(key_data) or resource_offset + resource_count * 14 > len(key_data):
-            raise ValueError("Nieprawidłowe offsety w pliku KEY.")
-    except (OSError, ValueError, struct.error) as error:
-        raise HTTPException(status_code=400, detail="Pliki dialogowe gry TLK lub KEY są uszkodzone albo mają nieobsługiwany format.") from error
-    return game_root
+    return _validated_game_root(raw_path, language, read_tlk)
 
 
 def replace_game_root_in_config(config_text: str, game_root: Path) -> str:
-    lines = config_text.splitlines(keepends=True)
-    game_section_start = next((index for index, line in enumerate(lines) if line.strip() == "[game]"), None)
-    root_line = f"root = {json.dumps(game_root.as_posix(), ensure_ascii=False)}\n"
-    if game_section_start is None:
-        separator = "" if not config_text or config_text.endswith(("\n", "\r")) else "\n"
-        return f"{config_text}{separator}\n[game]\n{root_line}"
-
-    section_end = next(
-        (index for index in range(game_section_start + 1, len(lines)) if re.match(r"^\s*\[", lines[index])),
-        len(lines),
-    )
-    root_index = next(
-        (index for index in range(game_section_start + 1, section_end) if re.match(r"^\s*root\s*=", lines[index])),
-        None,
-    )
-    if root_index is not None:
-        line_ending = "\r\n" if lines[root_index].endswith("\r\n") else "\n"
-        lines[root_index] = root_line.rstrip("\n") + line_ending
-    else:
-        lines.insert(game_section_start + 1, root_line)
-    return "".join(lines)
+    return _replace_game_root_in_config(config_text, game_root)
 
 
 def write_local_game_root(game_root: Path) -> None:
-    if not CONFIG_PATH.is_file():
-        raise HTTPException(status_code=409, detail="Brak config/local.toml. Uruchom ponownie kreator pierwszego uruchomienia.")
-    try:
-        config_text = CONFIG_PATH.read_text(encoding="utf-8")
-        updated_text = replace_game_root_in_config(config_text, game_root)
-        backup_directory = Path(tempfile.gettempdir()) / "planescape-voice-studio" / hashlib.sha256(str(ROOT).encode("utf-8")).hexdigest()[:12]
-        backup_directory.mkdir(parents=True, exist_ok=True)
-        backup_path = backup_directory / "local.toml.bak"
-        temporary_path: Path | None = None
-        try:
-            shutil.copy2(CONFIG_PATH, backup_path)
-            with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=CONFIG_PATH.parent, prefix=".local-", suffix=".toml.tmp", delete=False) as handle:
-                temporary_path = Path(handle.name)
-                handle.write(updated_text)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary_path, CONFIG_PATH)
-        finally:
-            if temporary_path is not None and temporary_path.exists():
-                temporary_path.unlink()
-    except HTTPException:
-        raise
-    except OSError as error:
-        raise HTTPException(status_code=500, detail="Nie udało się bezpiecznie zapisać lokalnej konfiguracji gry.") from error
+    _write_local_game_root(CONFIG_PATH, ROOT, game_root)
 
 
 def replace_models_root_in_config(config_text: str, models_root: Path) -> str:
-    lines = config_text.splitlines(keepends=True)
-    paths_section = next((index for index, line in enumerate(lines) if re.match(r"^\s*\[paths\]\s*(?:#.*)?(?:\r?\n)?$", line)), None)
-    root_line = f"models = {json.dumps(models_root.as_posix(), ensure_ascii=False)}\n"
-    if paths_section is None:
-        separator = "" if not config_text or config_text.endswith(("\n", "\r")) else "\n"
-        return f"{config_text}{separator}\n[paths]\n{root_line}"
-    section_end = next(
-        (index for index in range(paths_section + 1, len(lines)) if re.match(r"^\s*\[", lines[index])),
-        len(lines),
-    )
-    root_index = next(
-        (index for index in range(paths_section + 1, section_end) if re.match(r"^\s*models\s*=", lines[index])),
-        None,
-    )
-    if root_index is not None:
-        line_ending = "\r\n" if lines[root_index].endswith("\r\n") else "\n"
-        lines[root_index] = root_line.rstrip("\n") + line_ending
-    else:
-        lines.insert(paths_section + 1, root_line)
-    return "".join(lines)
+    return _replace_models_root_in_config(config_text, models_root)
 
 
 def write_local_models_root(models_root: Path) -> None:
-    if not CONFIG_PATH.is_file():
-        raise HTTPException(status_code=409, detail="Brakuje lokalnej konfiguracji config/local.toml.")
-    try:
-        updated_text = replace_models_root_in_config(CONFIG_PATH.read_text(encoding="utf-8"), models_root)
-        tomllib.loads(updated_text)
-        backup_directory = Path(tempfile.gettempdir()) / "planescape-voice-studio" / hashlib.sha256(str(ROOT).encode("utf-8")).hexdigest()[:12]
-        backup_directory.mkdir(parents=True, exist_ok=True)
-        backup_path = backup_directory / "local-models.toml.bak"
-        temporary_path: Path | None = None
-        try:
-            shutil.copy2(CONFIG_PATH, backup_path)
-            with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=CONFIG_PATH.parent, prefix=".local-models-", suffix=".toml.tmp", delete=False) as handle:
-                temporary_path = Path(handle.name)
-                handle.write(updated_text)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary_path, CONFIG_PATH)
-        finally:
-            if temporary_path is not None and temporary_path.exists():
-                temporary_path.unlink()
-    except tomllib.TOMLDecodeError as error:
-        raise HTTPException(status_code=409, detail="Lokalna konfiguracja jest nieprawidłowym TOML; lokalizacja modeli nie została zapisana.") from error
-    except HTTPException:
-        raise
-    except OSError as error:
-        raise HTTPException(status_code=500, detail="Nie udało się bezpiecznie zapisać lokalizacji modeli.") from error
+    _write_local_models_root(CONFIG_PATH, ROOT, models_root)
 
 
 def project_jobs_active(include_hybrid_batch: bool = True) -> bool:
@@ -5420,19 +4826,6 @@ def release_persistent_tts_processes() -> None:
         release_tts_model()
 
 
-@app.get("/api/config/game")
-def get_game_location() -> dict[str, Any]:
-    with JOB_LOCK:
-        tasks_active = project_jobs_active()
-    return {
-        "game_root": str(PENDING_GAME_ROOT),
-        "active_root": str(GAME_ROOT_AT_START),
-        "restart_required": PENDING_GAME_ROOT != GAME_ROOT_AT_START,
-        "tasks_active": tasks_active,
-        "language": str(CONFIG.get("game", {}).get("language", "pl_PL")),
-    }
-
-
 @app.get("/api/sigil/catalog")
 def getSigilCatalog(
     query: str = "", category: str = "all", polish_audio: str = "all", en_audio: str = "all",
@@ -5470,7 +4863,15 @@ def getSigilCatalog(
         return {"ready": False, "items": [], "total": 0, "summary": {}, "game_root": str(GAME_ROOT_AT_START)}
     try:
         catalog = _readSigilCatalog()
-        items = catalog.get("items", [])
+        sourceItems = catalog.get("items", [])
+        hiddenEn2OnlyItems = [item for item in sourceItems if _sigilCatalogIsEn2OnlyOutsideGame(item)]
+        hiddenEn2OnlyRefs = {int(item["strref"]) for item in hiddenEn2OnlyItems if isinstance(item.get("strref"), int)}
+        items = [item for item in sourceItems if not _sigilCatalogIsEn2OnlyOutsideGame(item)]
+        hiddenVisibleCount = sum(
+            _gameCatalogItemHasUsableText(item)
+            and not _sigilHiddenReferenceCategories(item.get("categories", []))
+            for item in hiddenEn2OnlyItems
+        )
         state = dialogue_state_snapshot(exclude_nameless_state=True)
         customCategories = _sigilCatalogCategoryOverrides(items, state)
         activeAudioIds, approvedIds = _sigilAudioStatusSets(catalog, state)
@@ -5562,6 +4963,9 @@ def getSigilCatalog(
             **derivedCatalog["group_counts"],
             **derivedCatalog["status_counts"],
         }
+        summary["total_strrefs"] = max(0, int(summary.get("total_strrefs", 0)) - hiddenVisibleCount)
+        summary["source_total_strrefs"] = max(0, int(summary.get("source_total_strrefs", len(sourceItems))) - len(hiddenEn2OnlyRefs))
+        summary["en2_only_strrefs"] = 0
         if "ui_menu_character_help_strrefs" not in summary:
             summary["ui_menu_character_help_strrefs"] = sum(
                 any(context.get("source") == "UI.MENU" for context in item.get("contexts", {}).get("character_help", []))
@@ -5738,7 +5142,7 @@ def _sigilCatalogManagedItem(
     )
     eligibleLineIdSet = set(eligibleLineIds)
     return managedItem | {
-        "categories": _sigilCatalogDisplayCategories(item, customCategory),
+        "categories": _sigilCatalogDisplayCategories(item, customCategory, state),
         "eligible_line_ids": eligibleLineIds,
         "managed_lines": [
             line | {"sigil_action_eligible": line["id"] in eligibleLineIdSet}
@@ -5750,12 +5154,7 @@ def _sigilCatalogManagedItem(
 def _sigilRevoicedItemAudio(
     item: dict[str, Any], state: dict[str, Any], audioByStrref: dict[int, list[dict[str, Any]]],
 ) -> dict[str, Any]:
-    sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
-    enSources = sources.get("en") if isinstance(sources.get("en"), list) else []
-    en2Sources = sources.get("en2") if isinstance(sources.get("en2"), list) else []
     strref = int(item.get("strref", -1))
-    if enSources or not en2Sources:
-        return {"revoiced_polish_audio": [], "revoiced_voice_route": ""}
     samples = audioByStrref.get(strref, [])
     return {
         "revoiced_polish_audio": samples,
@@ -5865,12 +5264,20 @@ def getSigilCatalogStrrefs(
         return {"ready": False, "strrefs": []}
     try:
         catalog = _readSigilCatalog()
-        items = catalog.get("items", [])
+        items = [
+            item for item in catalog.get("items", [])
+            if not _sigilCatalogIsEn2OnlyOutsideGame(item)
+        ]
         state = dialogue_state_snapshot(exclude_nameless_state=True)
         customCategories = state.get("sigil_categories", {})
         activeAudioIds, approvedIds = _sigilAudioStatusSets(catalog, state)
         revoicedAudioByStrref = revoiced_voice_audio_index(state)
         sigilAudioByStrref = sigil_catalog_audio_index(state, catalog)
+        revoicedSourceStrrefs = frozenset()
+        if revoiced_audio != "all":
+            coverage = get_revoiced_coverage_report()
+            if not coverage.get("error"):
+                revoicedSourceStrrefs = revoiced_source_strrefs(coverage)
         replaceOriginalIds = {int(value) for value in state.get("replace_original_strrefs", [])}
         namelessSummary = _nameless_summary(None)
         activeEngine = state.get("tts_engine", "voxcpm2")
@@ -5884,7 +5291,7 @@ def getSigilCatalogStrrefs(
             resref_length, source_match, voice_structure, dubbing, content_type, activeAudioIds,
             approvedIds, replaceOriginalIds, revoicedAudioByStrref, sigilAudioByStrref, revoiced_audio, game_dlg,
             project_link, mod_audio, namelessGeneratedRefs=namelessGeneratedRefs,
-            namelessApprovedRefs=namelessApprovedRefs,
+            namelessApprovedRefs=namelessApprovedRefs, revoicedSourceStrrefs=revoicedSourceStrrefs,
         )]
         lineIds = list(dict.fromkeys(
             lineId
@@ -5939,13 +5346,14 @@ def _matchesSigilCatalogFilters(
     modAudio: str = "all",
     namelessGeneratedRefs: set[int] | None = None,
     namelessApprovedRefs: set[int] | None = None,
+    revoicedSourceStrrefs: set[int] | frozenset[int] | None = None,
 ) -> bool:
     isAudited = item.get("_sigil_audited") is True
     categories = item.get("categories") if isinstance(item.get("categories"), list) else []
     sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
     enSources = sources.get("en") if isinstance(sources.get("en"), list) else []
     if not isAudited:
-        categories = _sigilCatalogDisplayCategories(item, customCategory)
+        categories = _sigilCatalogDisplayCategories(item, customCategory, state)
         hasSavedAudio = _sigilCatalogHasSavedAudio(
             item, activeAudioIds or set(), revoicedAudioByStrref or {}, sigilAudioByStrref or {},
             namelessGeneratedRefs or set(),
@@ -5994,7 +5402,10 @@ def _matchesSigilCatalogFilters(
     en2Sources = sources.get("en2") if isinstance(sources.get("en2"), list) else []
     effectiveEn2Sources = [] if enSources else en2Sources
     if revoicedAudio != "all":
-        eligibleForRevoicedAudio = not enSources and bool(en2Sources)
+        eligibleForRevoicedAudio = not enSources and (
+            int(item.get("strref", -1)) in (revoicedSourceStrrefs or set())
+            or _sigilCatalogHasEn2ReadAloudSource(item)
+        )
         if not eligibleForRevoicedAudio:
             return False
         hasRevoicedAudio = bool((revoicedAudioByStrref or {}).get(int(item.get("strref", -1))))
@@ -6027,42 +5438,40 @@ def _matchesSigilCatalogFilters(
         projectLineIds = [str(lineId) for lineId in sources.get("project_polish_line_ids", [])]
         approved = approvedIds or set()
         active = activeAudioIds or set()
-        matchingLineExists = any(
-            (status == "missing_audio" and lineId not in active)
-            or (status == "approved" and lineId in approved)
-            or (status == "to_review" and lineId in active and lineId not in approved)
-            for lineId in projectLineIds
+        revoicedSamples = (revoicedAudioByStrref or {}).get(strref, [])
+        sigilSamples = (sigilAudioByStrref or {}).get(strref, [])
+        hasPhysicalPolishAudio = (
+            any(lineId in active for lineId in projectLineIds)
+            or bool(revoicedSamples)
+            or bool(sigilSamples)
+            or hasNamelessAudio
         )
-        revoicedSamples = (revoicedAudioByStrref or {}).get(int(item.get("strref", -1)), [])
-        effectiveRevoicedSamples = revoicedSamples if not enSources and en2Sources else []
-        sigilSamples = (sigilAudioByStrref or {}).get(int(item.get("strref", -1)), [])
-        if not enSources and en2Sources:
-            if status == "missing_audio" and not projectLineIds and not revoicedSamples:
-                matchingLineExists = True
+        if status == "missing_audio":
+            matchingLineExists = not hasPhysicalPolishAudio
+        else:
+            matchingLineExists = any(
+                (status == "approved" and lineId in approved)
+                or (status == "to_review" and lineId in active and lineId not in approved)
+                for lineId in projectLineIds
+            )
             matchingLineExists = matchingLineExists or any(
                 (status == "approved" and sample.get("approved") is True)
                 or (status == "to_review" and sample.get("approved") is not True)
                 for sample in revoicedSamples
+            ) or any(
+                (status == "approved" and sample.get("approved_current") is True)
+                or (status == "to_review" and sample.get("approved_current") is not True)
+                for sample in sigilSamples
             )
-        matchingLineExists = matchingLineExists or any(
-            (status == "approved" and sample.get("approved_current") is True)
-            or (status == "to_review" and sample.get("approved_current") is not True)
-            for sample in sigilSamples
-        )
-        if status == "missing_audio" and not projectLineIds and not effectiveRevoicedSamples and not sigilSamples and not hasNamelessAudio:
-            matchingLineExists = True
-        if status == "missing_audio" and hasNamelessAudio:
-            matchingLineExists = False
-        if status == "approved" and hasApprovedNamelessAudio:
-            matchingLineExists = True
-        if status == "to_review" and hasNamelessAudio and not hasApprovedNamelessAudio:
-            matchingLineExists = True
+            matchingLineExists = matchingLineExists or (
+                status == "approved" and hasApprovedNamelessAudio
+            ) or (status == "to_review" and hasNamelessAudio and not hasApprovedNamelessAudio)
         if not matchingLineExists:
             return False
     audioChoices = (
-        (polishAudio, _sigilItemHasAudio(item, activeAudioIds) or bool(
-            not enSources and en2Sources and (revoicedAudioByStrref or {}).get(int(item.get("strref", -1)))
-        ) or bool((sigilAudioByStrref or {}).get(int(item.get("strref", -1)))) or (
+        (polishAudio, _sigilItemHasAudio(item, activeAudioIds)
+         or bool((revoicedAudioByStrref or {}).get(int(item.get("strref", -1))))
+         or bool((sigilAudioByStrref or {}).get(int(item.get("strref", -1)))) or (
             "player_response" in categories
             and int(item.get("strref", -1)) in (namelessGeneratedRefs or set())
         )),
@@ -6285,17 +5694,70 @@ def _sigilCatalogContentEligible(item: dict[str, Any], state: dict[str, Any]) ->
     polishText = str(_sigilCatalogStateValue(
         state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
     ))
-    customCategory = _sigilCatalogStateValue(state, "sigil_categories", item)
-    if not has_polish_text(polishText) or not _sigilCatalogHasConfirmedGameSource(item, customCategory):
+    customCategory = _sigilCatalogCategoryOverride(item, state)
+    if not has_polish_text(polishText):
         return False
     sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
     projectLines = sources.get("project_polish_line_ids") if isinstance(sources.get("project_polish_line_ids"), list) else []
-    enSources = sources.get("en") if isinstance(sources.get("en"), list) else []
-    en2Sources = sources.get("en2") if isinstance(sources.get("en2"), list) else []
-    if projectLines or (not enSources and en2Sources):
+    if projectLines:
         return False
-    categories = _sigilEffectiveCategories(item, _sigilCatalogStateValue(state, "sigil_categories", item))
-    return any(category in SIGIL_GENERATABLE_CATEGORIES for category in categories)
+    categories = _sigilEffectiveCategories(item, customCategory)
+    if not any(category in SIGIL_GENERATABLE_CATEGORIES for category in categories):
+        return False
+    hasConfirmedContext = _sigilCatalogHasConfirmedGameSource(item, customCategory)
+    if hasConfirmedContext:
+        return True
+    if "quest" in categories:
+        return False
+    return bool(str(item.get("english_game_text") or "").strip())
+
+
+def _sigilCatalogDefaultVoiceRoute(item: dict[str, Any], state: dict[str, Any]) -> str:
+    category = _sigilCatalogReadAloudCategory(item, state)
+    if category in {"journal", "quest"}:
+        return NAMELESS_PROFILE_ID
+    if category == "biography":
+        speakers = {
+            "namelessone": NAMELESS_PROFILE_ID, "morte": "morte", "annah": "annah",
+            "dakkon": "dakkon", "fallfromgrace": "grace", "ignus": "ignus",
+            "nordom": "nordom", "vhailor": "vhail",
+        }
+        contexts = item.get("contexts", {}).get("biographies", [])
+        name = next((re.sub(r"[^a-z0-9]", "", str(context.get("character_name") or "").casefold()) for context in contexts
+                     if isinstance(context, dict) and context.get("character_name")), "")
+        if int(item.get("strref", -1)) == 38787 and not name:
+            name = "namelessone"
+        return speakers.get(name, "")
+    return "narrator" if category in REVOICED_READ_ALOUD_CATEGORIES else ""
+
+
+def _sigilCatalogResolvedVoiceRoute(item: dict[str, Any], state: dict[str, Any]) -> str:
+    saved = _sigilCatalogStateValue(state, "sigil_voice_routes", item, "")
+    resolved = saved if valid_voice_profile_id(saved) else _sigilCatalogDefaultVoiceRoute(item, state)
+    return resolved if valid_voice_profile_id(resolved) else ""
+
+
+def _sigilCatalogGenerationSkipReason(item: dict[str, Any] | None, state: dict[str, Any]) -> str:
+    if item is None:
+        return "Nie znaleziono wpisu w katalogu."
+    sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
+    project_lines = sources.get("project_polish_line_ids") if isinstance(sources.get("project_polish_line_ids"), list) else []
+    if project_lines:
+        return "Wpis ma powiązaną kwestię projektu; audio generuje się przy tej kwestii."
+    text = _sigilCatalogStateValue(
+        state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
+    )
+    if not has_polish_text(str(text or "")):
+        return "Brak polskiego tekstu do wygenerowania."
+    custom_category = _sigilCatalogStateValue(state, "sigil_categories", item)
+    if not _sigilCatalogHasConfirmedGameSource(item, custom_category):
+        return "Brak potwierdzonego kontekstu tej kwestii w plikach gry/runtime."
+    categories = _sigilEffectiveCategories(item, custom_category)
+    if not any(category in SIGIL_GENERATABLE_CATEGORIES for category in categories):
+        return "Kategoria wpisu nie obsługuje generowania audio."
+    if not _sigilCatalogResolvedVoiceRoute(item, state):
+        return "Nie rozpoznano profilu głosu dla tego wpisu."
+    return "Wpis nie kwalifikuje się do generowania audio."
 
 
 def _sigilCatalogGenerationItem(strref: int, state: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -6307,10 +5769,6 @@ def _sigilCatalogGenerationItem(strref: int, state: dict[str, Any] | None = None
     projectLines = sources.get("project_polish_line_ids") if isinstance(sources.get("project_polish_line_ids"), list) else []
     if projectLines:
         raise HTTPException(status_code=409, detail="Ten wpis ma kwestie projektu. Zarządzaj audio przy powiązanej kwestii.")
-    enSources = sources.get("en") if isinstance(sources.get("en"), list) else []
-    en2Sources = sources.get("en2") if isinstance(sources.get("en2"), list) else []
-    if not enSources and en2Sources:
-        raise HTTPException(status_code=409, detail="Wpis EN2 ma osobny panel zarządzania audio.")
     if not _sigilCatalogContentEligible(item, currentState):
         raise HTTPException(status_code=409, detail="Najpierw przypisz wpis do obsługiwanej kategorii treści.")
     return item
@@ -6439,16 +5897,6 @@ def getMissingSigilCatalogReadAloud() -> dict[str, Any]:
 
 @app.post("/api/sigil/catalog/voice-route/defaults")
 def setSigilCatalogDefaultVoiceRoutes() -> dict[str, Any]:
-    biographySpeakers = {
-        "nameless one": NAMELESS_PROFILE_ID,
-        "morte": "morte",
-        "annah": "annah",
-        "dak'kon": "dakkon",
-        "fall-from-grace": "grace",
-        "ignus": "ignus",
-        "nordom": "nordom",
-        "vhailor": "vhail",
-    }
     currentState = state_snapshot()
     catalogItems = {
         int(item["strref"]): item
@@ -6458,7 +5906,6 @@ def setSigilCatalogDefaultVoiceRoutes() -> dict[str, Any]:
     candidateRefs = sigil_catalog_read_aloud_candidate_refs(currentState, canonical_package_lines(), [])
     routes = currentState.get("sigil_voice_routes", {})
     assignments: dict[str, str] = {}
-    revoicedAssignments: dict[str, str] = {}
     updatedRefs: set[int] = set()
     preserved = 0
     skipped: list[dict[str, Any]] = []
@@ -6467,76 +5914,39 @@ def setSigilCatalogDefaultVoiceRoutes() -> dict[str, Any]:
         if item is None:
             skipped.append({"strref": strref, "reason": "wpis zniknął z katalogu"})
             continue
-        category = _sigilCatalogReadAloudCategory(item, currentState)
-        if category == "biography":
-            contexts = item.get("contexts", {}).get("biographies", [])
-            name = next((str(context.get("character_name") or "").casefold() for context in contexts
-                         if isinstance(context, dict) and context.get("character_name")), "")
-            if strref == 38787 and not name:
-                name = "nameless one"
-            speakerId = biographySpeakers.get(name)
-            if not speakerId:
-                skipped.append({"strref": strref, "reason": "nie rozpoznano postaci z biografii"})
-                continue
-            existingRoute = _sigilCatalogStateValue(currentState, "sigil_voice_routes", item, "")
-            if existingRoute == speakerId:
-                preserved += 1
-            else:
-                assignments[_sigilCatalogStateKey(item)] = speakerId
-                updatedRefs.add(strref)
-            sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
-            if sources.get("en2") and not sources.get("en"):
-                existingRevoicedRoute = currentState.get("revoiced_voice_routes", {}).get(str(strref), "")
-                if existingRevoicedRoute != speakerId:
-                    revoicedAssignments[str(strref)] = speakerId
-                    updatedRefs.add(strref)
-            continue
         existingRoute = _sigilCatalogStateValue(currentState, "sigil_voice_routes", item, "")
         if valid_voice_profile_id(existingRoute):
             preserved += 1
             continue
-        elif category in {"journal", "quest"}:
-            speakerId = NAMELESS_PROFILE_ID
-        else:
-            speakerId = "narrator"
+        speakerId = _sigilCatalogDefaultVoiceRoute(item, currentState)
         if not valid_voice_profile_id(speakerId):
             skipped.append({"strref": strref, "reason": "domyślny profil głosu nie istnieje"})
             continue
         assignments[_sigilCatalogStateKey(item)] = speakerId
         updatedRefs.add(strref)
 
-    # Journal text is read aloud as the Nameless One. EN2-only entries use
-    # revoiced routes; regular game catalog entries use Sigil voice routes.
+    # Journal text is read aloud as the Nameless One, regardless of EN/EN2 source.
     for strref, item in catalogItems.items():
         if _sigilCatalogReadAloudCategory(item, currentState) != "journal":
-            continue
-        sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
-        if sources.get("en2") and not sources.get("en"):
-            if currentState.get("revoiced_voice_routes", {}).get(str(strref)) != NAMELESS_PROFILE_ID:
-                revoicedAssignments[str(strref)] = NAMELESS_PROFILE_ID
-                updatedRefs.add(strref)
             continue
         if _sigilCatalogStateValue(currentState, "sigil_voice_routes", item, "") != NAMELESS_PROFILE_ID:
             assignments[_sigilCatalogStateKey(item)] = NAMELESS_PROFILE_ID
             updatedRefs.add(strref)
 
-    if assignments or revoicedAssignments:
+    if assignments:
         def applyDefaults(current: dict[str, Any]) -> dict[str, Any]:
             existingRoutes = current.get("sigil_voice_routes", {})
-            existingRevoicedRoutes = current.get("revoiced_voice_routes", {})
             currentRoutes = existingRoutes if isinstance(existingRoutes, dict) else {}
-            currentRevoicedRoutes = existingRevoicedRoutes if isinstance(existingRevoicedRoutes, dict) else {}
             return {
                 **current,
                 "sigil_voice_routes": {**currentRoutes, **assignments},
-                "revoiced_voice_routes": {**currentRevoicedRoutes, **revoicedAssignments},
             }
 
         update_state(applyDefaults)
     bySpeaker = Counter(assignments.values())
     return {
         "updated": len(updatedRefs),
-        "updated_revoiced": len(revoicedAssignments),
+        "updated_revoiced": 0,
         "preserved": preserved,
         "by_speaker": dict(bySpeaker),
         "skipped": skipped,
@@ -6622,10 +6032,30 @@ def generateSigilCatalogPolishAudioBulk(payload: dict[str, Any] = Body(...)) -> 
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in strrefs):
         raise HTTPException(status_code=400, detail="Lista zawiera nieprawidłowy STRREF.")
     selectedRefs = list(dict.fromkeys(strrefs))
-    catalogRefs = {int(item["strref"]) for item in _readSigilCatalog().get("items", []) if isinstance(item.get("strref"), int)}
+    catalogItems = {
+        int(item["strref"]): item for item in _readSigilCatalog().get("items", [])
+        if isinstance(item.get("strref"), int)
+    }
+    catalogRefs = set(catalogItems)
     if any(strref not in catalogRefs for strref in selectedRefs):
         raise HTTPException(status_code=400, detail="Zaznaczenie zawiera wpis spoza katalogu Sigil.")
-    return _enqueue_sigil_catalog_content_job(selectedRefs)
+    currentState = state_snapshot()
+    defaultRoutes = {
+        _sigilCatalogStateKey(catalogItems[strref]): _sigilCatalogDefaultVoiceRoute(catalogItems[strref], currentState)
+        for strref in selectedRefs
+        if _sigilCatalogContentEligible(catalogItems[strref], currentState)
+        and not valid_voice_profile_id(_sigilCatalogStateValue(
+            currentState, "sigil_voice_routes", catalogItems[strref], "",
+        ))
+        and valid_voice_profile_id(_sigilCatalogDefaultVoiceRoute(catalogItems[strref], currentState))
+    }
+
+    def assign_visible_defaults(state: dict[str, Any]) -> dict[str, Any]:
+        existing = state.get("sigil_voice_routes", {})
+        routes = existing if isinstance(existing, dict) else {}
+        return {**state, "sigil_voice_routes": {**routes, **defaultRoutes}}
+
+    return _enqueue_sigil_catalog_content_job(selectedRefs, assign_visible_defaults)
 
 
 def _enqueue_sigil_catalog_content_job(
@@ -6995,14 +6425,14 @@ def run_sigil_catalog_content_generation(
         batch_entries = []
         for strref in pending:
             item = items.get(strref)
-            speaker_id = _sigilCatalogStateValue(generation_state, "sigil_voice_routes", item) if item else None
+            speaker_id = _sigilCatalogResolvedVoiceRoute(item, generation_state) if item else None
             text_value = _sigilCatalogStateValue(
                 generation_state, "sigil_text_overrides", item,
                 str(item.get("project_language_game_text") or "") if item else "",
             ) if item else ""
             if (not item or not _sigilCatalogContentEligible(item, generation_state)
                     or not valid_voice_profile_id(speaker_id) or not has_polish_text(str(text_value or ""))):
-                skipped.append({"strref": strref, "reason": "brak kwalifikacji, tekstu lub przypisanego głosu"})
+                skipped.append({"strref": strref, "reason": _sigilCatalogGenerationSkipReason(item, generation_state)})
                 continue
             direction = sigil_catalog_acting_direction(generation_state, strref, speaker_id, text_value, item)
             saved_sample = _saved_sigil_generation_sample(
@@ -7062,14 +6492,14 @@ def run_sigil_catalog_content_generation(
             item = items.get(strref)
             try:
                 current = generation_state
-                speaker_id = _sigilCatalogStateValue(current, "sigil_voice_routes", item) if item else None
+                speaker_id = _sigilCatalogResolvedVoiceRoute(item, current) if item else None
                 text_value = _sigilCatalogStateValue(
                     current, "sigil_text_overrides", item,
                     str(item.get("project_language_game_text") or "") if item else "",
                 ) if item else ""
                 if (not item or not _sigilCatalogContentEligible(item, current)
                         or not valid_voice_profile_id(speaker_id) or not has_polish_text(str(text_value or ""))):
-                    skipped.append({"strref": strref, "reason": "brak kwalifikacji, tekstu lub przypisanego głosu"})
+                    skipped.append({"strref": strref, "reason": _sigilCatalogGenerationSkipReason(item, current)})
                 else:
                     direction = sigil_catalog_acting_direction(current, strref, speaker_id, text_value, item)
                     saved_sample = _saved_sigil_generation_sample(state_snapshot(), "sigil-catalog-polish", strref, speaker_id, text_value)
@@ -7912,10 +7342,14 @@ def _sigilCatalogAuditedItems(
         )
         hasEnglishAudio = _sigilCatalogHasIndexedEnglishAudio(item)
         hasUsefulEnglishAudio = hasEnglishAudio and _sigilCatalogHasUsefulEnglishSourceText(item)
-        if not (hasSavedAudio or hasConfirmedSource or hasUsefulEnglishAudio):
+        hasReadablePolishText = (
+            _sigilCatalogReadAloudCategory(item, state) in REVOICED_READ_ALOUD_CATEGORIES
+            and _sigilCatalogHasUsableText(item, state)
+        )
+        if not (hasSavedAudio or hasConfirmedSource or hasUsefulEnglishAudio or hasReadablePolishText):
             continue
         audited.append(item | {
-            "categories": _sigilCatalogDisplayCategories(item, customCategory),
+            "categories": _sigilCatalogDisplayCategories(item, customCategory, state),
             "_sigil_audited": True,
             "_sigil_has_saved_audio": hasSavedAudio,
             "_sigil_has_confirmed_source": hasConfirmedSource,
@@ -7934,6 +7368,23 @@ def _sigilEffectiveCategories(item: dict[str, Any], customCategory: str | None =
     if customCategory not in categories:
         categories.append(customCategory)
     return categories
+
+
+SIGIL_GAME_CONTEXT_KEYS = (
+    "npc_dialogues", "player_responses", "item_descriptions", "spell_descriptions", "journal_entries",
+    "examine_regions", "biographies", "runtime_quests", "runtime_bestiary", "character_help",
+    "character_names", "area_actor_contexts",
+)
+
+
+def _sigilCatalogHasGameContext(item: dict[str, Any]) -> bool:
+    contexts = item.get("contexts") if isinstance(item.get("contexts"), dict) else {}
+    return any(contexts.get(key) for key in SIGIL_GAME_CONTEXT_KEYS)
+
+
+def _sigilCatalogIsEn2OnlyOutsideGame(item: dict[str, Any]) -> bool:
+    categories = item.get("categories") if isinstance(item.get("categories"), list) else []
+    return "en2_only" in categories and not _sigilCatalogHasGameContext(item)
 
 
 def _sigilHiddenReferenceCategories(categories: list[str]) -> bool:
@@ -7970,7 +7421,13 @@ def _sigilCatalogHasUsableText(item: dict[str, Any], state: dict[str, Any] | Non
 def _sigilCatalogHasConfirmedGameSource(
     item: dict[str, Any], customCategory: str | None = None, requirePolishText: bool = True,
 ) -> bool:
-    if not has_polish_text(str(item.get("english_game_text") or "")):
+    sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
+    en2Sources = sources.get("en2") if isinstance(sources.get("en2"), list) else []
+    hasEnglishText = bool(str(item.get("english_game_text") or "").strip()) or any(
+        isinstance(source, dict) and bool(str(source.get("text") or "").strip())
+        for source in en2Sources
+    )
+    if not hasEnglishText:
         return False
     if requirePolishText and not has_polish_text(str(item.get("project_language_game_text") or "")):
         return False
@@ -8022,8 +7479,22 @@ def _sigilCatalogHasUsefulEnglishSourceText(item: dict[str, Any]) -> bool:
     )
 
 
-def _sigilCatalogDisplayCategories(item: dict[str, Any], customCategory: str | None = None) -> list[str]:
+def _sigilCatalogDisplayCategories(
+    item: dict[str, Any], customCategory: str | None = None, state: dict[str, Any] | None = None,
+) -> list[str]:
     categories = _sigilEffectiveCategories(item, customCategory)
+    if "en2_only" in categories and _sigilCatalogHasGameContext(item):
+        categories = [category for category in categories if category != "en2_only"]
+    if customCategory:
+        projectText = str(_sigilCatalogStateValue(
+            state or {}, "sigil_text_overrides", item, item.get("project_language_game_text") or "",
+        ) or "")
+        if (
+            not has_polish_text(projectText)
+            and "missing_polish" not in categories
+        ):
+            categories.append("missing_polish")
+        return categories
     if (
         _sigilCatalogHasConfirmedGameSource(item, customCategory, requirePolishText=False)
         or not _sigilCatalogHasIndexedEnglishAudio(item)
@@ -8400,128 +7871,6 @@ def importSigilRuntimeCatalog(payload: dict[str, Any] = Body(...)) -> dict[str, 
         raise HTTPException(status_code=400, detail=f"Nie udało się zaimportować eksportu runtime: {error}") from error
     finally:
         SIGIL_SCAN_LOCK.release()
-
-
-@app.post("/api/config/game/validate")
-def validate_game_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Sprawdź lokalizację po zakończeniu generowania i kompilacji paczki.")
-    game_root = validated_game_root(payload.get("game_root"))
-    language = str(CONFIG.get("game", {}).get("language", "pl_PL"))
-    with JOB_LOCK:
-        tasks_active = project_jobs_active()
-    return {
-        "game_root": str(game_root),
-        "tlk_path": str(game_root / "lang" / language / "dialog.tlk"),
-        "message": "Katalog gry jest poprawny.",
-        "tasks_active": tasks_active,
-    }
-
-
-@app.put("/api/config/game")
-def save_game_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    global PENDING_GAME_ROOT
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Zapisz lokalizację po zakończeniu generowania i kompilacji paczki.")
-    game_root = validated_game_root(payload.get("game_root"))
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Zapisz lokalizację po zakończeniu generowania i kompilacji paczki.")
-        write_local_game_root(game_root)
-        PENDING_GAME_ROOT = game_root
-        return {
-            "game_root": str(PENDING_GAME_ROOT),
-            "active_root": str(GAME_ROOT_AT_START),
-            "restart_required": PENDING_GAME_ROOT != GAME_ROOT_AT_START,
-        }
-
-
-@app.get("/api/config/models")
-def get_models_location() -> dict[str, Any]:
-    with JOB_LOCK:
-        tasks_active = project_jobs_active()
-    return {
-        "active_root": str(MODEL_ROOT.resolve()),
-        "models_root": str(PENDING_MODELS_ROOT.resolve()),
-        "restart_required": PENDING_MODELS_ROOT.resolve() != MODEL_ROOT.resolve(),
-        "tasks_active": tasks_active,
-    }
-
-
-@app.post("/api/config/models/validate")
-def validate_models_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Sprawdź lokalizację po zakończeniu bieżących zadań.")
-    try:
-        models_root = validate_models_root_directory(payload.get("models_root"), ROOT)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    return {"models_root": str(models_root), "writable": True}
-
-
-@app.put("/api/config/models")
-def save_models_location(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    global PENDING_MODELS_ROOT
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Zapisz lokalizację po zakończeniu bieżących zadań.")
-        if LOCAL_MODEL_INSTALL_MANAGER.snapshot().get("status") in ACTIVE_INSTALL_STATES:
-            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie instalacji modelu.")
-    try:
-        models_root = validate_models_root_directory(payload.get("models_root"), ROOT)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Zapisz lokalizację po zakończeniu bieżących zadań.")
-        write_local_models_root(models_root)
-        PENDING_MODELS_ROOT = models_root
-        return {
-            "active_root": str(MODEL_ROOT.resolve()),
-            "models_root": str(PENDING_MODELS_ROOT),
-            "restart_required": PENDING_MODELS_ROOT.resolve() != MODEL_ROOT.resolve(),
-        }
-
-
-@app.get("/api/voice-settings/quality")
-def get_project_voice_quality() -> dict[str, int]:
-    state = state_snapshot()
-    return {"inference_steps": state.get("global_inference_steps", DEFAULT_GLOBAL_INFERENCE_STEPS)}
-
-
-def get_audio_output_settings() -> dict[str, str]:
-    state = state_snapshot()
-    return normalize_audio_output_profile(state.get("audio_output_profile", DEFAULT_AUDIO_OUTPUT_PROFILE))
-
-
-def audio_conversion_active() -> bool:
-    with AUDIO_CONVERSION_LOCK:
-        return any(job["state"] in ACTIVE_GENERATION_STATES for job in AUDIO_CONVERSION_JOBS.values())
-
-
-def set_audio_output_settings(payload: Any) -> dict[str, str]:
-    try:
-        profile = normalize_audio_output_profile(payload)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    with JOB_LOCK:
-        if project_jobs_active() or audio_conversion_active():
-            raise HTTPException(status_code=409, detail="Nie można zmienić domyślnej jakości podczas generowania, konwersji lub kompilacji.")
-        update_state(lambda current: {**current, "audio_output_profile": profile})
-    return profile
-
-
-@app.get("/api/audio/settings")
-def audio_output_settings() -> dict[str, str]:
-    return get_audio_output_settings()
-
-
-@app.put("/api/audio/settings")
-def update_audio_output_settings(payload: dict[str, Any] = Body(...)) -> dict[str, str]:
-    return set_audio_output_settings(payload)
 
 
 def audio_library_entry(
@@ -9330,57 +8679,6 @@ def cancel_audio_conversion(job_id: str) -> dict[str, Any]:
         return copy.deepcopy(AUDIO_CONVERSION_JOBS[job_id])
 
 
-@app.put("/api/voice-settings/quality")
-def set_project_voice_quality(payload: dict[str, Any] = Body(...)) -> dict[str, int]:
-    inference_steps = payload.get("inference_steps")
-    if isinstance(inference_steps, bool) or not isinstance(inference_steps, int) or not 4 <= inference_steps <= 50:
-        raise HTTPException(status_code=400, detail="Globalna liczba kroków musi mieścić się w zakresie 4–50.")
-    def apply_quality(state: dict[str, Any]) -> dict[str, Any]:
-        profiles = {
-            speaker_id: {
-                **profile,
-                "controls": {**normalized_voice_controls({}, profile.get("controls")), "inference_steps": inference_steps},
-            }
-            for speaker_id, profile in state["voice_profiles"].items()
-        }
-        return {
-            **state,
-            "voice_profiles": profiles,
-            "global_inference_steps": inference_steps,
-            "voice_quality_version": VOICE_QUALITY_VERSION,
-        }
-
-    with JOB_LOCK:
-        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
-            raise HTTPException(status_code=409, detail="Nie można zmienić jakości projektu podczas generowania.")
-        updated = update_state(apply_quality)
-    return {"inference_steps": updated["global_inference_steps"]}
-
-
-@app.put("/api/voice-settings/polish-articulation")
-def set_project_polish_articulation() -> dict[str, Any]:
-    def apply_articulation(state: dict[str, Any]) -> dict[str, Any]:
-        profiles = {
-            speaker_id: {
-                **profile,
-                "controls": {**normalized_voice_controls({}, profile.get("controls")), "mode": "controlled", "accent": "polish"},
-            }
-            for speaker_id, profile in state["voice_profiles"].items()
-        }
-        return {**state, "voice_profiles": profiles}
-
-    with JOB_LOCK:
-        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()):
-            raise HTTPException(status_code=409, detail="Nie można zmienić artykulacji podczas generowania.")
-        if not GENERATION_LOCK.acquire(blocking=False):
-            raise HTTPException(status_code=409, detail="Silnik audio jest zajęty. Spróbuj po zakończeniu syntezy.")
-        try:
-            updated = update_state(apply_articulation)
-        finally:
-            GENERATION_LOCK.release()
-    return {"updated_profiles": len(updated["voice_profiles"]), "mode": "controlled", "accent": "polish"}
-
-
 @app.middleware("http")
 async def protect_local_mutations(request: Request, call_next):
     origin = request.headers.get("origin")
@@ -9417,7 +8715,15 @@ def _stream_progress_response(
 
     def worker() -> None:
         try:
-            result = calculate(report_progress)
+            try:
+                parameters = inspect.signature(calculate).parameters.values()
+                accepts_progress = any(
+                    parameter.kind in {parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD, parameter.VAR_POSITIONAL}
+                    for parameter in parameters
+                )
+            except (TypeError, ValueError):
+                accepts_progress = True
+            result = calculate(report_progress) if accepts_progress else calculate()  # type: ignore[call-arg]
             if not cancelled.is_set():
                 events.put({"type": "complete", "result": result})
         except InterruptedError:
@@ -9470,7 +8776,7 @@ def _summary_data(progress_callback=None, include_model_counts: bool = True) -> 
         progress_callback(1, progress_total, "Indeksuję pliki audio")
     audio_statuses = project_audio_status_index(
         state,
-        summary_only=False,
+        summary_only=True,
         progress_callback=lambda completed, index_total: progress_callback(
             1 + round(completed * len(LINES) / max(1, index_total)),
             progress_total,
@@ -9650,7 +8956,6 @@ def _sigilCatalogItemForStrref(strref: int) -> dict[str, Any] | None:
 def revoiced_voice_audio_index(
     state: dict[str, Any], catalog: dict[str, Any] | None = None,
 ) -> dict[int, list[dict[str, Any]]]:
-    ignored_strrefs = _sigilEnglishSourceStrrefs(catalog)
     audio_by_strref: dict[int, list[dict[str, Any]]] = {}
     for speaker_id, samples in state.get("voice_samples", {}).items():
         if not valid_voice_profile_id(speaker_id):
@@ -9659,7 +8964,7 @@ def revoiced_voice_audio_index(
         for sample in samples:
             strref = sample.get("revoiced_strref")
             sample_id = sample.get("id")
-            if sample.get("purpose") != "revoiced-polish" or not isinstance(strref, int) or strref in ignored_strrefs:
+            if sample.get("purpose") != "revoiced-polish" or not isinstance(strref, int):
                 continue
             if not isinstance(sample_id, str) or not re.fullmatch(r"[a-f0-9]{32}", sample_id):
                 continue
@@ -10305,9 +9610,6 @@ def _resolve_sigil_revoiced_batch_line(
         "category": _sigilCatalogReadAloudCategory(item, state),
         "polish_text": item.get("project_language_game_text", ""),
     }
-    category = "dialogue" if source.get("dialog_resources") else state.get("revoiced_categories", {}).get(str(strref), source.get("category", "unclassified"))
-    if category == "unclassified" and source.get("scope") != "dialogue":
-        return "Najpierw przypisz kategorię dla wpisu EN2.", None
     details = _sigilRevoicedItemAudio(item, state, audio_by_strref)
     value = override if isinstance(override, dict) else {}
     text = value.get("text") if "text" in value else details.get("revoiced_polish_text") or source.get("polish_text") or ""
@@ -10320,6 +9622,18 @@ def _resolve_sigil_revoiced_batch_line(
     if not isinstance(speaker_id, str) or not valid_voice_profile_id(speaker_id):
         return "Brak prawidłowego przypisanego głosu.", None
     return "", {"strref": strref, "speaker_id": speaker_id, "text": text.strip()}
+
+
+def _generate_revoiced_polish_audio_with_short_output_retry(
+    strref: int, payload: dict[str, Any],
+) -> dict[str, Any]:
+    try:
+        return generate_revoiced_polish_audio(strref, payload)
+    except HTTPException as error:
+        detail = str(error.detail)
+        if error.status_code != 500 or "pusty lub zbyt krótki plik audio" not in detail:
+            raise
+    return generate_revoiced_polish_audio(strref, payload)
 
 
 def run_sigil_revoiced_batch_generation(
@@ -10360,7 +9674,7 @@ def run_sigil_revoiced_batch_generation(
             saved_sample = _saved_sigil_generation_sample(
                 state_snapshot(), "revoiced-polish", strref, str(line["speaker_id"]), str(line["text"]),
             )
-            result = saved_sample or generate_revoiced_polish_audio(strref, {
+            result = saved_sample or _generate_revoiced_polish_audio_with_short_output_retry(strref, {
                 "speaker_id": line["speaker_id"], "text": line["text"],
             })
             generated.append({
@@ -10410,7 +9724,9 @@ def run_sigil_revoiced_generation(
         if saved_sample:
             generated = [{"strref": strref, "sample_id": saved_sample.get("id"), "speaker_id": speaker_id}]
         else:
-            result = generate_revoiced_polish_audio(strref, {"speaker_id": speaker_id, "text": text})
+            result = _generate_revoiced_polish_audio_with_short_output_retry(
+                strref, {"speaker_id": speaker_id, "text": text},
+            )
             generated = [{"strref": strref, "sample_id": result.get("id"), "speaker_id": result.get("speaker_id", speaker_id)}]
         state = "completed"
         skipped: list[dict[str, Any]] = []
@@ -10499,9 +9815,10 @@ def set_revoiced_polish_audio_approval(strref: int, sample_id: str, payload: dic
     approved = payload.get("approved")
     if not isinstance(approved, bool) or not re.fullmatch(r"[a-f0-9]{32}", sample_id):
         raise HTTPException(status_code=400, detail="Nieprawidłowe zatwierdzenie próbki audio.")
-    if strref in _sigilEnglishSourceStrrefs():
-        raise HTTPException(status_code=409, detail="To STRREF ma źródło EN. Audio EN2 jest pomijane.")
     state = state_snapshot()
+    physical_sample_ids = {
+        str(sample.get("id")) for sample in revoiced_voice_audio_index(state).get(strref, [])
+    }
     sample_match = next((
         (speaker_id, sample)
         for speaker_id, samples in state.get("voice_samples", {}).items()
@@ -10509,9 +9826,10 @@ def set_revoiced_polish_audio_approval(strref: int, sample_id: str, payload: dic
         if sample.get("id") == sample_id
         and sample.get("purpose") == "revoiced-polish"
         and sample.get("revoiced_strref") == strref
+        and sample_id in physical_sample_ids
     ), None)
     if sample_match is None:
-        raise HTTPException(status_code=404, detail="Nie znaleziono próbki EN2 dla tego STRREF.")
+        raise HTTPException(status_code=404, detail="Nie znaleziono fizycznego pliku polskiego audio dla tego STRREF.")
     speaker_id, sample = sample_match
     updated_sample = {**sample, "approved": approved}
     update_state(lambda current: {
@@ -10529,29 +9847,48 @@ def set_sigil_revoiced_polish_audio_bulk_approval(payload: dict[str, Any] = Body
     raw_strrefs = payload.get("strrefs")
     approved = payload.get("approved")
     if not isinstance(raw_strrefs, list) or not raw_strrefs or len(raw_strrefs) > 20000:
-        raise HTTPException(status_code=400, detail="Wybierz od 1 do 20 000 STRREF-ów EN2.")
+        raise HTTPException(status_code=400, detail="Wybierz od 1 do 20 000 STRREF-ów.")
     if not isinstance(approved, bool) or any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in raw_strrefs):
-        raise HTTPException(status_code=400, detail="Nieprawidłowy zakres zatwierdzania audio EN2.")
+        raise HTTPException(status_code=400, detail="Nieprawidłowy zakres zatwierdzania polskiego audio.")
     strrefs = list(dict.fromkeys(raw_strrefs))
-    english_strrefs = _sigilEnglishSourceStrrefs()
     changed_sample_keys: set[tuple[str, str]] = set()
+    already_available: set[int] = set()
     skipped: list[dict[str, Any]] = []
+    catalog = _readSigilCatalog()
+    catalog_items = {
+        int(item["strref"]): item for item in catalog.get("items", [])
+        if isinstance(item.get("strref"), int)
+    }
 
     def apply(current: dict[str, Any]) -> dict[str, Any]:
-        nonlocal changed_sample_keys, skipped
+        nonlocal changed_sample_keys, already_available, skipped
         samples_by_strref: dict[int, list[tuple[str, dict[str, Any]]]] = {strref: [] for strref in strrefs}
+        physical_sample_ids = {
+            str(sample.get("id"))
+            for samples in revoiced_voice_audio_index(current, catalog).values()
+            for sample in samples
+        }
         for speaker_id, samples in current.get("voice_samples", {}).items():
             for sample in samples:
                 strref = sample.get("revoiced_strref")
-                if sample.get("purpose") == "revoiced-polish" and strref in samples_by_strref:
+                if (sample.get("purpose") == "revoiced-polish" and strref in samples_by_strref
+                        and str(sample.get("id", "")) in physical_sample_ids):
                     samples_by_strref[strref].append((speaker_id, sample))
         skipped = []
+        already_available = set()
         changed_sample_keys = set()
+        active_audio_ids, _approved_ids = _sigilAudioStatusSets(catalog, current)
+        sigil_audio = sigil_catalog_audio_index(current, catalog)
         for strref in strrefs:
-            if strref in english_strrefs:
-                skipped.append({"strref": strref, "reason": "EN ma pierwszeństwo; wpis EN2 pominięto."})
-            elif not samples_by_strref[strref]:
-                skipped.append({"strref": strref, "reason": "Brak polskiego audio EN2."})
+            if not samples_by_strref[strref]:
+                item = catalog_items.get(strref)
+                if item and _sigilCatalogHasSavedAudio(
+                    item, active_audio_ids, revoiced_voice_audio_index(current, catalog),
+                    sigil_audio, set(),
+                ):
+                    already_available.add(strref)
+                else:
+                    skipped.append({"strref": strref, "reason": "Brak polskiego audio."})
             else:
                 samples = samples_by_strref[strref]
                 targets = samples if not approved else [max(
@@ -10585,7 +9922,11 @@ def set_sigil_revoiced_polish_audio_bulk_approval(payload: dict[str, Any] = Body
         and sample.get("purpose") == "revoiced-polish"
         and sample.get("approved") is approved
     )
-    return {"updated": updated_sample_count, "skipped": skipped}
+    return {
+        "updated": updated_sample_count,
+        "already_available": sorted(already_available),
+        "skipped": skipped,
+    }
 
 
 def revoiced_package_audio_selection(
@@ -10720,7 +10061,11 @@ def sigil_catalog_read_aloud_candidate_refs(
         strref = item.get("strref")
         if not isinstance(strref, int) or strref in occupied_refs or not _sigilCatalogContentEligible(item, state):
             continue
-        if "player_response" in item.get("categories", []):
+        categoryOverride = _sigilCatalogCategoryOverride(item, state)
+        categories = _sigilEffectiveCategories(
+            item, categoryOverride if isinstance(categoryOverride, str) else None,
+        )
+        if "player_response" in categories:
             continue
         if _sigilCatalogReadAloudCategory(item, state) not in REVOICED_READ_ALOUD_CATEGORIES:
             continue
@@ -10734,10 +10079,20 @@ def sigil_catalog_read_aloud_candidate_refs(
 
 def _sigilCatalogReadAloudCategory(item: dict[str, Any], state: dict[str, Any]) -> str:
     category_order = ("journal", "quest", "examine", "biography", "bestiary", "character_help", "item", "spell")
-    categories = _sigilEffectiveCategories(item, _sigilCatalogStateValue(state, "sigil_categories", item))
+    categoryOverride = _sigilCatalogCategoryOverride(item, state)
+    categories = _sigilEffectiveCategories(
+        item, categoryOverride if isinstance(categoryOverride, str) else None,
+    )
     if "item_description" in categories:
         return "item"
     return next((value for value in category_order if value in categories), "")
+
+
+def _sigilCatalogCategoryOverride(item: dict[str, Any], state: dict[str, Any]) -> str | None:
+    category = _sigilCatalogStateValue(state, "sigil_categories", item)
+    if not isinstance(category, str) or not category:
+        category = _sigilCatalogStateValue(state, "revoiced_categories", item)
+    return category if isinstance(category, str) and category else None
 
 
 def revoiced_audio_snapshot(selected: list[dict[str, Any]]) -> list[tuple[int, str, int, int, int, str]]:
@@ -11195,44 +10550,6 @@ def download_package(filename: str) -> FileResponse:
     return FileResponse(path, filename=filename, media_type="application/zip")
 
 
-@app.get("/api/characters")
-def characters() -> list[dict[str, Any]]:
-    return _characters_data()
-
-
-@app.get("/api/characters/localized-names")
-def character_localized_names() -> dict[str, dict[str, str]]:
-    try:
-        assignments = game_voice_mapping.assignments(GAME_ROOT_AT_START, list(CHARACTER_BY_ID.values()))
-    except (OSError, ValueError, struct.error) as error:
-        LOGGER.warning("Nie udało się odczytać polskich nazw postaci z danych gry: %s", error)
-        return {"names": {}}
-    names_by_speaker: dict[str, set[str]] = {}
-    for assignment in assignments.values():
-        speaker_id = assignment.get("speaker_id")
-        localized_name = assignment.get("speaker_name")
-        if speaker_id not in CHARACTER_BY_ID or not isinstance(localized_name, str) or not localized_name.strip():
-            continue
-        names_by_speaker.setdefault(speaker_id, set()).add(" ".join(localized_name.split()))
-    localized_names = {
-        speaker_id: next(iter(names))
-        for speaker_id, names in names_by_speaker.items()
-        if len(names) == 1
-        and next(iter(names)).casefold() != str(CHARACTER_BY_ID[speaker_id].get("speaker_name", "")).casefold()
-    }
-    return {"names": localized_names}
-
-
-@app.get("/api/characters/roster")
-def character_roster() -> dict[str, Any]:
-    return _characters_roster_data()
-
-
-@app.get("/api/characters/roster/progress")
-async def character_roster_with_progress(request: Request) -> StreamingResponse:
-    return _stream_progress_response(request, _characters_roster_data, "startup-character-roster")
-
-
 def _characters_roster_data(progress_callback: Callable[..., None] | None = None) -> dict[str, Any]:
     state = dialogue_state_snapshot(exclude_nameless_state=True)
     mod_root = _resolve_mod_root()
@@ -11374,11 +10691,6 @@ def _characters_data(progress_callback: Callable[[int, int], None] | None = None
         if progress_callback:
             progress_callback(total + index, progress_total)
     return result
-
-
-@app.get("/api/characters/progress")
-async def characters_with_progress(request: Request) -> StreamingResponse:
-    return _stream_progress_response(request, _characters_data, "startup-characters")
 
 
 def _hybrid_record_items(state: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -12375,71 +11687,6 @@ def promote_game_dubbing_candidate(line_id: str) -> dict[str, Any]:
     return line_view(line, updated_state)
 
 
-@app.get("/api/dialogues")
-def dialogues(
-    speaker_id: str | None = None,
-    group_id: str | None = None,
-    q: str = "",
-    missing_only: bool = False,
-    dubbing: str | None = None,
-    hide_polish_audio: bool = False,
-    long_resref_only: bool = False,
-    audio_status: str | None = None,
-    voice_structure: str | None = None,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(35, ge=1, le=500),
-    background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
-) -> dict[str, Any]:
-    normalized_query = q.strip().casefold()
-    strref_match = re.fullmatch(r"(?:strref\s*[:#]?\s*)?(\d+)", normalized_query)
-    search_strref = int(strref_match.group(1)) if strref_match else None
-    if search_strref is not None:
-        normalized_query = ""
-    state = dialogue_state_snapshot()
-    replacement_strrefs = {int(value) for value in state.get("replace_original_strrefs", [])}
-    excluded = excluded_strrefs(state, replacement_strrefs)
-    if audio_status not in {None, "review", "approved"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
-    if dubbing not in {None, "original", "protected", "override", "none"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
-    if voice_structure not in {None, "", "mixed", "narrator", "character"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
-    query_dependencies = _dialogue_query_dependencies()
-    result = query_dialogues(
-        speaker_id=speaker_id,
-        group_id=group_id,
-        query=normalized_query,
-        strref=search_strref,
-        missing_only=missing_only,
-        dubbing=dubbing,
-        hide_polish_audio=hide_polish_audio,
-        long_resref_only=long_resref_only,
-        audio_status=audio_status,
-        voice_structure=voice_structure,
-        page=page,
-        page_size=page_size,
-        state=state,
-        replacement_strrefs=replacement_strrefs,
-        excluded_strrefs=excluded,
-        dependencies=query_dependencies,
-        background_tasks=background_tasks,
-    )
-    engine = state.get("tts_engine", "voxcpm2")
-    model_root = model_audio_storage_root()
-    model_audio_records = {
-        line["id"]: read_model_audio(line, engine, model_root=model_root)
-        for line in result.items
-    }
-    hybrid_records = _hybrid_record_items(state)
-    return {
-        "items": [line_view(line, state, hybrid_records, model_audio_records, excluded, replacement_strrefs) for line in result.items],
-        "page": result.page,
-        "page_size": result.page_size,
-        "total": result.total,
-        "pages": result.pages,
-    }
-
-
 def _dialogue_query_dependencies() -> DialogueQueryDependencies:
     return DialogueQueryDependencies(
         lines=LINES,
@@ -12456,471 +11703,6 @@ def _dialogue_query_dependencies() -> DialogueQueryDependencies:
     )
 
 
-@app.put("/api/dialogues/dubbing-protection")
-def set_dialogue_dubbing_protection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    filters = _validated_dubbing_bulk_filters(payload)
-    replacing = filters["replace_original"]
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Nie można zmienić ochrony dubbingu podczas aktywnego zadania.")
-        state = dialogue_state_snapshot()
-        replacement_strrefs = {int(value) for value in state.get("replace_original_strrefs", [])}
-        target_lines = _filtered_dubbing_bulk_lines(filters, state, replacement_strrefs)
-        target_strrefs = {line["strref"] for line in target_lines}
-        changed_strrefs = {
-            strref for strref in target_strrefs
-            if (strref in replacement_strrefs) != replacing
-        }
-        affected_ids = {line["id"] for line in LINES if line["strref"] in changed_strrefs}
-
-        def transform(current: dict[str, Any]) -> dict[str, Any]:
-            replacements = {int(value) for value in current.get("replace_original_strrefs", [])}
-            if replacing:
-                replacements.update(changed_strrefs)
-            else:
-                replacements.difference_update(changed_strrefs)
-            return {
-                **current,
-                "replace_original_strrefs": sorted(replacements),
-                "selected_ids": [line_id for line_id in current["selected_ids"] if line_id not in affected_ids],
-                "approved_ids": [line_id for line_id in current["approved_ids"] if line_id not in affected_ids],
-            }
-
-        updated_state = update_state(transform)
-    return {
-        "updated": len(changed_strrefs),
-        "matched": len(target_lines),
-        "replace_original": replacing,
-        "selected": len(updated_state["selected_ids"]),
-    }
-
-
-@app.put("/api/sigil/catalog/dubbing-protection")
-def set_sigil_dubbing_protection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    rawStrrefs = payload.get("strrefs")
-    replacing = payload.get("replace_original")
-    if not isinstance(rawStrrefs, list) or not 1 <= len(rawStrrefs) <= 20000:
-        raise HTTPException(status_code=400, detail="Wybierz od 1 do 20 000 wpisów katalogu.")
-    if any(type(strref) is not int or strref < 0 for strref in rawStrrefs) or not isinstance(replacing, bool):
-        raise HTTPException(status_code=400, detail="Zaznaczenie zawiera nieprawidłowy wpis albo decyzję dubbingu.")
-    selectedStrrefs = set(rawStrrefs)
-    knownLineStrrefs = {int(line["strref"]) for line in LINES}
-    targetStrrefs = selectedStrrefs & set(ORIGINAL_SOUNDS) & knownLineStrrefs
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Nie można zmienić ochrony dubbingu podczas aktywnego zadania.")
-        currentReplacements = {int(value) for value in state_snapshot().get("replace_original_strrefs", [])}
-        changedStrrefs = {
-            strref for strref in targetStrrefs
-            if (strref in currentReplacements) != replacing
-        }
-        affectedIds = {line["id"] for line in LINES if line["strref"] in changedStrrefs}
-
-        def transform(current: dict[str, Any]) -> dict[str, Any]:
-            replacements = {int(value) for value in current.get("replace_original_strrefs", [])}
-            if replacing:
-                replacements.update(changedStrrefs)
-            else:
-                replacements.difference_update(changedStrrefs)
-            return {
-                **current,
-                "replace_original_strrefs": sorted(replacements),
-                "selected_ids": [lineId for lineId in current["selected_ids"] if lineId not in affectedIds],
-                "approved_ids": [lineId for lineId in current["approved_ids"] if lineId not in affectedIds],
-            }
-
-        updatedState = update_state(transform)
-    return {
-        "updated": len(changedStrrefs),
-        "matched": len(targetStrrefs),
-        "replace_original": replacing,
-        "selected": len(updatedState["selected_ids"]),
-    }
-
-
-def _validated_dubbing_bulk_filters(payload: dict[str, Any]) -> dict[str, Any]:
-    filters = {
-        "replace_original": payload.get("replace_original"),
-        "speaker_id": payload.get("speaker_id", ""),
-        "group_id": payload.get("group_id", ""),
-        "query": payload.get("q", ""),
-        "missing_only": payload.get("missing_only", False),
-        "hide_polish_audio": payload.get("hide_polish_audio", False),
-        "long_resref_only": payload.get("long_resref_only", False),
-        "audio_status": payload.get("audio_status", ""),
-        "dubbing": payload.get("dubbing", ""),
-        "voice_structure": payload.get("voice_structure", ""),
-    }
-    if not isinstance(filters["replace_original"], bool):
-        raise HTTPException(status_code=400, detail="Nieprawidłowe ustawienie zastępowania oryginalnego dubbingu.")
-    if not isinstance(filters["speaker_id"], str) or not isinstance(filters["group_id"], str):
-        raise HTTPException(status_code=400, detail="Nieprawidłowy zakres aktualizacji dubbingu.")
-    if filters["speaker_id"] and filters["speaker_id"] not in CHARACTER_BY_ID:
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    if filters["group_id"] and filters["group_id"] not in {"companions", "key_npcs", "side_npcs", "minor_npcs", "silent"}:
-        raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
-    if not isinstance(filters["query"], str) or len(filters["query"]) > 500:
-        raise HTTPException(status_code=400, detail="Nieprawidłowy tekst wyszukiwania.")
-    boolean_filters = ("missing_only", "hide_polish_audio", "long_resref_only")
-    if any(not isinstance(filters[key], bool) for key in boolean_filters):
-        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry aktualizacji dubbingu.")
-    string_filters = ("audio_status", "dubbing", "voice_structure")
-    if any(filters[key] is not None and not isinstance(filters[key], str) for key in string_filters):
-        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry aktualizacji dubbingu.")
-    filters = {**filters, **{key: filters[key] or None for key in string_filters}}
-    if filters["audio_status"] not in {None, "review", "approved"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
-    if filters["dubbing"] not in {None, "original", "protected", "override", "none"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
-    if filters["voice_structure"] not in {None, "mixed", "narrator", "character"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
-    return filters
-
-
-def _filtered_dubbing_bulk_lines(
-    filters: dict[str, Any], state: dict[str, Any], replacement_strrefs: set[int],
-) -> list[dict[str, Any]]:
-    result = query_dialogues(
-        speaker_id=filters["speaker_id"] or None,
-        group_id=filters["group_id"] or None,
-        query=filters["query"].strip().casefold(),
-        missing_only=filters["missing_only"],
-        dubbing=filters["dubbing"],
-        hide_polish_audio=filters["hide_polish_audio"],
-        long_resref_only=filters["long_resref_only"],
-        audio_status=filters["audio_status"],
-        voice_structure=filters["voice_structure"],
-        page=1,
-        page_size=max(1, len(LINES)),
-        state=state,
-        replacement_strrefs=replacement_strrefs,
-        excluded_strrefs=excluded_strrefs(state, replacement_strrefs),
-        dependencies=_dialogue_query_dependencies(),
-    )
-    return [line for line in result.items if line["strref"] in ORIGINAL_SOUNDS]
-
-
-@app.put("/api/dialogues/{line_id}/translation")
-def update_translation(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    line = LINE_BY_ID.get(line_id)
-    if not line:
-        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
-    if "replace_original" in payload:
-        replacing = payload["replace_original"]
-        if not isinstance(replacing, bool) or line["strref"] not in ORIGINAL_SOUNDS:
-            raise HTTPException(status_code=400, detail="Nieprawidłowe ustawienie zastępowania oryginalnego dubbingu.")
-        with JOB_LOCK:
-            if project_jobs_active():
-                raise HTTPException(status_code=409, detail="Nie można zmienić ochrony dubbingu podczas aktywnego zadania.")
-
-            def transform(current: dict[str, Any]) -> dict[str, Any]:
-                replacements = {int(value) for value in current.get("replace_original_strrefs", [])}
-                if replacing:
-                    replacements.add(line["strref"])
-                else:
-                    replacements.discard(line["strref"])
-                selected = [item_id for item_id in current["selected_ids"] if LINE_BY_ID[item_id]["strref"] != line["strref"]]
-                approved = [item_id for item_id in current["approved_ids"] if LINE_BY_ID[item_id]["strref"] != line["strref"]]
-                return {**current, "replace_original_strrefs": sorted(replacements), "selected_ids": selected, "approved_ids": approved}
-
-            updated = update_state(transform)
-        return line_view(line, updated)
-    strref_key = str(line["strref"])
-    if isinstance(payload.get("text"), str):
-        text = payload["text"].strip()
-        if len(text) > 4000 or not has_polish_text(text):
-            raise HTTPException(status_code=400, detail="Wpisz poprawny polski tekst (maksymalnie 4000 znaków).")
-        try:
-            for segment in line_voice_segments(line, text):
-                parse_inline_voice_styles(segment["text"])
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=f"Popraw znaczniki wykonania: {error}") from error
-        def transform(current: dict[str, Any]) -> dict[str, Any]:
-            affected = {item["id"] for item in LINES if item["strref"] == line["strref"]}
-            approved = [item_id for item_id in current["approved_ids"] if item_id not in affected]
-            included = {int(value) for value in current.get("included_strrefs", [])}
-            if line["strref"] in PROJECT_EXCLUDED_STRREFS:
-                included.add(line["strref"])
-            return {
-                **current,
-                "polish_text_overrides": {**current["polish_text_overrides"], strref_key: text},
-                    "legacy_approved_ids": [item_id for item_id in current.get("legacy_approved_ids", []) if item_id not in affected],
-                "acting_directions": {
-                    key: value for key, value in current.get("acting_directions", {}).items()
-                    if key not in affected
-                },
-                "excluded_strrefs": [value for value in current["excluded_strrefs"] if int(value) != line["strref"]],
-                "included_strrefs": sorted(included),
-                "approved_ids": approved,
-            }
-        updated = update_state(transform)
-    elif isinstance(payload.get("excluded"), bool):
-        def transform(current: dict[str, Any]) -> dict[str, Any]:
-            excluded = {int(value) for value in current.get("excluded_strrefs", [])}
-            included = {int(value) for value in current.get("included_strrefs", [])}
-            if payload["excluded"]:
-                excluded.add(line["strref"])
-                included.discard(line["strref"])
-            else:
-                excluded.discard(line["strref"])
-                if line["strref"] in PROJECT_EXCLUDED_STRREFS:
-                    included.add(line["strref"])
-            selected = [item_id for item_id in current["selected_ids"] if LINE_BY_ID[item_id]["strref"] != line["strref"]]
-            return {**current, "excluded_strrefs": sorted(excluded), "included_strrefs": sorted(included), "selected_ids": selected}
-        updated = update_state(transform)
-    else:
-        raise HTTPException(status_code=400, detail="Wymagane jest pole text albo excluded.")
-    return line_view(line, updated)
-
-
-@app.put("/api/dialogues/{line_id}/acting-direction")
-def update_acting_direction(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    line = LINE_BY_ID.get(line_id)
-    if not line:
-        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
-    segment_index = payload.get("segment_index")
-    if isinstance(segment_index, bool) or not isinstance(segment_index, int) or segment_index < 0:
-        raise HTTPException(status_code=400, detail="Nieprawidłowy numer segmentu.")
-    intent = payload.get("intent", "neutral")
-    delivery = payload.get("delivery", "neutral")
-    custom_instruction = payload.get("custom_instruction", "")
-    if not isinstance(intent, str) or intent not in ACTING_INTENTS:
-        raise HTTPException(status_code=400, detail="Nieznana intencja wypowiedzi.")
-    if not isinstance(delivery, str) or delivery not in ACTING_DELIVERIES:
-        raise HTTPException(status_code=400, detail="Nieznany sposób mówienia.")
-    if not isinstance(custom_instruction, str) or len(custom_instruction) > MAX_ACTING_INSTRUCTION:
-        raise HTTPException(status_code=400, detail=f"Własna instrukcja może mieć maksymalnie {MAX_ACTING_INSTRUCTION} znaków.")
-    state = state_snapshot()
-    segments = line_voice_segments(line, effective_polish_text(line, state))
-    if segment_index >= len(segments):
-        raise HTTPException(status_code=400, detail="Ten segment nie istnieje w aktualnym tekście.")
-    segment = segments[segment_index]
-    segment_key = str(segment_index)
-    normalized_custom = custom_instruction.strip()
-    direction = {
-        "role": segment["role"],
-        "speaker_id": segment.get("speaker_id", NARRATOR_PROFILE_ID),
-        "segment_hash": text_hash(segment["text"]),
-        "intent": intent,
-        "delivery": delivery,
-        "custom_instruction": normalized_custom,
-    }
-    should_remove = intent == "neutral" and delivery == "neutral" and not normalized_custom
-
-    def transform(current: dict[str, Any]) -> dict[str, Any]:
-        existing = current.get("acting_directions", {}).get(line_id, {})
-        updated_line = {**existing}
-        if should_remove:
-            updated_line.pop(segment_key, None)
-        else:
-            updated_line[segment_key] = direction
-        all_directions = {**current.get("acting_directions", {})}
-        if updated_line:
-            all_directions[line_id] = updated_line
-        else:
-            all_directions.pop(line_id, None)
-        return {**current, "acting_directions": all_directions}
-
-    updated = update_state(transform)
-    return line_view(line, updated)
-
-
-@app.put("/api/selection")
-def update_selection(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    ids = payload.get("ids")
-    selected = payload.get("selected")
-    speaker_id = payload.get("speaker_id")
-    if not isinstance(selected, bool):
-        raise HTTPException(status_code=400, detail="Wymagane jest pole selected (bool).")
-    if isinstance(speaker_id, str):
-        if speaker_id not in CHARACTER_BY_ID:
-            raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-        target_ids = [line["id"] for line in LINES_BY_CHARACTER[speaker_id]]
-        candidate_ids = [line["id"] for line in canonical_character_lines(speaker_id)]
-        affected_speakers = {speaker_id}
-    else:
-        if not isinstance(ids, list):
-            raise HTTPException(status_code=400, detail="Wymagane jest pole ids (lista) albo speaker_id.")
-        if any(line_id not in LINE_BY_ID for line_id in ids):
-            raise HTTPException(status_code=400, detail="Lista zawiera nieznany identyfikator dialogu.")
-        target_ids = list(dict.fromkeys(ids))
-        candidate_ids = target_ids
-        affected_speakers = {LINE_BY_ID[line_id]["speaker_id"] for line_id in target_ids}
-
-    def transform(current: dict[str, Any]) -> dict[str, Any]:
-        selected_ids = set(current["selected_ids"])
-        selectable_ids = {line_id for line_id in candidate_ids if line_is_selectable_for_package(LINE_BY_ID[line_id], current)}
-        selected_ids.difference_update(target_ids) if not selected else selected_ids.update(selectable_ids)
-        return {**current, "selected_ids": sorted(selected_ids)}
-
-    updated = update_state(transform)
-    selectable_ids = {line_id for line_id in candidate_ids if line_is_selectable_for_package(LINE_BY_ID[line_id], updated)}
-    selection_summary = {}
-    for affected_speaker in affected_speakers:
-        package_lines = canonical_character_lines(affected_speaker)
-        all_character_lines = LINES_BY_CHARACTER[affected_speaker]
-        selection_summary[affected_speaker] = {
-            "package_total": len(package_lines),
-            "package_selectable": sum(line_is_selectable_for_package(line, updated) for line in package_lines),
-            "package_selected": sum(line["id"] in updated["selected_ids"] for line in package_lines),
-            "character_selected": sum(line["id"] in updated["selected_ids"] for line in all_character_lines),
-        }
-    return {"selected": len(updated["selected_ids"]), "skipped": len(candidate_ids) - len(selectable_ids) if selected else 0, "character_selection": selection_summary}
-
-
-@app.put("/api/selection/filtered")
-def select_filtered_dialogues(payload: dict[str, Any] = Body(...)) -> dict[str, int]:
-    selected = payload.get("selected")
-    if not isinstance(selected, bool):
-        raise HTTPException(status_code=400, detail="Wymagane jest pole selected (bool).")
-    filters = _validated_dialogue_selection_filters(payload)
-    state = dialogue_state_snapshot()
-    replacement_strrefs = {int(value) for value in state.get("replace_original_strrefs", [])}
-    result = query_dialogues(
-        speaker_id=filters["speaker_id"] or None,
-        group_id=filters["group_id"] or None,
-        query=filters["q"].strip().casefold(),
-        missing_only=filters["missing_only"],
-        dubbing=filters["dubbing"],
-        hide_polish_audio=filters["hide_polish_audio"],
-        long_resref_only=filters["long_resref_only"],
-        audio_status=filters["audio_status"],
-        voice_structure=filters["voice_structure"],
-        page=1,
-        page_size=max(1, len(LINES)),
-        state=state,
-        replacement_strrefs=replacement_strrefs,
-        excluded_strrefs=excluded_strrefs(state, replacement_strrefs),
-        dependencies=_dialogue_query_dependencies(),
-    )
-    target_ids = {line["id"] for line in result.items}
-    actionable_ids = {
-        line_id for line_id in target_ids
-        if line_is_selectable_for_package(LINE_BY_ID[line_id], state)
-        or has_saved_generated_audio(LINE_BY_ID[line_id], state)
-    }
-
-    def transform(current: dict[str, Any]) -> dict[str, Any]:
-        existing_ids = set(current["selected_ids"])
-        selected_ids = existing_ids | actionable_ids if selected else existing_ids - target_ids
-        return {**current, "selected_ids": sorted(selected_ids)}
-
-    updated = update_state(transform)
-    selected_in_scope = len(actionable_ids & set(updated["selected_ids"]))
-    return {
-        "selected": len(updated["selected_ids"]),
-        "matched": len(target_ids),
-        "selected_in_scope": selected_in_scope,
-        "skipped": len(target_ids - actionable_ids) if selected else 0,
-    }
-
-
-def _validated_dialogue_selection_filters(payload: dict[str, Any]) -> dict[str, Any]:
-    filters = {
-        "speaker_id": payload.get("speaker_id", ""),
-        "group_id": payload.get("group_id", ""),
-        "q": payload.get("q", ""),
-        "missing_only": payload.get("missing_only", False),
-        "hide_polish_audio": payload.get("hide_polish_audio", False),
-        "long_resref_only": payload.get("long_resref_only", False),
-        "audio_status": payload.get("audio_status", ""),
-        "dubbing": payload.get("dubbing", ""),
-        "voice_structure": payload.get("voice_structure", ""),
-    }
-    if any(not isinstance(filters[key], str) for key in ("speaker_id", "group_id", "q", "audio_status", "dubbing", "voice_structure")):
-        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry zaznaczania.")
-    if filters["speaker_id"] and filters["speaker_id"] not in CHARACTER_BY_ID:
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    if filters["group_id"] and filters["group_id"] not in {"companions", "key_npcs", "side_npcs", "minor_npcs", "silent"}:
-        raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
-    if len(filters["q"]) > 500:
-        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry zaznaczania.")
-    if any(not isinstance(filters[key], bool) for key in ("missing_only", "hide_polish_audio", "long_resref_only")):
-        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry zaznaczania.")
-    normalized = {
-        **filters,
-        "audio_status": filters["audio_status"] or None,
-        "dubbing": filters["dubbing"] or None,
-        "voice_structure": filters["voice_structure"] or None,
-    }
-    if normalized["audio_status"] not in {None, "review", "approved"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
-    if normalized["dubbing"] not in {None, "original", "protected", "override", "none"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
-    if normalized["voice_structure"] not in {None, "mixed", "narrator", "character"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
-    return normalized
-
-
-@app.put("/api/selection/without-audio")
-def select_dialogues_without_audio(payload: dict[str, Any] = Body(...)) -> dict[str, int]:
-    speaker_id = payload.get("speaker_id", "")
-    group_id = payload.get("group_id", "")
-    query = payload.get("q", "")
-    missing_only = payload.get("missing_only", False)
-    long_resref_only = payload.get("long_resref_only", False)
-    audio_status = payload.get("audio_status", "")
-    dubbing = payload.get("dubbing", "")
-    voice_structure = payload.get("voice_structure", "")
-    if not isinstance(speaker_id, str) or not isinstance(group_id, str):
-        raise HTTPException(status_code=400, detail="Nieprawidłowy zakres zaznaczania.")
-    speaker_id = speaker_id or None
-    group_id = group_id or None
-    if speaker_id and speaker_id not in CHARACTER_BY_ID:
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    valid_groups = {"companions", "key_npcs", "side_npcs", "minor_npcs"}
-    if group_id and group_id not in valid_groups:
-        raise HTTPException(status_code=400, detail="Nieznana grupa postaci.")
-    if not isinstance(query, str) or len(query) > 500 or not isinstance(missing_only, bool) or not isinstance(long_resref_only, bool):
-        raise HTTPException(status_code=400, detail="Nieprawidłowe filtry zaznaczania.")
-    if not isinstance(audio_status, str):
-        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
-    if audio_status == "":
-        audio_status = None
-    if audio_status not in {None, "review", "approved"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr statusu audio.")
-    if dubbing not in {"", "original", "protected", "override", "none"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr oryginalnego dubbingu.")
-    if not isinstance(voice_structure, str) or voice_structure not in {"", "mixed", "narrator", "character"}:
-        raise HTTPException(status_code=400, detail="Nieznany filtr struktury głosów.")
-    if audio_status is not None:
-        return {"selected": len(state_snapshot()["selected_ids"]), "matched": 0}
-
-    normalized_query = query.strip().casefold()
-    def candidates(current: dict[str, Any]) -> list[dict[str, Any]]:
-        excluded = excluded_strrefs(current)
-        return [
-            line for line in LINES
-            if (not speaker_id or line["speaker_id"] == speaker_id)
-            and (not group_id or line["group_id"] == group_id)
-            and (not long_resref_only or len(str(line.get("resref") or "")) > 8)
-            and (not voice_structure or line_voice_structure(line, current) == voice_structure)
-            and (not dubbing or (dubbing == "original" and line["strref"] in ORIGINAL_SOUNDS) or (dubbing == "protected" and line["strref"] in ORIGINAL_SOUNDS and line["strref"] in excluded_strrefs(current)) or (dubbing == "override" and line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in excluded_strrefs(current)) or (dubbing == "none" and line["strref"] not in ORIGINAL_SOUNDS))
-            and (not missing_only or (not has_polish_text(effective_polish_text(line, current)) and not is_silent_strref(line, current) and line["strref"] not in excluded))
-            and (not normalized_query or normalized_query in line["english_text"].casefold() or normalized_query in effective_polish_text(line, current).casefold() or normalized_query in str(line["strref"]) or normalized_query in line["speaker_name"].casefold())
-            and (audio_status is None or (audio_status == "review" and line["id"] not in current["approved_ids"] and has_saved_generated_audio(line, current)) or (audio_status == "approved" and line["id"] in current["approved_ids"] and has_saved_generated_audio(line, current)))
-        ]
-
-    def selectable_candidates(current: dict[str, Any]) -> list[dict[str, Any]]:
-        return [line for line in candidates(current) if not has_saved_generated_audio(line, current) and line_is_selectable_for_package(line, current)]
-
-    def transform(current: dict[str, Any]) -> dict[str, Any]:
-        target_ids = {line["id"] for line in candidates(current)}
-        selectable_ids = {line["id"] for line in selectable_candidates(current)}
-        selected_ids = set(current["selected_ids"]) - target_ids
-        selected_ids.update(selectable_ids)
-        return {**current, "selected_ids": sorted(selected_ids)}
-
-    updated = update_state(transform)
-    return {"selected": len(updated["selected_ids"]), "matched": len(selectable_candidates(updated))}
-
-
-@app.delete("/api/selection")
-def clear_selection() -> dict[str, int]:
-    updated = update_state(lambda state: {**state, "selected_ids": []})
-    return {"selected": len(updated["selected_ids"])}
-
-
 @contextmanager
 def game_audio_errors() -> Iterator[None]:
     try:
@@ -12931,86 +11713,6 @@ def game_audio_errors() -> Iterator[None]:
         raise HTTPException(400, "Nieprawidłowe nagranie lub archiwum gry.") from error
     except RuntimeError as error:
         raise HTTPException(503, "Nie udało się odczytać nagrania. Sprawdź FFmpeg.") from error
-
-
-@app.get("/api/game-voices")
-def list_game_voices(query: str = "", offset: int = 0, limit: int = 60,
-                     speaker_id: str = "", scope: str = "all", owner: str = "",
-                     evidence: str = "", quality: str = "") -> dict[str, Any]:
-    if not 1 <= limit <= 200 or offset < 0 or len(query) > 500 or len(owner) > 500:
-        raise HTTPException(400, "Nieprawidłowy zakres wyszukiwania.")
-    if evidence and evidence not in game_voice_library.EVIDENCE_ORDER:
-        raise HTTPException(400, "Nieprawidłowe źródło przypisania.")
-    if quality and quality not in game_voice_library.QUALITY_ORDER:
-        raise HTTPException(400, "Nieprawidłowa ocena nagrania.")
-    if scope not in ("all", "confirmed", "probable") or (scope != "all" and not speaker_id):
-        raise HTTPException(400, "Wybierz postać i rodzaj nagrań.")
-    if speaker_id and not valid_voice_profile_id(speaker_id):
-        raise HTTPException(404, "Nie znaleziono postaci.")
-    with game_audio_errors():
-        root = GAME_ROOT_AT_START
-        items = game_voices.catalog(root)
-        owners = game_voice_mapping.assignments(root, list(CHARACTER_BY_ID.values()))
-        lengths = game_voice_library.durations(root)
-        return game_voice_library.page(items, owners, lengths, speaker_id, scope, query, offset, limit,
-                                       owner_name=owner, source=evidence, rating=quality)
-
-
-@app.get("/api/game-voices/{resref}/audio")
-def game_voice_audio(resref: str) -> Response:
-    with game_audio_errors():
-        audio = game_voices.wav(GAME_ROOT_AT_START, resref)
-    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
-
-
-@app.post("/api/game-voices/{resref}/transcript/suggest")
-def suggest_game_voice_transcript(resref: str) -> dict[str, Any]:
-    with game_audio_errors():
-        audio = game_voices.wav(GAME_ROOT_AT_START, resref)
-    if len(audio) > hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES:
-        raise HTTPException(413, "Nagranie przekracza limit lokalnego Whispera.")
-    runtime = _asr_runtime()
-    if not runtime.status().get("ready"):
-        raise HTTPException(409, "Zainstaluj lokalny Whisper w zakładce Dubbing hybrydowy.")
-    try:
-        result = runtime.transcribe(audio)
-    except Exception as error:
-        LOGGER.exception("Whisper nie rozpoznał nagrania %s.", resref)
-        raise HTTPException(500, "Nie udało się rozpoznać nagrania lokalnym Whisperem.") from error
-    text = str(result.get("text", "")).strip()
-    if not text:
-        raise HTTPException(422, "Whisper nie rozpoznał słów. Wpisz transkrypcję ręcznie.")
-    return {"text": text, "language": "pl", "confirmed": False, "source": "local-whisper"}
-
-
-@app.post("/api/voices/{speaker_id}/game-reference")
-def activate_game_voice(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, bool]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(404, "Nie znaleziono postaci.")
-    key = payload.get("id")
-    transcript = payload.get("transcript", "")
-    if not isinstance(transcript, str) or len(transcript) > 4000 or not isinstance(key, str):
-        raise HTTPException(400, "Sprawdź identyfikator i transkrypcję nagrania.")
-    if speaker_id == NAMELESS_PROFILE_ID and key not in {sample["id"] for sample in player_responses.nameless_samples(GAME_ROOT_AT_START)}:
-        raise HTTPException(400, "Wybierz próbkę z slotów Bezimiennego lub wgraj własny plik.")
-    with game_audio_errors():
-        if not any(item["id"] == key for item in game_voices.catalog(GAME_ROOT_AT_START)):
-            raise HTTPException(404, "Brak nagrania w polskim archiwum gry.")
-        game_voices.wav(GAME_ROOT_AT_START, key)
-
-    def transform(state: dict[str, Any]) -> dict[str, Any]:
-        current = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id, state) or {}
-        profile = {
-            "kind": "game_pl", "source": "game_pl", "game_resref": key, "label": key,
-            "reference_language": "pl", "transcript": transcript.strip(),
-            **{name: current[name] for name in ("hifi_prompt_sample_id", "pronunciation_enabled") if name in current},
-            **({"reference_confirmed_by_user": True} if current.get("reference_confirmed_by_user") and current.get("kind") == "game_pl" and current.get("game_resref") == key else {}),
-            "controls": voice_controls_for_speaker(speaker_id, current.get("controls")),
-        }
-        return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
-
-    update_state(transform)
-    return {"ok": True}
 
 
 @contextmanager
@@ -13024,408 +11726,6 @@ def synthesis_reference(profile: dict[str, Any], path: Path) -> Iterator[Path]:
             raise RuntimeError("Katalog tymczasowy musi znajdować się poza projektem.")
         target.write_bytes(game_voices.wav(GAME_ROOT_AT_START, profile["game_resref"]))
         yield target
-
-
-@app.put("/api/voices/{speaker_id}/reference")
-def set_voice_reference(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    line_id = payload.get("line_id")
-    current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
-    source_language = reference_language(payload, current_profile.get("reference_language", "en"))
-    if speaker_id == NARRATOR_PROFILE_ID and not line_id and not payload.get("filename"):
-        transcript = str(payload.get("transcript", "")).strip()
-        if len(transcript) > 4000:
-            raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
-        profile = {"kind": "missing", "transcript": transcript, "reference_language": source_language, "controls": voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, current_profile.get("controls")))}
-    elif line_id:
-        line = LINE_BY_ID.get(line_id)
-        if not line or (speaker_id != NARRATOR_PROFILE_ID and line["speaker_id"] != speaker_id) or not line["original_audio"]:
-            message = "Wybierz nagranie moda z oryginalnym audio." if speaker_id == NARRATOR_PROFILE_ID else "Próbka musi należeć do tej postaci i mieć oryginalne audio."
-            raise HTTPException(status_code=400, detail=message)
-        transcript = str(payload.get("transcript", line["english_text"])).strip()
-        if len(transcript) > 4000:
-            raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
-        profile = {"kind": "mod", "line_id": line_id, "transcript": transcript, "reference_language": "en"}
-    else:
-        filename = Path(str(payload.get("filename", ""))).name
-        uploaded_path = (VOICE_DIR / filename).resolve()
-        if uploaded_path.parent != VOICE_DIR.resolve() or not uploaded_path.is_file():
-            raise HTTPException(status_code=400, detail="Nie znaleziono wgranego pliku próbki.")
-        transcript = str(payload.get("transcript", "")).strip()
-        if len(transcript) > 4000:
-            raise HTTPException(status_code=400, detail="Transkrypcja próbki może mieć maksymalnie 4000 znaków.")
-        profile = {"kind": "upload", "filename": filename, "transcript": transcript, "reference_language": source_language}
-    if not (speaker_id == NARRATOR_PROFILE_ID and profile.get("kind") == "missing"):
-        current_profile = state_snapshot()["voice_profiles"].get(speaker_id) or default_reference(speaker_id) or {}
-        profile["controls"] = voice_controls_for_speaker(speaker_id, normalized_voice_controls(payload, current_profile.get("controls")))
-        reference_keys = ("kind", "game_resref", "line_id", "filename", "source_line_id")
-        if current_profile.get("reference_confirmed_by_user") and all(profile.get(key) == current_profile.get(key) for key in reference_keys):
-            profile["reference_confirmed_by_user"] = True
-
-    def transform(state: dict[str, Any]) -> dict[str, Any]:
-        return {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}}
-
-    with LOCAL_VOICE_IMPORT_LOCK:
-        if profile.get("kind") == "upload" and profile.get("filename"):
-            if Path(profile["filename"]).suffix.casefold() == ".wav":
-                _voice_local_file(profile["filename"])
-            else:
-                uploaded_path = (VOICE_DIR / profile["filename"]).resolve()
-                if uploaded_path.parent != VOICE_DIR.resolve() or not uploaded_path.is_file():
-                    raise HTTPException(status_code=400, detail="Nie znaleziono wgranego pliku próbki.")
-        update_state(transform)
-    return voice_profile_view(speaker_id, include_audio_counts=True)
-
-
-@app.post("/api/voices/{speaker_id}/reference/confirm")
-def confirm_voice_reference(speaker_id: str) -> dict[str, Any]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono profilu głosu.")
-    state = state_snapshot()
-    profile, path, _ = profile_reference(speaker_id, state)
-    if not profile or profile.get("kind") == "missing" or not path:
-        raise HTTPException(status_code=409, detail="Najpierw wybierz dostępną próbkę głosu i odsłuchaj ją.")
-    identity_keys = ("kind", "game_resref", "line_id", "filename", "source_line_id", "source_start_seconds", "source_end_seconds")
-    identity = tuple(profile.get(key) for key in identity_keys)
-
-    def transform(current: dict[str, Any]) -> dict[str, Any]:
-        profiles = current.get("voice_profiles", {})
-        latest = profiles.get(speaker_id) or default_reference(speaker_id, current) or {}
-        if tuple(latest.get(key) for key in identity_keys) != identity:
-            raise HTTPException(status_code=409, detail="Próbka zmieniła się. Odsłuchaj i potwierdź aktualną próbkę.")
-        return {**current, "voice_profiles": {**profiles, speaker_id: {**latest, "reference_confirmed_by_user": True}}}
-
-    update_state(transform)
-    return voice_profile_view(speaker_id)
-
-
-@app.delete("/api/voices/{speaker_id}/reference")
-def reset_voice_reference(speaker_id: str) -> dict[str, Any]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    state = state_snapshot()
-    default_profile = default_reference(speaker_id, state)
-    if not default_profile:
-        raise HTTPException(status_code=409, detail="Ta postać nie ma domyślnego wzorca, do którego można wrócić.")
-
-    def restore_default(current: dict[str, Any]) -> dict[str, Any]:
-        latest_profile = current["voice_profiles"].get(speaker_id)
-        if not latest_profile or latest_profile.get("uses_default_reference"):
-            return current
-        latest_default = default_reference(speaker_id, current)
-        if not latest_default:
-            raise HTTPException(status_code=409, detail="Ta postać nie ma domyślnego wzorca, do którego można wrócić.")
-        controls = voice_controls_for_speaker(speaker_id, latest_profile.get("controls", latest_default.get("controls")))
-        restored_profile = {**latest_default, "controls": controls, "uses_default_reference": True}
-        return {**current, "voice_profiles": {**current["voice_profiles"], speaker_id: restored_profile}}
-
-    update_state(restore_default)
-    return voice_profile_view(speaker_id)
-
-
-def _voice_local_file_owner(filename: str) -> tuple[str | None, str | None]:
-    speaker_ids = sorted([NARRATOR_PROFILE_ID, *CHARACTER_BY_ID], key=len, reverse=True)
-    speaker_id = next((candidate for candidate in speaker_ids if filename.startswith(candidate + "-")), None)
-    if not speaker_id:
-        return None, None
-    name = "Narrator" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID[speaker_id]["speaker_name"]
-    return speaker_id, name
-
-
-def _voice_local_file(filename: str) -> Path:
-    if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,180}\.wav", filename, re.IGNORECASE):
-        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego pliku głosu.")
-    voice_directory = VOICE_DIR.resolve()
-    path = VOICE_DIR / filename
-    if path.is_symlink():
-        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego pliku głosu.")
-    resolved = path.resolve()
-    if resolved.parent != voice_directory or not resolved.is_file():
-        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego pliku głosu.")
-    return resolved
-
-
-def _voice_local_filename_key(filename: Any) -> str:
-    return Path(filename).name.casefold() if isinstance(filename, str) and filename else ""
-
-
-def _voice_local_active_files(state: dict[str, Any]) -> dict[str, list[str]]:
-    sample_source_files = {
-        (speaker_id, sample.get("id")): _voice_local_filename_key(sample["source_filename"])
-        for speaker_id, samples in state.get("voice_samples", {}).items()
-        for sample in samples
-        if sample.get("source_kind") == "models/voices" and isinstance(sample.get("source_filename"), str) and sample.get("source_filename")
-    }
-    active_by_filename: dict[str, set[str]] = {}
-    for speaker_id, profile in state.get("voice_profiles", {}).items():
-        filename = _voice_local_filename_key(profile.get("filename")) if profile.get("kind") == "upload" else None
-        if filename:
-            active_by_filename.setdefault(filename, set()).add(speaker_id)
-        sample_id = profile.get("source_sample_id")
-        source_speaker_id = profile.get("source_sample_speaker_id") or speaker_id
-        source_filename = sample_source_files.get((source_speaker_id, sample_id)) if sample_id else None
-        if source_filename:
-            active_by_filename.setdefault(source_filename, set()).add(speaker_id)
-    return {
-        filename: sorted(
-            "Narrator" if speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(speaker_id, {}).get("speaker_name", speaker_id)
-            for speaker_id in speaker_ids
-        )
-        for filename, speaker_ids in active_by_filename.items()
-    }
-
-
-def _voice_local_files(state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    if not VOICE_DIR.is_dir():
-        return []
-    current_state = state if state is not None else state_snapshot()
-    local_names = current_state.get("local_voice_names", {})
-    active_files = _voice_local_active_files(current_state)
-    imported_names = {
-        _voice_local_filename_key(sample.get("source_filename"))
-        for samples in current_state.get("voice_samples", {}).values()
-        for sample in samples
-        if sample.get("source_kind") == "models/voices"
-    }
-    files = []
-    for path in VOICE_DIR.iterdir():
-        if path.suffix.lower() != ".wav" or path.is_symlink() or not path.is_file() or not re.fullmatch(r"[A-Za-z0-9._-]{1,180}\.wav", path.name, re.IGNORECASE):
-            continue
-        filename = path.name
-        speaker_id, speaker_name = _voice_local_file_owner(filename)
-        try:
-            resolved = _voice_local_file(filename)
-            size_bytes = resolved.stat().st_size
-            with sf.SoundFile(resolved) as audio:
-                duration = audio.frames / audio.samplerate if audio.samplerate else None
-        except (OSError, RuntimeError, ValueError, HTTPException):
-            size_bytes = path.stat().st_size
-            duration = None
-        files.append({
-            "filename": filename,
-            "display_name": local_names.get(filename, ""),
-            "speaker_id": speaker_id,
-            "speaker_name": speaker_name,
-            "active_for": active_files.get(filename.casefold(), []),
-            "size_bytes": size_bytes,
-            "duration_seconds": duration,
-            "imported": filename.casefold() in imported_names,
-            "audio_url": f"/api/voice-library/local-files/{filename}/audio",
-        })
-    return sorted(files, key=lambda item: (item["speaker_name"] or "", item["filename"].casefold()))
-
-
-def _normalize_local_voice_wav(source_path: Path, temporary_path: Path) -> None:
-    if source_path.stat().st_size > MAX_UPLOAD_BYTES:
-        raise ValueError("Próbka głosu przekracza limit 50 MB.")
-    with sf.SoundFile(source_path) as source:
-        if source.frames <= 0 or not 8000 <= source.samplerate <= 96000 or not 1 <= source.channels <= 2 or source.frames / source.samplerate > 600:
-            raise ValueError("Nieprawidłowa długość albo częstotliwość próbki.")
-        expected_frames = source.frames
-        sample_rate = source.samplerate
-        channel_count = source.channels
-    frames_written = 0
-    with sf.SoundFile(source_path) as source, sf.SoundFile(temporary_path, mode="w", samplerate=sample_rate, channels=channel_count, format="WAV", subtype="PCM_16") as normalized:
-        while True:
-            chunk = source.read(65536, dtype="float32", always_2d=True)
-            if not len(chunk):
-                break
-            normalized.write(chunk)
-            frames_written += len(chunk)
-    if frames_written != expected_frames:
-        raise ValueError("Nie udało się odczytać całego audio.")
-
-
-def _store_local_voice_sample(filename: str, speaker_id: str, state: dict[str, Any]) -> dict[str, Any]:
-    sample_id = uuid.uuid4().hex
-    sample_directory = VOICE_SAMPLE_DIR / speaker_id
-    sample_directory.mkdir(parents=True, exist_ok=True)
-    destination = sample_directory / f"{sample_id}.wav"
-    temporary = sample_directory / f".{sample_id}.tmp.wav"
-    try:
-        _normalize_local_voice_wav(_voice_local_file(filename), temporary)
-        temporary.replace(destination)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
-    profile = state.get("voice_profiles", {}).get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
-    sample = {
-        "id": sample_id,
-        "name": state.get("local_voice_names", {}).get(filename) or Path(filename).stem[:120],
-        "text": "",
-        "language": "en",
-        "origin": "external",
-        "filename": filename,
-        "source_filename": filename,
-        "source_kind": "models/voices",
-        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "controls": voice_controls_for_speaker(speaker_id, profile.get("controls", project_default_voice_controls(speaker_id))),
-    }
-    try:
-        def append_local_sample(current: dict[str, Any]) -> dict[str, Any]:
-            owner_samples = current.get("voice_samples", {}).get(speaker_id, [])
-            if any(item.get("source_kind") == "models/voices" and _voice_local_filename_key(item.get("source_filename")) == filename.casefold() for item in owner_samples):
-                return current
-            return {**current, "voice_samples": {**current.get("voice_samples", {}), speaker_id: [*owner_samples, sample]}}
-
-        update_state(append_local_sample)
-    except Exception:
-        destination.unlink(missing_ok=True)
-        raise
-    return sample
-
-
-@app.get("/api/voice-library/local-files")
-def list_local_voice_files() -> dict[str, Any]:
-    files = _voice_local_files()
-    return {"files": files, "total": len(files)}
-
-
-@app.put("/api/voice-library/local-files/{filename}/name")
-def rename_local_voice_file(filename: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    name = payload.get("name")
-    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 or any(ord(char) < 32 for char in name):
-        raise HTTPException(status_code=400, detail="Nazwa głosu musi mieć od 1 do 120 znaków.")
-    display_name = name.strip()
-    with LOCAL_VOICE_IMPORT_LOCK:
-        _voice_local_file(filename)
-        def update_name(current: dict[str, Any]) -> dict[str, Any]:
-            samples = {
-                speaker_id: [
-                    {**sample, "name": display_name}
-                    if sample.get("source_kind") == "models/voices" and _voice_local_filename_key(sample.get("source_filename")) == filename.casefold()
-                    else sample
-                    for sample in items
-                ]
-                for speaker_id, items in current.get("voice_samples", {}).items()
-            }
-            return {
-                **current,
-                "local_voice_names": {**current.get("local_voice_names", {}), filename: display_name},
-                "voice_samples": samples,
-            }
-
-        update_state(update_name)
-    return {"filename": filename, "display_name": display_name}
-
-
-@app.delete("/api/voice-library/local-files/{filename}")
-def delete_local_voice_file(filename: str) -> dict[str, Any]:
-    with LOCAL_VOICE_IMPORT_LOCK, STATE_LOCK:
-        path = _voice_local_file(filename)
-        current = copy.deepcopy(STATE)
-        active_owners = _voice_local_active_files(current).get(filename.casefold(), [])
-        if active_owners:
-            raise HTTPException(status_code=409, detail="Głos jest aktywny dla: " + ", ".join(active_owners) + ". Najpierw zmień aktywny głos.")
-        imported_copy = any(
-            sample.get("source_kind") == "models/voices" and _voice_local_filename_key(sample.get("source_filename")) == filename.casefold()
-            for samples in current.get("voice_samples", {}).values()
-            for sample in samples
-        )
-        tombstone = path.with_name(f".{filename}.{uuid.uuid4().hex}.deleting")
-        try:
-            path.rename(tombstone)
-        except OSError as error:
-            raise HTTPException(status_code=409, detail="Nie można teraz usunąć pliku. Zamknij odtwarzanie i ponów próbę.") from error
-
-        local_names = {key: value for key, value in current.get("local_voice_names", {}).items() if key != filename}
-        voice_samples = {
-            speaker_id: [
-                {**sample, "source_filename": ""}
-                if sample.get("source_kind") == "models/voices" and _voice_local_filename_key(sample.get("source_filename")) == filename.casefold()
-                else sample
-                for sample in samples
-            ]
-            for speaker_id, samples in current.get("voice_samples", {}).items()
-        }
-        try:
-            save_state({**current, "local_voice_names": local_names, "voice_samples": voice_samples})
-        except Exception:
-            tombstone.rename(path)
-            raise
-        try:
-            tombstone.unlink()
-        except OSError as error:
-            LOGGER.error("Nie udało się trwale usunąć lokalnego głosu %s: %s", filename, error)
-            try:
-                tombstone.rename(path)
-                save_state(current)
-            except OSError as rollback_error:
-                LOGGER.error("Nie udało się przywrócić lokalnego głosu %s: %s", filename, rollback_error)
-            raise HTTPException(status_code=500, detail="Nie udało się trwale usunąć pliku głosu.") from error
-    return {"deleted": True, "imported_copy_preserved": imported_copy}
-
-
-@app.get("/api/voice-library/local-files/{filename}/audio")
-def local_voice_file_audio(filename: str, request: Request) -> StreamingResponse:
-    path = _voice_local_file(filename)
-    if path.suffix.lower() != ".wav":
-        raise HTTPException(status_code=404, detail="Nie znaleziono lokalnego pliku głosu.")
-    return audio_response(path, "audio/wav", request)
-
-
-@app.post("/api/voice-library/local-files/import")
-def import_local_voice_files(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    with LOCAL_VOICE_IMPORT_LOCK:
-        return _import_local_voice_files(payload)
-
-
-def _import_local_voice_files(payload: dict[str, Any]) -> dict[str, Any]:
-    filenames = payload.get("filenames")
-    if not isinstance(filenames, list) or not filenames or len(filenames) > 100 or any(not isinstance(item, str) for item in filenames):
-        raise HTTPException(status_code=400, detail="Wybierz od 1 do 100 lokalnych plików WAV.")
-    unique_names = list(dict.fromkeys(filenames))
-    catalog_items = []
-    estimated_output_bytes = 0
-    for filename in unique_names:
-        path = _voice_local_file(filename)
-        speaker_id, speaker_name = _voice_local_file_owner(filename)
-        if not speaker_id or not valid_voice_profile_id(speaker_id):
-            raise HTTPException(status_code=409, detail=f"Nie można ustalić postaci dla pliku {filename}.")
-        item_error = ""
-        estimated_bytes = 0
-        try:
-            if path.stat().st_size > MAX_UPLOAD_BYTES:
-                raise ValueError("Próbka głosu przekracza limit 50 MB.")
-            metadata = sf.info(path)
-            if metadata.frames <= 0 or not 8000 <= metadata.samplerate <= 96000 or not 1 <= metadata.channels <= 2 or metadata.frames / metadata.samplerate > 600:
-                raise ValueError("Nieprawidłowa długość albo częstotliwość próbki.")
-            estimated_bytes = metadata.frames * metadata.channels * 2 + 4096
-        except (OSError, RuntimeError, ValueError) as error:
-            item_error = str(error) or "Plik nie jest poprawnym audio WAV."
-        estimated_output_bytes += estimated_bytes
-        catalog_items.append((filename, speaker_id, speaker_name, item_error))
-    if estimated_output_bytes > MAX_LOCAL_VOICE_IMPORT_BYTES:
-        raise HTTPException(status_code=413, detail="Przewidywany łączny rozmiar kopii WAV przekracza limit importu 500 MB.")
-    state = state_snapshot()
-    existing = {
-        _voice_local_filename_key(sample.get("source_filename"))
-        for samples in state.get("voice_samples", {}).values()
-        for sample in samples
-        if sample.get("source_kind") == "models/voices"
-    }
-    results: list[dict[str, Any]] = []
-    for filename, speaker_id, speaker_name, item_error in catalog_items:
-        filename_key = filename.casefold()
-        if filename_key in existing:
-            results.append({"filename": filename, "speaker_id": speaker_id, "already_imported": True})
-            continue
-        if item_error:
-            results.append({"filename": filename, "speaker_id": speaker_id, "error": item_error})
-            continue
-        try:
-            sample = _store_local_voice_sample(filename, speaker_id, state)
-            existing.add(filename_key)
-            results.append({
-                "filename": filename,
-                "speaker_id": speaker_id,
-                "speaker_name": speaker_name,
-                "sample": {**sample, "audio_url": f"/api/voices/{speaker_id}/samples/{sample['id']}/audio"},
-            })
-        except (OSError, RuntimeError, ValueError) as error:
-            results.append({"filename": filename, "speaker_id": speaker_id, "error": str(error) or "Nie udało się dodać próbki."})
-    return {"items": results, "added": sum("sample" in item for item in results), "already_imported": sum(item.get("already_imported", False) for item in results), "failed": sum("error" in item for item in results)}
 
 
 @app.get("/api/voices/{speaker_id}/reference-options")
@@ -14297,33 +12597,6 @@ def nameless_direction(state: dict, strref: int) -> dict:
     return state.get("nameless_directions", {}).get(str(strref), {})
 
 
-@app.get("/api/nameless/responses")
-def list_nameless_responses(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all", offset: int = 0, limit: int = 50) -> dict:
-    if offset < 0 or not 1 <= limit <= 100 or status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"}:
-        raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
-    filtered = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
-    page = filtered[offset:offset + limit]
-    items = [{**row, "versions": [{**version, "files": nameless_audio_file_entries(row["strref"], version["id"])} for version in row["versions"]]} for row in page]
-    return {"total": len(filtered), "items": items, "active_engine": state_snapshot().get("tts_engine", "voxcpm2")}
-
-
-@app.get("/api/nameless/responses/{strref}")
-def get_nameless_response(strref: int) -> dict:
-    if strref < 0:
-        raise HTTPException(404, "Nie znaleziono odpowiedzi.")
-    rows = filtered_nameless_responses("", "", "", "all", "all", "all", only_strref=strref)
-    row = next((item for item in rows if int(item["strref"]) == strref), None)
-    if not row:
-        raise HTTPException(404, "Nie znaleziono odpowiedzi.")
-    return {
-        **row,
-        "versions": [
-            {**version, "files": nameless_audio_file_entries(strref, version["id"])}
-            for version in row["versions"]
-        ],
-    }
-
-
 def filtered_nameless_responses(
     query: str, speaker: str, dialogue: str, status: str, structure: str = "all", assignment: str = "all",
     only_strref: int | None = None,
@@ -14401,48 +12674,6 @@ def filtered_nameless_responses(
                               "audio_url": f"/api/nameless/audio/{ref}/{v['id']}"} for v in versions]})
     filtered.sort(key=lambda row: row["strref"])
     return filtered
-
-
-@app.get("/api/nameless/selectable-refs")
-def list_selectable_nameless_refs(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all") -> dict:
-    if status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"}:
-        raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
-    rows = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
-    state = state_snapshot()
-    refs = [row["strref"] for row in rows if nameless_response_is_eligible(row, state)]
-    return {"total": len(rows), "selectable_total": len(refs), "refs": refs}
-
-
-@app.get("/api/nameless/audio-files")
-def list_filtered_nameless_audio_files(query: str = "", speaker: str = "", dialogue: str = "", status: str = "all", structure: str = "all", assignment: str = "all", format: str = "all") -> dict:
-    if status not in {"all", "missing", "has_audio", "outdated", "review", "approved", "uncertain"} or structure not in {"all", "mixed", "narration", "quoted"} or assignment not in {"all", "unassigned", "assigned"} or format not in {"all", "has_ogg", "missing_ogg"}:
-        raise HTTPException(400, "Nieprawidłowe filtry odpowiedzi.")
-    rows = filtered_nameless_responses(query, speaker, dialogue, status, structure, assignment)
-    items = []
-    for row in rows:
-        for version in row.get("versions", []):
-            has_ogg = nameless_ogg_is_current(safe_nameless_record_path(row["strref"], version["id"]))
-            if format == "has_ogg" and not has_ogg or format == "missing_ogg" and has_ogg:
-                continue
-            items.append({"strref": row["strref"], "version": version["id"],
-                          "engine": version.get("engine", ""), "current": version.get("current", False),
-                          "approved": version.get("approved", False), "has_ogg": has_ogg})
-    return {"total": len(items), "items": items, "active_engine": state_snapshot().get("tts_engine", "voxcpm2")}
-
-
-@app.get("/api/nameless/samples")
-def list_nameless_samples() -> dict:
-    try:
-        return {"items": [{**sample, "audio_url": f"/api/game-voices/{sample['id']}/audio"}
-                          for sample in player_responses.nameless_samples(GAME_ROOT_AT_START)]}
-    except (OSError, ValueError, struct.error) as error:
-        raise HTTPException(503, "Nie można odczytać głosu Bezimiennego.") from error
-
-
-@app.get("/api/nameless/summary")
-def nameless_summary() -> dict:
-    result = _nameless_summary()
-    return {key: value for key, value in result.items() if not key.startswith("_")}
 
 
 def _nameless_summary(total_count: int | None = None) -> dict:
@@ -15049,74 +13280,6 @@ def pronunciation_preview(line_id: str) -> dict[str, Any]:
     return {"line_id": line_id, "source_text": source_text, "speech_text": tts_text, "applied_rules": applied_ids,
             "segments": [{"text": text, "speaker_id": segment.get("speaker_id", NARRATOR_PROFILE_ID)}
                          for text, segment in zip(transformed, segments)]}
-
-
-@app.get("/api/polish-lexicon")
-def lookup_polish_lexicon(term: str = Query(..., min_length=1, max_length=120)) -> dict[str, Any]:
-    return {"term": term, "pronunciations": polish_lexicon.lookup(term), "source": polish_lexicon.SOURCE_URL, "license": polish_lexicon.LICENSE}
-
-
-@app.get("/api/pronunciation-rules")
-def list_pronunciation_rules(speaker_id: str | None = None) -> dict[str, Any]:
-    rules = state_snapshot().get("pronunciation_rules", [])
-    if speaker_id is not None:
-        if not valid_voice_profile_id(speaker_id):
-            raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-        rules = [rule for rule in rules if rule.get("speaker_id") in (None, speaker_id)]
-    return {"rules": rules}
-
-
-@app.post("/api/pronunciation-rules", status_code=201)
-def create_pronunciation_rule(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    term = payload.get("term")
-    spoken_as = payload.get("spoken_as")
-    speaker_id = payload.get("speaker_id") or None
-    if not isinstance(term, str) or not term.strip() or len(term.strip()) > 120 or "\n" in term:
-        raise HTTPException(status_code=400, detail="Wpisz frazę do 120 znaków w jednym wierszu.")
-    if not isinstance(spoken_as, str) or not spoken_as.strip() or len(spoken_as.strip()) > 160 or "\n" in spoken_as:
-        raise HTTPException(status_code=400, detail="Wpisz zapis wymowy do 160 znaków w jednym wierszu.")
-    if any(character in term + spoken_as for character in "<>[]"):
-        raise HTTPException(status_code=400, detail="Reguła nie może zawierać znaczników ani nawiasów sterujących.")
-    if speaker_id and not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    rule = {"id": uuid.uuid4().hex, "term": term.strip(), "spoken_as": spoken_as.strip(), "speaker_id": speaker_id, "enabled": True}
-    with JOB_LOCK:
-        def append_rule(current: dict[str, Any]) -> dict[str, Any]:
-            rules = current.get("pronunciation_rules", [])
-            if len(rules) >= 500:
-                raise HTTPException(status_code=409, detail="Osiągnięto limit 500 reguł wymowy.")
-            return {**current, "pronunciation_rules": [*rules, rule]}
-        update_state(append_rule)
-    return rule
-
-
-@app.delete("/api/pronunciation-rules/{rule_id}")
-def delete_pronunciation_rule(rule_id: str) -> dict[str, Any]:
-    with JOB_LOCK:
-        found = any(item.get("id") == rule_id for item in state_snapshot().get("pronunciation_rules", []))
-        if not found:
-            raise HTTPException(status_code=404, detail="Nie znaleziono reguły wymowy.")
-        update_state(lambda current: {**current, "pronunciation_rules": [item for item in current.get("pronunciation_rules", []) if item.get("id") != rule_id]})
-    return {"deleted": rule_id}
-
-
-@app.get("/api/dialogues/{line_id}/tts-preview")
-def get_tts_text_preview(line_id: str) -> dict[str, Any]:
-    return pronunciation_preview(line_id)
-
-
-@app.post("/api/pronunciation-preview")
-def preview_pronunciation_text(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    text = payload.get("text")
-    speaker_id = payload.get("speaker_id", NARRATOR_PROFILE_ID)
-    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
-        raise HTTPException(status_code=400, detail="Wpisz tekst do podglądu (maksymalnie 4000 znaków).")
-    if not isinstance(speaker_id, str) or not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    state = state_snapshot()
-    plain_text = strip_inline_voice_styles(text)
-    speech_text = speech_text_for_speaker(plain_text, speaker_id, state)
-    return {"source_text": text, "speech_text": clean_target_tts_text(speech_text), "speaker_id": speaker_id}
 
 
 @app.get("/api/dialogues/{line_id}/audio-candidates")
@@ -16014,364 +14177,31 @@ def ensure_voice_transcript(speaker_id: str, state: dict[str, Any]) -> dict[str,
     return update_state(persist)
 
 
-@app.post("/api/voices/{speaker_id}/samples/{sample_id}/activate")
-def activate_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    with LOCAL_VOICE_IMPORT_LOCK:
-        state = state_snapshot()
-        sample = next((item for item in state["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
-        transcript = confirmed_voice_sample_transcript(sample) if sample else ""
-        if sample and (sample.get("origin") == "voice-design" or sample.get("source_kind") == "models/voices") and state.get("tts_engine") == "reverb" and not transcript:
-            raise HTTPException(status_code=409, detail="Przed aktywacją dla Reverb odsłuchaj próbkę i potwierdź jej dokładną transkrypcję.")
-        source = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
-        if not sample or source.parent != (VOICE_SAMPLE_DIR / speaker_id).resolve() or not source.is_file():
-            raise HTTPException(status_code=404, detail="Nie znaleziono wygenerowanej próbki.")
-        VOICE_DIR.mkdir(parents=True, exist_ok=True)
-        filename = f"{speaker_id}-{uuid.uuid4().hex[:10]}.wav"
-        destination = VOICE_DIR / filename
-        try:
-            shutil.copyfile(source, destination)
-        except FileNotFoundError as error:
-            raise HTTPException(status_code=404, detail="Próbka została już usunięta.") from error
-        current = state_snapshot()["voice_profiles"].get(speaker_id) or {"controls": project_default_voice_controls(speaker_id)}
-        profile = {"kind": "upload", "filename": filename, "transcript": transcript, "reference_language": sample.get("language", "pl"), "controls": voice_controls_for_speaker(speaker_id, sample.get("controls", current.get("controls", project_default_voice_controls(speaker_id)))), "source_sample_id": sample_id}
-        update_state(lambda state: {**state, "voice_profiles": {**state["voice_profiles"], speaker_id: profile}})
-    return voice_profile_view(speaker_id)
-
-
-@app.post("/api/voices/{speaker_id}/samples/assign")
-def assign_voice_sample(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    source_speaker_id = payload.get("source_speaker_id")
-    sample_id = payload.get("sample_id")
-    if not isinstance(source_speaker_id, str) or not valid_voice_profile_id(source_speaker_id) or not isinstance(sample_id, str):
-        raise HTTPException(status_code=400, detail="Wybierz próbkę z biblioteki głosów.")
-
-    with LOCAL_VOICE_IMPORT_LOCK:
-        state = state_snapshot()
-        sample = next((item for item in state["voice_samples"].get(source_speaker_id, []) if item["id"] == sample_id), None)
-        sample_directory = (VOICE_SAMPLE_DIR / source_speaker_id).resolve()
-        sample_path = (sample_directory / f"{sample_id}.wav").resolve()
-        if not sample or sample_path.parent != sample_directory or not sample_path.is_file():
-            raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio w bibliotece.")
-
-        current_profile = state["voice_profiles"].get(speaker_id) or default_reference(speaker_id, state) or {}
-        transcript = confirmed_voice_sample_transcript(sample)
-        if (sample.get("origin") == "voice-design" or sample.get("source_kind") == "models/voices") and state.get("tts_engine") == "reverb" and not transcript:
-            raise HTTPException(status_code=409, detail="Przed przypisaniem dla Reverb odsłuchaj próbkę i potwierdź jej dokładną transkrypcję.")
-        profile = {
-            "kind": "upload",
-            "filename": Path(sample.get("filename") or f"{sample_id}.wav").name,
-            "transcript": transcript,
-            "reference_language": sample.get("language", "pl"),
-            "controls": voice_controls_for_speaker(speaker_id, current_profile.get("controls", project_default_voice_controls(speaker_id, state))),
-            "source_sample_speaker_id": source_speaker_id,
-            "source_sample_id": sample_id,
-        }
-
-        def assign(current: dict[str, Any]) -> dict[str, Any]:
-            current_sample = next((item for item in current["voice_samples"].get(source_speaker_id, []) if item["id"] == sample_id), None)
-            if not current_sample or not sample_path.is_file():
-                raise HTTPException(status_code=409, detail="Próbka została usunięta podczas przypisywania.")
-            return {**current, "voice_profiles": {**current["voice_profiles"], speaker_id: profile}}
-
-        update_state(assign)
-    return voice_profile_view(speaker_id)
-
-
-@app.delete("/api/voices/{speaker_id}/samples/{sample_id}")
-def delete_voice_sample(speaker_id: str, sample_id: str) -> dict[str, Any]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    state = state_snapshot()
-    samples = state["voice_samples"].get(speaker_id, [])
-    if not any(item["id"] == sample_id for item in samples):
-        raise HTTPException(status_code=404, detail="Nie znaleziono próbki kandydackiej.")
-    sample_dir = (VOICE_SAMPLE_DIR / speaker_id).resolve()
-    audio_path = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
-    if audio_path.parent != sample_dir:
-        raise HTTPException(status_code=404, detail="Nie znaleziono próbki kandydackiej.")
-
-    def remove_sample(current: dict[str, Any]) -> dict[str, Any]:
-        current_samples = current["voice_samples"].get(speaker_id, [])
-        if not any(item["id"] == sample_id for item in current_samples):
-            raise HTTPException(status_code=404, detail="Nie znaleziono próbki kandydackiej.")
-        using_speakers = [
-            profile_speaker_id
-            for profile_speaker_id, profile in current["voice_profiles"].items()
-            if profile.get("source_sample_id") == sample_id
-            and (
-                profile.get("source_sample_speaker_id") == speaker_id
-                or (profile.get("source_sample_speaker_id") is None and profile_speaker_id == speaker_id)
-            )
-        ]
-        if using_speakers:
-            names = ["Narrator" if profile_speaker_id == NARRATOR_PROFILE_ID else CHARACTER_BY_ID.get(profile_speaker_id, {}).get("speaker_name", profile_speaker_id) for profile_speaker_id in using_speakers]
-            raise HTTPException(status_code=409, detail="Próbka jest aktywnym głosem: " + ", ".join(names) + ". Najpierw zmień przypisanie.")
-        remaining = [item for item in current_samples if item["id"] != sample_id]
-        profiles = {
-            profile_speaker_id: {**profile, "hifi_prompt_sample_id": None}
-            if profile_speaker_id == speaker_id and profile.get("hifi_prompt_sample_id") == sample_id
-            else profile
-            for profile_speaker_id, profile in current["voice_profiles"].items()
-        }
-        return {**current, "voice_profiles": profiles, "voice_samples": {**current["voice_samples"], speaker_id: remaining}}
-
-    update_state(remove_sample)
-    cleanup_warning = None
-    try:
-        audio_path.unlink(missing_ok=True)
-    except OSError as error:
-        cleanup_warning = str(error)
-        LOGGER.error("Usunięto próbkę %s ze stanu, ale nie udało się skasować audio: %s", sample_id, error)
-    return {"deleted": True, "cleanup_warning": cleanup_warning}
-
-
-@app.get("/api/voices/{speaker_id}/samples/{sample_id}/audio")
-def voice_sample_audio(speaker_id: str, sample_id: str, request: Request) -> StreamingResponse:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(status_code=404, detail="Nie znaleziono postaci.")
-    sample = next((item for item in state_snapshot()["voice_samples"].get(speaker_id, []) if item["id"] == sample_id), None)
-    path = (VOICE_SAMPLE_DIR / speaker_id / f"{sample_id}.wav").resolve()
-    if not sample or path.parent != (VOICE_SAMPLE_DIR / speaker_id).resolve():
-        raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio.")
-    return audio_response(path, "audio/wav", request)
-
-
-@app.put("/api/review/{line_id}")
-def review_line(line_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    if line_id not in LINE_BY_ID or not isinstance(payload.get("approved"), bool):
-        raise HTTPException(status_code=400, detail="Nieprawidłowa kwestia albo brak pola approved.")
-    line = LINE_BY_ID[line_id]
-    with JOB_LOCK:
-        state = state_snapshot()
-        if payload["approved"]:
-            if LINE_JOB_STATUS.get(line_id) in {"queued", "generating"}:
-                raise HTTPException(status_code=409, detail="Kwestia jest właśnie generowana. Zatwierdź ją po zakończeniu i odsłuchu.")
-            if not has_saved_generated_audio(line, state):
-                raise HTTPException(status_code=409, detail="Nie ma zapisanego pliku WAV do zatwierdzenia.")
-
-        def transform(current: dict[str, Any]) -> dict[str, Any]:
-            approved_ids = set(current["approved_ids"])
-            approved_ids.add(line_id) if payload["approved"] else approved_ids.discard(line_id)
-            legacy_ids = set(current.get("legacy_approved_ids", []))
-            if legacy_model_audio(line, current.get("tts_engine", "voxcpm2"), current):
-                legacy_ids.add(line_id) if payload["approved"] else legacy_ids.discard(line_id)
-            return {**current, "approved_ids": sorted(approved_ids), "legacy_approved_ids": sorted(legacy_ids)}
-
-        updated = update_state(transform)
-        approved_now = line_id in updated["approved_ids"]
-        review_model_audio(line, approved_now, updated)
-    saved_audio = has_saved_generated_audio(line, updated)
-    current_audio = current_generated_audio(line, updated)
-    approved_before = saved_audio and line_id in state["approved_ids"]
-    approved_after = saved_audio and approved_now
-    ready_before = current_audio or approved_before
-    ready_after = current_audio or approved_after
-    pending_before = saved_audio and not approved_before
-    pending_after = saved_audio and not approved_after
-    summary_delta = {
-        "approved": int(approved_after) - int(approved_before),
-        "generated": int(ready_after) - int(ready_before),
-        "completed": int(ready_after) - int(ready_before),
-        "to_review": int(pending_after) - int(pending_before),
-        "group_id": line["group_id"],
-    }
-    character_counts = counts_for_lines(LINES_BY_CHARACTER[line["speaker_id"]], updated)
-    return {
-        "approved": approved_now,
-        "speaker_id": line["speaker_id"],
-        "status": line_status(line, updated),
-        "audio_counts": character_counts,
-        "summary_delta": summary_delta,
-    }
-
-
-@app.post("/api/review/bulk")
-def review_lines_bulk(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    track_progress = payload.get("track_progress", False)
-    if not isinstance(track_progress, bool):
-        raise HTTPException(status_code=400, detail="Nieprawidłowy tryb raportowania postępu.")
-    state = state_snapshot()
-    candidate_lines = review_bulk_candidate_lines(payload, state)
-    if track_progress:
-        return JSONResponse(start_review_bulk_job(candidate_lines, state), status_code=202)
-    return perform_bulk_audio_review(candidate_lines, state=state)
-
-
-def review_bulk_candidate_lines(payload: dict[str, Any], state: dict[str, Any]) -> list[dict[str, Any]]:
-    scope = payload.get("scope")
-    if scope == "selected":
-        candidate_ids = set(state["selected_ids"])
-    elif scope == "ids":
-        rawIds = payload.get("line_ids")
-        if not isinstance(rawIds, list) or not rawIds or len(rawIds) > 20000 or any(not isinstance(value, str) or value not in LINE_BY_ID for value in rawIds):
-            raise HTTPException(status_code=400, detail="Lista kwestii do zatwierdzenia jest nieprawidłowa.")
-        candidate_ids = set(rawIds)
-    elif scope == "all":
-        candidate_ids = {line["id"] for line in LINES}
-    elif scope == "speaker":
-        speaker_id = payload.get("speaker_id")
-        if not isinstance(speaker_id, str) or speaker_id not in LINES_BY_CHARACTER:
-            raise HTTPException(status_code=400, detail="Nieprawidłowa postać do zatwierdzenia.")
-        candidate_ids = {line["id"] for line in LINES_BY_CHARACTER[speaker_id]}
-    elif scope == "group":
-        group_id = payload.get("group_id")
-        group_ids = {"companions", "key_npcs", "side_npcs", "minor_npcs"}
-        if not isinstance(group_id, str) or group_id not in group_ids:
-            raise HTTPException(status_code=400, detail="Nieprawidłowa grupa do zatwierdzenia.")
-        candidate_ids = {line["id"] for line in LINES if line["group_id"] == group_id}
-    else:
-        raise HTTPException(status_code=400, detail="Wybierz zaznaczone kwestie, postać albo grupę.")
-
-    if not candidate_ids:
-        raise HTTPException(status_code=400, detail="Nie ma zaznaczonych kwestii do sprawdzenia.")
-    return [LINE_BY_ID[line_id] for line_id in candidate_ids if line_id in LINE_BY_ID]
-
-
-def perform_bulk_audio_review(
-    candidate_lines: list[dict[str, Any]],
-    progress_callback: Callable[[dict[str, Any]], None] | None = None,
-    state: dict[str, Any] | None = None,
-) -> dict[str, int]:
-    candidate_count = len(candidate_lines)
-    candidate_ids = {line["id"] for line in candidate_lines}
-    with JOB_LOCK:
-        current = state_snapshot()
-        if state is not None and current.get("tts_engine", "voxcpm2") != state.get("tts_engine", "voxcpm2"):
-            raise HTTPException(status_code=409, detail="Silnik TTS zmienił się przed rozpoczęciem akceptacji. Odśwież listę i ponów próbę.")
-        before = set(current["approved_ids"])
-        eligible_ids = set()
-        check_interval = max(1, candidate_count // 100)
-        for index, line in enumerate(candidate_lines, start=1):
-            if (
-                line["id"] not in current["approved_ids"]
-                and LINE_JOB_STATUS.get(line["id"]) not in {"queued", "generating"}
-                and has_saved_generated_audio(line, current)
-            ):
-                eligible_ids.add(line["id"])
-            if progress_callback and (index % check_interval == 0 or index == candidate_count):
-                progress_callback({
-                    "phase": "checking", "processed": index, "total": candidate_count,
-                    "eligible_total": len(eligible_ids), "approved": 0, "failed": 0,
-                    "progress": min(30, round(index * 30 / max(1, candidate_count))),
-                })
-
-        eligible_lines = [line for line in candidate_lines if line["id"] in eligible_ids]
-        approve_interval = max(1, len(eligible_lines) // 100)
-        reviewed_ids = set()
-        failed_count = 0
-        for index, line in enumerate(eligible_lines, start=1):
-            try:
-                review_model_audio(line, True, current)
-                reviewed_ids.add(line["id"])
-            except Exception:
-                failed_count += 1
-                LOGGER.exception("Nie udało się zapisać zatwierdzenia audio dla StrRef %s.", line["strref"])
-            if progress_callback and (index % approve_interval == 0 or index == len(eligible_lines)):
-                progress_callback({
-                    "phase": "approving", "processed": index, "total": candidate_count,
-                    "eligible_total": len(eligible_lines), "approved": len(reviewed_ids),
-                    "failed": failed_count,
-                    "progress": min(99, 30 + round(index * 69 / max(1, len(eligible_lines)))),
-                })
-
-        def approve_scope(current_state: dict[str, Any]) -> dict[str, Any]:
-            current_reviewed_ids = {
-                line_id for line_id in reviewed_ids
-                if line_id in LINE_BY_ID and has_saved_generated_audio(LINE_BY_ID[line_id], current_state)
-            }
-            legacy = {
-                line_id for line_id in current_reviewed_ids
-                if legacy_model_audio(LINE_BY_ID[line_id], current_state.get("tts_engine", "voxcpm2"), current_state)
-            }
-            return {
-                **current_state,
-                "approved_ids": sorted(set(current_state["approved_ids"]) | current_reviewed_ids),
-                "legacy_approved_ids": sorted(set(current_state.get("legacy_approved_ids", [])) | legacy),
-            }
-
-        updated = update_state(approve_scope)
-    after = set(updated["approved_ids"])
-    approved_count = len((after - before) & candidate_ids)
-    result = {
-        "approved": approved_count,
-        "skipped": max(0, candidate_count - approved_count - failed_count),
-        "requested": candidate_count,
-    }
-    if failed_count:
-        result["failed"] = failed_count
-    return result
-
-
-def start_review_bulk_job(candidate_lines: list[dict[str, Any]], state: dict[str, Any] | None = None) -> dict[str, str]:
-    operation_id = uuid.uuid4().hex
-    job = {
-        "operation_id": operation_id, "status": "queued", "phase": "checking",
-        "processed": 0, "total": len(candidate_lines), "eligible_total": 0,
-        "approved": 0, "failed": 0, "progress": 0,
-    }
-    with JOB_LOCK:
-        current = state_snapshot()
-        if state is not None and current.get("tts_engine", "voxcpm2") != state.get("tts_engine", "voxcpm2"):
-            raise HTTPException(status_code=409, detail="Silnik TTS zmienił się przed dodaniem akceptacji do kolejki. Odśwież listę i ponów próbę.")
-        generation_state = state or current
-        with REVIEW_BULK_JOBS_LOCK:
-            if any(item["status"] in {"queued", "running"} for item in REVIEW_BULK_JOBS.values()):
-                raise HTTPException(status_code=409, detail="Trwa już zbiorcze zatwierdzanie nagrań.")
-            REVIEW_BULK_JOBS[operation_id] = job
-            terminal_ids = [
-                key for key, item in REVIEW_BULK_JOBS.items()
-                if item["status"] in {"completed", "failed"}
-            ]
-            for old_id in terminal_ids[:-REVIEW_BULK_JOB_HISTORY_LIMIT]:
-                REVIEW_BULK_JOBS.pop(old_id, None)
-    REVIEW_BULK_EXECUTOR.submit(run_review_bulk_job, operation_id, candidate_lines, generation_state)
-    return {"operation_id": operation_id, "status": "queued"}
-
-
-def run_review_bulk_job(operation_id: str, candidate_lines: list[dict[str, Any]], state: dict[str, Any]) -> None:
-    update_review_bulk_job(operation_id, status="running")
-    try:
-        result = perform_bulk_audio_review(
-            candidate_lines,
-            progress_callback=lambda progress: update_review_bulk_job(operation_id, **progress),
-            state=state,
-        )
-    except Exception as error:
-        LOGGER.exception("Zbiorowe zatwierdzanie nagrań nie powiodło się (%s).", operation_id)
-        update_review_bulk_job(operation_id, status="failed", error=str(error))
-        return
-    update_review_bulk_job(
-        operation_id,
-        status="completed",
-        phase="completed",
-        processed=result["requested"],
-        eligible_total=result["approved"] + result.get("failed", 0),
-        approved=result["approved"],
-        failed=result.get("failed", 0),
-        progress=100,
-        result=result,
+_audio_review_service = AudioReviewService(
+    AudioReviewDependencies(
+        line_by_id=lambda: LINE_BY_ID,
+        lines=lambda: LINES,
+        lines_by_character=lambda: LINES_BY_CHARACTER,
+        state_snapshot=lambda: state_snapshot(),
+        update_state=lambda transform: update_state(transform),
+        job_lock=lambda: JOB_LOCK,
+        line_job_status=lambda: LINE_JOB_STATUS,
+        has_saved_audio=lambda line, state: has_saved_generated_audio(line, state),
+        legacy_model_audio=lambda line, engine, state: legacy_model_audio(line, engine, state),
+        review_model_audio=lambda line, approved, state: review_model_audio(line, approved, state),
+        jobs_lock=lambda: REVIEW_BULK_JOBS_LOCK,
+        jobs=lambda: REVIEW_BULK_JOBS,
+        executor=lambda: REVIEW_BULK_EXECUTOR,
+        history_limit=REVIEW_BULK_JOB_HISTORY_LIMIT,
+        logger=LOGGER,
     )
-
-
-def update_review_bulk_job(operation_id: str, **changes: Any) -> None:
-    with REVIEW_BULK_JOBS_LOCK:
-        current = REVIEW_BULK_JOBS.get(operation_id)
-        if current is not None:
-            REVIEW_BULK_JOBS[operation_id] = {**current, **changes}
-
-
-@app.get("/api/review/bulk/{operation_id}")
-def get_review_bulk_job(operation_id: str) -> dict[str, Any]:
-    with REVIEW_BULK_JOBS_LOCK:
-        job = REVIEW_BULK_JOBS.get(operation_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Nie znaleziono zadania zatwierdzania nagrań.")
-    return dict(job)
-
+)
+review_bulk_candidate_lines = _audio_review_service.candidate_lines
+perform_bulk_audio_review = _audio_review_service.perform_bulk_review
+start_review_bulk_job = _audio_review_service.start_bulk_job
+run_review_bulk_job = _audio_review_service.run_bulk_job
+update_review_bulk_job = _audio_review_service.update_job
+_review_bulk_job_snapshot = _audio_review_service.job_snapshot
 
 @app.post("/api/generation")
 def start_generation(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
@@ -17097,143 +14927,6 @@ def get_local_model_catalog() -> dict[str, Any]:
         "cache_root": str(cache_root.resolve()),
         "models_root": str(MODEL_ROOT.resolve()),
     }
-
-
-@app.get("/api/voices/{speaker_id}/drama3-reference-tuning")
-def get_drama3_reference_tuning(speaker_id: str) -> dict[str, float]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(404, "Nie znaleziono postaci.")
-    return normalize_reference_tuning(state_snapshot().get("drama3_reference_tuning", {}).get(speaker_id, {}))
-
-
-@app.put("/api/voices/{speaker_id}/drama3-reference-tuning")
-def save_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, float]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(404, "Nie znaleziono postaci.")
-    try:
-        tuning = normalize_reference_tuning(payload)
-    except ValueError as error:
-        raise HTTPException(400, str(error)) from error
-    update_state(lambda current: {**current, "drama3_reference_tuning": {
-        **current.get("drama3_reference_tuning", {}), speaker_id: tuning}})
-    return tuning
-
-
-@app.get("/api/voices/{speaker_id}/drama3-reference-gender")
-def get_drama3_reference_gender(speaker_id: str) -> dict[str, str]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(404, "Nie znaleziono postaci.")
-    return normalize_reference_gender(state_snapshot().get("drama3_reference_gender", {}).get(speaker_id, {}))
-
-
-@app.put("/api/voices/{speaker_id}/drama3-reference-gender")
-def save_drama3_reference_gender(speaker_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, str]:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(404, "Nie znaleziono postaci.")
-    try:
-        gender = normalize_reference_gender(payload)
-    except ValueError as error:
-        raise HTTPException(400, str(error)) from error
-    update_state(lambda current: {**current, "drama3_reference_gender": {
-        **current.get("drama3_reference_gender", {}), speaker_id: gender}})
-    return gender
-
-
-@app.post("/api/voices/{speaker_id}/drama3-reference-tuning/preview")
-def preview_drama3_reference_tuning(speaker_id: str, payload: dict[str, Any] = Body(...)) -> Response:
-    if not valid_voice_profile_id(speaker_id):
-        raise HTTPException(404, "Nie znaleziono postaci.")
-    if not DRAMA_REFERENCE_PREVIEW_LOCK.acquire(blocking=False):
-        raise HTTPException(409, "Trwa podgląd próbki. Najnowszy podgląd zostanie ponowiony automatycznie.")
-    try:
-        raw_tuning = payload.get("tuning", payload)
-        raw_gender = payload.get("gender", {}) if "tuning" in payload else state_snapshot().get("drama3_reference_gender", {}).get(speaker_id, {})
-        tuning = effective_reference_tuning(raw_tuning, raw_gender)
-        state = state_snapshot()
-        profile, reference, _ = profile_reference(speaker_id, state)
-        if not profile or not reference:
-            raise HTTPException(404, "Brak próbki referencyjnej.")
-        prompt, _ = drama3_reference(speaker_id, profile, state)
-        with synthesis_reference({"kind": "upload"} if prompt else profile, prompt or reference) as path:
-            samples, rate = read_tuned_reference(path, tuning)
-        output = io.BytesIO()
-        sf.write(output, samples, rate, format="WAV", subtype="PCM_16")
-        return Response(output.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
-    except (ValueError, RuntimeError, OSError) as error:
-        raise HTTPException(400, str(error)) from error
-    finally:
-        DRAMA_REFERENCE_PREVIEW_LOCK.release()
-
-
-@app.get("/api/drama3/settings")
-def get_drama3_settings() -> dict[str, Any]:
-    return normalize_drama3_settings(state_snapshot().get("drama3_settings", {}))
-
-
-@app.put("/api/drama3/settings")
-def update_drama3_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    try:
-        settings = normalize_drama3_settings(payload)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    with JOB_LOCK:
-        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()) or not GENERATION_LOCK.acquire(blocking=False):
-            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie syntezy.")
-        try:
-            previous = normalize_drama3_settings(state_snapshot().get("drama3_settings", {}))
-            if settings != previous and isinstance(TTS_MODEL, Drama3Adapter):
-                current_engine = TTS_MODEL.engine_id
-                set_model_status("unloading", engine_id=current_engine)
-                release_tts_model()
-                set_model_status("unloaded", engine_id=current_engine, loaded_at=None, device=None, last_error=None)
-            update_state(lambda current: {**current, "drama3_settings": settings})
-        finally:
-            GENERATION_LOCK.release()
-    return settings
-
-
-def w4a8_resource_settings_response(settings: dict[str, Any]) -> dict[str, Any]:
-    return {
-        **settings,
-        "ram_budget_enforced": False,
-        "ram_budget_message": "Budżet RAM jest celem informacyjnym. Wyłączenie pinowania pozwala systemowi stronicować pamięć, ale cały bank ekspertów nadal jest ładowany do RAM; nie ma twardego limitu ani cache'u RAM.",
-        "disk_cache_enforced": settings["storage_mode"] == "disk_cache",
-        "disk_cache_message": "Tryb dyskowy używa odczytu ekspertów z pliku i ograniczonego cache'u RAM; system może dodatkowo buforować odczyty.",
-        "vram_cache_message": "VRAM określa limit cache ekspertów w runtime, nie całkowity limit użycia GPU.",
-    }
-
-
-@app.get("/api/drama3/w4a8/resources")
-def get_w4a8_resource_settings() -> dict[str, Any]:
-    settings = normalize_w4a8_resource_settings(state_snapshot().get("w4a8_resource_settings", {}))
-    return w4a8_resource_settings_response(settings)
-
-
-@app.put("/api/drama3/w4a8/resources")
-def update_w4a8_resource_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    try:
-        settings = normalize_w4a8_resource_settings(payload)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    with JOB_LOCK:
-        if any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()) or not GENERATION_LOCK.acquire(blocking=False):
-            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie syntezy.")
-        try:
-            current_state = state_snapshot()
-            previous = normalize_w4a8_resource_settings(current_state.get("w4a8_resource_settings", {}))
-            if settings != previous and isinstance(TTS_MODEL, Drama3W4A8Adapter):
-                set_model_status("unloading", engine_id=W4A8_ENGINE_ID)
-                release_tts_model()
-                set_model_status("unloaded", engine_id=W4A8_ENGINE_ID, loaded_at=None, device=None, last_error=None)
-            if settings["storage_mode"] == "disk_cache" or settings["parallel_lines"] > 1:
-                try:
-                    install_w4a8_disk_patch(ROOT)
-                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
-                    raise HTTPException(status_code=409, detail=f"Nie można przygotować rozszerzeń W4A8: {error}") from error
-            update_state(lambda current: {**current, "w4a8_resource_settings": settings})
-        finally:
-            GENERATION_LOCK.release()
-    return w4a8_resource_settings_response(settings)
 
 
 @app.get("/api/local-models/install")
@@ -18713,180 +16406,6 @@ def audio_response(path: Path, media_type: str, request: Request) -> StreamingRe
     return StreamingResponse(chunks(), status_code=status, media_type=media_type, headers=headers)
 
 
-@app.get("/api/media/original/{line_id}")
-def original_audio(line_id: str, request: Request) -> StreamingResponse:
-    line = LINE_BY_ID.get(line_id)
-    if not line or not line["original_audio"]:
-        raise HTTPException(status_code=404, detail="Ta kwestia nie ma oryginalnego nagrania.")
-    path = (MOD_ROOT / line["original_audio"]).resolve()
-    if not path.is_relative_to(MOD_ROOT.resolve()):
-        raise HTTPException(status_code=400, detail="Nieprawidłowa ścieżka audio.")
-    return audio_response(path, "audio/ogg", request)
-
-
-@app.get("/api/audio/model-versions")
-def get_model_versions() -> dict[str, Any]:
-    return {"models": model_audio_catalog()}
-
-
-@app.get("/api/dialogues/{line_id}/model-audio")
-def list_model_audio(line_id: str) -> dict[str, Any]:
-    line = LINE_BY_ID.get(line_id)
-    if not line:
-        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
-    recordings = []
-    state = state_snapshot()
-    for engine, label in TTS_ENGINES.items():
-        record, path = read_model_audio(line, engine)
-        if path:
-            base = model_audio_record_path(line, engine)
-            versions = []
-            for entry in base.parent.glob(base.stem + ".run-*.json"):
-                version = entry.stem.rsplit(".run-", 1)[-1]
-                item, audio = read_model_audio(line, engine, version)
-                if audio:
-                    versions.append({
-                        "version": version, "approved": item.get("approved") is True,
-                        "created_at": item.get("created_at"),
-                        "audio_url": f"/api/dialogues/{line_id}/model-audio/{engine}?version={version}",
-                    })
-            versions.sort(key=lambda item: item.get("created_at") or 0, reverse=True)
-            recordings.append({
-                "engine": engine, "label": label, "approved": record.get("approved") is True,
-                "version": record.get("version"),
-                "versions": versions,
-                "audio_url": f"/api/dialogues/{line_id}/model-audio/{engine}",
-            })
-        elif legacy_model_audio(line, engine, state):
-            recordings.append({
-                "engine": engine, "label": label,
-                "approved": line_id in state.get("legacy_approved_ids", []),
-                "version": None, "versions": [],
-                "audio_url": f"/api/dialogues/{line_id}/model-audio/{engine}",
-            })
-    return {"recordings": recordings}
-
-
-@app.get("/api/dialogues/{line_id}/model-audio/{engine}")
-def play_model_audio(line_id: str, engine: str, request: Request, version: str | None = None) -> StreamingResponse:
-    line = LINE_BY_ID.get(line_id)
-    if not line or engine not in TTS_ENGINES:
-        raise HTTPException(status_code=404, detail="Nie znaleziono nagrania.")
-    _, path = read_model_audio(line, engine, version)
-    if not path and version is None:
-        path = legacy_model_audio(line, engine, state_snapshot())
-    if not path:
-        raise HTTPException(status_code=404, detail="Brak nagrania wybranego modelu.")
-    media_types = {".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg"}
-    return audio_response(path, media_types[path.suffix.lower()], request)
-
-
-@app.delete("/api/dialogues/{line_id}/model-audio/{engine}/versions/{version}")
-def delete_model_audio_version(line_id: str, engine: str, version: str) -> dict[str, Any]:
-    line = LINE_BY_ID.get(line_id)
-    if not line or engine not in TTS_ENGINES or not re.fullmatch(r"[a-f0-9]{32}", version):
-        raise HTTPException(status_code=400, detail="Nieprawidłowa wersja nagrania.")
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie bieżącej operacji.")
-        record, path = read_model_audio(line, engine, version)
-        if not path:
-            raise HTTPException(status_code=404, detail="Nie znaleziono wersji nagrania.")
-        if record.get("approved"):
-            raise HTTPException(status_code=409, detail="Najpierw cofnij zatwierdzenie wersji.")
-        source = state_snapshot().get("package_audio_source", "active")
-        if source != "active" and split_model_source(source) == (engine, version):
-            raise HTTPException(status_code=409, detail="Ta wersja jest wybrana do paczki moda. Zmień źródło przed usunięciem.")
-        base = model_audio_record_path(line, engine)
-        current, _ = read_model_audio(line, engine)
-        if current.get("version") == version:
-            alternatives = []
-            for entry in base.parent.glob(base.stem + ".run-*.json"):
-                other_version = entry.stem.rsplit(".run-", 1)[-1]
-                other, audio = read_model_audio(line, engine, other_version)
-                if other_version != version and audio:
-                    alternatives.append(other)
-            replacement = max(alternatives, key=lambda item: item.get("created_at") or 0) if alternatives else None
-            if replacement:
-                write_model_audio_record(base, replacement)
-            else:
-                base.unlink(missing_ok=True)
-                with PROJECT_AUDIO_STATUS_LOCK:
-                    global MODEL_AUDIO_CATALOG_CACHE, MODEL_AUDIO_CATALOG_REVISION
-                    MODEL_AUDIO_CATALOG_CACHE = None
-                    MODEL_AUDIO_CATALOG_REVISION += 1
-            if state_snapshot().get("tts_engine") == engine:
-                update_state(lambda state: {**state, "approved_ids": sorted(
-                    (set(state["approved_ids"]) | {line_id}) if replacement and replacement.get("approved") else (set(state["approved_ids"]) - {line_id})
-                )})
-        base.with_name(base.stem + ".run-" + version + ".json").unlink()
-        invalidate_project_audio_status_cache({line_id})
-        try:
-            path.unlink()
-        except OSError as error:
-            LOGGER.warning("Nie udało się usunąć osieroconego pliku %s: %s", path, error)
-            return {"deleted": True, "cleanup_warning": "Nie udało się usunąć pliku audio z dysku."}
-    return {"deleted": True}
-
-
-@app.put("/api/dialogues/{line_id}/model-audio/{engine}/review")
-def review_versioned_model_audio(line_id: str, engine: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    line = LINE_BY_ID.get(line_id)
-    version = payload.get("version")
-    approved = payload.get("approved")
-    if not line or engine not in TTS_ENGINES or not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{32}", version) or not isinstance(approved, bool):
-        raise HTTPException(status_code=400, detail="Nieprawidłowa wersja nagrania lub zatwierdzenie.")
-    with JOB_LOCK:
-        if project_jobs_active():
-            raise HTTPException(status_code=409, detail="Poczekaj na zakończenie bieżącej operacji.")
-        record, path = read_model_audio(line, engine, version)
-        if not path:
-            raise HTTPException(status_code=404, detail="Nie znaleziono wersji nagrania.")
-        base = model_audio_record_path(line, engine)
-        updated = {**record, "approved": approved}
-        write_model_audio_record(base.with_name(base.stem + ".run-" + version + ".json"), updated)
-        latest, _ = read_model_audio(line, engine)
-        if latest.get("version") == version:
-            write_model_audio_record(base, updated)
-            if state_snapshot().get("tts_engine") == engine:
-                update_state(lambda current: {**current, "approved_ids": sorted(
-                    (set(current["approved_ids"]) | {line_id}) if approved else (set(current["approved_ids"]) - {line_id})
-                )})
-        invalidate_project_audio_status_cache({line_id})
-    return {"approved": approved, "version": version}
-
-
-@app.get("/api/media/generated/{line_id}")
-def generated_audio(line_id: str, request: Request) -> StreamingResponse:
-    line = LINE_BY_ID.get(line_id)
-    if not line:
-        raise HTTPException(status_code=404, detail="Nie znaleziono kwestii.")
-    path = active_audio(line, state_snapshot())
-    if not path:
-        raise HTTPException(status_code=404, detail="Polskie nagranie nie zostało jeszcze wygenerowane.")
-    media_types = {".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg"}
-    return audio_response(path, media_types.get(path.suffix.lower(), "application/octet-stream"), request)
-
-
-def _read_bounded_quality_audio(path: Path) -> bytes:
-    if path.is_symlink():
-        raise ValueError("Nie można analizować pliku audio będącego dowiązaniem symbolicznym.")
-    with path.open("rb") as source:
-        audio_bytes = source.read(hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES + 1)
-    if len(audio_bytes) > hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES:
-        raise OverflowError("Plik audio przekracza limit 16 MB kontroli jakości.")
-    return audio_bytes
-
-
-def _quality_expected_text(line: dict[str, Any], state: dict[str, Any]) -> str:
-    expected_source_text = package_polish_text(line, state)
-    expected_source_text = OMNIVOICE_TAG_PATTERN.sub(
-        lambda match: " " if match.group(1).strip().lower() in OMNIVOICE_NONVERBAL_TAGS else match.group(0),
-        expected_source_text,
-    )
-    return clean_tts_text(expected_source_text)
-
-
 @app.post("/api/audio/{line_id}/quality-check")
 def check_generated_audio_quality(line_id: str) -> dict[str, Any]:
     line = LINE_BY_ID.get(line_id)
@@ -19057,3 +16576,441 @@ def voice_audio(speaker_id: str, request: Request) -> Response:
     if path.suffix.lower() == ".flac":
         media_type = "audio/flac"
     return audio_response(path, media_type, request)
+
+
+_game_voice_router, _game_voice_handlers = create_game_voice_router(
+    GameVoiceRouterDependencies(
+        game_root=lambda: GAME_ROOT_AT_START,
+        characters=lambda: list(CHARACTER_BY_ID.values()),
+        valid_profile_id=lambda speaker_id: valid_voice_profile_id(speaker_id),
+        asr_runtime=lambda: _asr_runtime(),
+        logger=LOGGER,
+        audio_errors=lambda: game_audio_errors(),
+    )
+)
+app.include_router(_game_voice_router)
+list_game_voices = _game_voice_handlers.list_game_voices
+game_voice_audio = _game_voice_handlers.game_voice_audio
+suggest_game_voice_transcript = _game_voice_handlers.suggest_game_voice_transcript
+_voice_reference_router, _voice_reference_handlers = create_voice_reference_router(
+    VoiceReferenceRouterDependencies(
+        game_root=lambda: GAME_ROOT_AT_START,
+        nameless_profile_id=lambda: NAMELESS_PROFILE_ID,
+        valid_profile_id=lambda speaker_id: valid_voice_profile_id(speaker_id),
+        default_reference=lambda speaker_id, state: default_reference(speaker_id, state),
+        voice_controls_for_speaker=lambda speaker_id, controls: voice_controls_for_speaker(speaker_id, controls),
+        update_state=lambda transform: update_state(transform),
+        audio_errors=lambda: game_audio_errors(),
+    )
+)
+app.include_router(_voice_reference_router)
+activate_game_voice = _voice_reference_handlers.activate_game_voice
+_local_voice_file_router, _local_voice_file_handlers = create_local_voice_file_router(
+    LocalVoiceFileDependencies(
+        voice_directory=lambda: VOICE_DIR,
+        sample_directory=lambda: VOICE_SAMPLE_DIR,
+        voice_samples_lock=lambda: LOCAL_VOICE_IMPORT_LOCK,
+        state_lock=lambda: STATE_LOCK,
+        state_snapshot=lambda: state_snapshot(),
+        update_state=lambda transform: update_state(transform),
+        save_state=lambda state: save_state(state),
+        valid_profile_id=lambda speaker_id: valid_voice_profile_id(speaker_id),
+        character_by_id=lambda: CHARACTER_BY_ID,
+        narrator_profile_id=lambda: NARRATOR_PROFILE_ID,
+        project_default_voice_controls=lambda speaker_id, *args: project_default_voice_controls(speaker_id, *args),
+        voice_controls_for_speaker=lambda speaker_id, controls: voice_controls_for_speaker(speaker_id, controls),
+        audio_response=lambda path, media_type, request: audio_response(path, media_type, request),
+        max_upload_bytes=MAX_UPLOAD_BYTES,
+        max_import_bytes=MAX_LOCAL_VOICE_IMPORT_BYTES,
+        logger=LOGGER,
+    )
+)
+app.include_router(_local_voice_file_router)
+_voice_local_file_owner = _local_voice_file_handlers.owner
+_voice_local_file = _local_voice_file_handlers.path
+_voice_local_filename_key = _local_voice_file_handlers.filename_key
+_voice_local_active_files = _local_voice_file_handlers.active_files
+_voice_local_files = _local_voice_file_handlers.files
+_normalize_local_voice_wav = _local_voice_file_handlers.normalize_wav
+_store_local_voice_sample = _local_voice_file_handlers.store_sample
+_import_local_voice_files = _local_voice_file_handlers._import_local_voice_files
+_profile_reference_router, _profile_reference_handlers = create_profile_reference_router(
+    ProfileReferenceRouterDependencies(
+        valid_profile_id=lambda speaker_id: valid_voice_profile_id(speaker_id),
+        narrator_profile_id=lambda: NARRATOR_PROFILE_ID,
+        state_snapshot=lambda: state_snapshot(),
+        default_reference=lambda speaker_id, *args: default_reference(speaker_id, *args),
+        reference_language=lambda payload, fallback: reference_language(payload, fallback),
+        normalized_voice_controls=lambda payload, fallback: normalized_voice_controls(payload, fallback),
+        voice_controls_for_speaker=lambda speaker_id, controls: voice_controls_for_speaker(speaker_id, controls),
+        line_by_id=lambda line_id: LINE_BY_ID.get(line_id),
+        voice_directory=lambda: VOICE_DIR,
+        local_voice_import_lock=lambda: LOCAL_VOICE_IMPORT_LOCK,
+        voice_local_file=lambda filename: _voice_local_file(filename),
+        profile_reference=lambda speaker_id, state: profile_reference(speaker_id, state),
+        update_state=lambda transform: update_state(transform),
+        voice_profile_view=lambda speaker_id, **kwargs: voice_profile_view(speaker_id, **kwargs),
+    )
+)
+app.include_router(_profile_reference_router)
+set_voice_reference = _profile_reference_handlers.set_voice_reference
+confirm_voice_reference = _profile_reference_handlers.confirm_voice_reference
+reset_voice_reference = _profile_reference_handlers.reset_voice_reference
+_voice_sample_router, _voice_sample_handlers = create_voice_sample_router(
+    VoiceSampleRouterDependencies(
+        valid_profile_id=lambda speaker_id: valid_voice_profile_id(speaker_id),
+        local_voice_import_lock=lambda: LOCAL_VOICE_IMPORT_LOCK,
+        state_snapshot=lambda: state_snapshot(),
+        confirmed_sample_transcript=lambda sample: confirmed_voice_sample_transcript(sample),
+        sample_directory=lambda: VOICE_SAMPLE_DIR,
+        voice_directory=lambda: VOICE_DIR,
+        default_reference=lambda speaker_id, *args: default_reference(speaker_id, *args),
+        project_default_voice_controls=lambda speaker_id, *args: project_default_voice_controls(speaker_id, *args),
+        voice_controls_for_speaker=lambda speaker_id, controls: voice_controls_for_speaker(speaker_id, controls),
+        update_state=lambda transform: update_state(transform),
+        voice_profile_view=lambda speaker_id: voice_profile_view(speaker_id),
+        audio_response=lambda path, media_type, request: audio_response(path, media_type, request),
+        narrator_profile_id=lambda: NARRATOR_PROFILE_ID,
+        speaker_name=lambda speaker_id: (
+            "Narrator" if speaker_id == NARRATOR_PROFILE_ID
+            else CHARACTER_BY_ID.get(speaker_id, {}).get("speaker_name", speaker_id)
+        ),
+        logger=LOGGER,
+    )
+)
+app.include_router(_voice_sample_router)
+activate_voice_sample = _voice_sample_handlers.activate_voice_sample
+assign_voice_sample = _voice_sample_handlers.assign_voice_sample
+delete_voice_sample = _voice_sample_handlers.delete_voice_sample
+voice_sample_audio = _voice_sample_handlers.voice_sample_audio
+_dialogue_router, _dialogue_handlers = create_dialogue_router(
+    DialogueRouterDependencies(
+        state_snapshot=lambda: dialogue_state_snapshot(),
+        excluded_strrefs=lambda state, replacements: excluded_strrefs(state, replacements),
+        query_dependencies=lambda: _dialogue_query_dependencies(),
+        query_dialogues=lambda **kwargs: query_dialogues(**kwargs),
+        model_audio_storage_root=lambda: model_audio_storage_root(),
+        read_model_audio=lambda line, engine, **kwargs: read_model_audio(line, engine, **kwargs),
+        hybrid_record_items=lambda state: _hybrid_record_items(state),
+        line_view=lambda *args: line_view(*args),
+    )
+)
+app.include_router(_dialogue_router)
+dialogues = _dialogue_handlers.dialogues
+_character_router, _character_handlers = create_character_router(
+    CharacterRouterDependencies(
+        characters_data=lambda: _characters_data(),
+        character_roster_data=lambda: _characters_roster_data(),
+        stream_progress_response=lambda request, builder, operation: _stream_progress_response(request, builder, operation),
+        game_root=lambda: GAME_ROOT_AT_START,
+        characters=lambda: list(CHARACTER_BY_ID.values()),
+        voice_assignments=lambda root, characters: game_voice_mapping.assignments(root, characters),
+        logger=LOGGER,
+    )
+)
+app.include_router(_character_router)
+characters = _character_handlers.characters
+character_localized_names = _character_handlers.character_localized_names
+character_roster = _character_handlers.character_roster
+character_roster_with_progress = _character_handlers.character_roster_with_progress
+characters_with_progress = _character_handlers.characters_with_progress
+
+
+def _set_pending_game_root(path: Path) -> None:
+    global PENDING_GAME_ROOT
+    PENDING_GAME_ROOT = path
+
+
+def _set_pending_models_root(path: Path) -> None:
+    global PENDING_MODELS_ROOT
+    PENDING_MODELS_ROOT = path
+
+
+def _validated_models_root_for_api(raw_path: Any) -> Path:
+    try:
+        return validate_models_root_directory(raw_path, ROOT)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+_location_router, _location_handlers = create_location_router(
+    LocationRouterDependencies(
+        job_lock=lambda: JOB_LOCK,
+        project_jobs_active=lambda: project_jobs_active(),
+        model_install_active=lambda: LOCAL_MODEL_INSTALL_MANAGER.snapshot().get("status") in ACTIVE_INSTALL_STATES,
+        game_root=lambda: GAME_ROOT_AT_START,
+        pending_game_root=lambda: PENDING_GAME_ROOT,
+        set_pending_game_root=lambda path: _set_pending_game_root(path),
+        game_language=lambda: str(CONFIG.get("game", {}).get("language", "pl_PL")),
+        validate_game_root=lambda raw_path: validated_game_root(raw_path),
+        write_game_root=lambda path: write_local_game_root(path),
+        model_root=lambda: MODEL_ROOT,
+        pending_models_root=lambda: PENDING_MODELS_ROOT,
+        set_pending_models_root=lambda path: _set_pending_models_root(path),
+        validate_models_root=lambda raw_path: _validated_models_root_for_api(raw_path),
+        write_models_root=lambda path: write_local_models_root(path),
+    )
+)
+app.include_router(_location_router)
+get_game_location = _location_handlers.get_game_location
+validate_game_location = _location_handlers.validate_game_location
+save_game_location = _location_handlers.save_game_location
+get_models_location = _location_handlers.get_models_location
+validate_models_location = _location_handlers.validate_models_location
+save_models_location = _location_handlers.save_models_location
+_pronunciation_router, _pronunciation_handlers = create_pronunciation_router(
+    PronunciationRouterDependencies(
+        lexicon_lookup=lambda term: polish_lexicon.lookup(term),
+        lexicon_source=polish_lexicon.SOURCE_URL,
+        lexicon_license=polish_lexicon.LICENSE,
+        state_snapshot=lambda: state_snapshot(),
+        update_state=lambda transform: update_state(transform),
+        job_lock=lambda: JOB_LOCK,
+        valid_profile_id=lambda speaker_id: valid_voice_profile_id(speaker_id),
+        narrator_profile_id=lambda: NARRATOR_PROFILE_ID,
+        pronunciation_preview=lambda line_id: pronunciation_preview(line_id),
+        strip_inline_voice_styles=lambda text: strip_inline_voice_styles(text),
+        speech_text_for_speaker=lambda text, speaker_id, state: speech_text_for_speaker(text, speaker_id, state),
+        clean_target_tts_text=lambda text: clean_target_tts_text(text),
+    )
+)
+app.include_router(_pronunciation_router)
+lookup_polish_lexicon = _pronunciation_handlers.lookup_lexicon
+list_pronunciation_rules = _pronunciation_handlers.list_rules
+create_pronunciation_rule = _pronunciation_handlers.create_rule
+delete_pronunciation_rule = _pronunciation_handlers.delete_rule
+get_tts_text_preview = _pronunciation_handlers.get_tts_preview
+preview_pronunciation_text = _pronunciation_handlers.preview_text
+
+
+def _read_bounded_quality_audio(path: Path) -> bytes:
+    if path.is_symlink():
+        raise ValueError("Nie można analizować pliku audio będącego dowiązaniem symbolicznym.")
+    with path.open("rb") as source:
+        audio_bytes = source.read(hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES + 1)
+    if len(audio_bytes) > hybrid_dubbing.MAX_SOURCE_AUDIO_BYTES:
+        raise OverflowError("Plik audio przekracza limit 16 MB kontroli jakości.")
+    return audio_bytes
+
+
+def _quality_expected_text(line: dict[str, Any], state: dict[str, Any]) -> str:
+    expected_source_text = package_polish_text(line, state)
+    expected_source_text = OMNIVOICE_TAG_PATTERN.sub(
+        lambda match: " " if match.group(1).strip().lower() in OMNIVOICE_NONVERBAL_TAGS else match.group(0),
+        expected_source_text,
+    )
+    return clean_tts_text(expected_source_text)
+
+
+def _is_audio_conversion_active() -> bool:
+    with AUDIO_CONVERSION_LOCK:
+        return any(job["state"] in ACTIVE_GENERATION_STATES for job in AUDIO_CONVERSION_JOBS.values())
+
+
+_model_audio_router, _model_audio_handlers = create_model_audio_router(
+    ModelAudioDependencies(
+        line_by_id=lambda: LINE_BY_ID,
+        mod_root=lambda: MOD_ROOT,
+        model_audio_catalog=lambda: model_audio_catalog(),
+        engines=lambda: TTS_ENGINES,
+        read_model_audio=lambda *args: read_model_audio(*args),
+        model_audio_record_path=lambda line, engine: model_audio_record_path(line, engine),
+        legacy_model_audio=lambda line, engine, state: legacy_model_audio(line, engine, state),
+        state_snapshot=lambda: state_snapshot(),
+        job_lock=lambda: JOB_LOCK,
+        project_jobs_active=lambda: project_jobs_active(),
+        split_model_source=lambda source: split_model_source(source),
+        write_model_audio_record=lambda path, record: write_model_audio_record(path, record),
+        invalidate_model_audio_catalog=lambda: invalidate_model_audio_catalog(),
+        invalidate_project_audio_status=lambda line_ids: invalidate_project_audio_status_cache(line_ids),
+        update_state=lambda transform: update_state(transform),
+        active_audio=lambda line, state: active_audio(line, state),
+        audio_response=lambda path, media_type, request: audio_response(path, media_type, request),
+        logger=LOGGER,
+    )
+)
+app.include_router(_model_audio_router)
+original_audio = _model_audio_handlers.original_audio
+get_model_versions = _model_audio_handlers.get_model_versions
+list_model_audio = _model_audio_handlers.list_model_audio
+play_model_audio = _model_audio_handlers.play_model_audio
+delete_model_audio_version = _model_audio_handlers.delete_model_audio_version
+review_versioned_model_audio = _model_audio_handlers.review_versioned_model_audio
+generated_audio = _model_audio_handlers.generated_audio
+_project_settings_router, _project_settings_handlers = create_project_settings_router(
+    ProjectSettingsDependencies(
+        state_snapshot=lambda: state_snapshot(),
+        update_state=lambda transform: update_state(transform),
+        job_lock=lambda: JOB_LOCK,
+        project_jobs_active=lambda: project_jobs_active(),
+        audio_conversion_active=lambda: _is_audio_conversion_active(),
+        generation_active=lambda: any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()),
+        generation_lock=lambda: GENERATION_LOCK,
+        normalize_audio_output_profile=lambda payload: normalize_audio_output_profile(payload),
+        default_audio_output_profile=DEFAULT_AUDIO_OUTPUT_PROFILE,
+        default_global_inference_steps=DEFAULT_GLOBAL_INFERENCE_STEPS,
+        voice_quality_version=VOICE_QUALITY_VERSION,
+        normalized_voice_controls=lambda payload, fallback: normalized_voice_controls(payload, fallback),
+    )
+)
+app.include_router(_project_settings_router)
+get_project_voice_quality = _project_settings_handlers.get_voice_quality
+get_audio_output_settings = _project_settings_handlers.get_audio_output_settings
+audio_conversion_active = _project_settings_handlers.audio_output_conversion_active
+set_audio_output_settings = _project_settings_handlers.set_audio_output_settings
+audio_output_settings = _project_settings_handlers.get_audio_output_settings
+update_audio_output_settings = _project_settings_handlers.set_audio_output_settings
+set_project_voice_quality = _project_settings_handlers.set_voice_quality
+set_project_polish_articulation = _project_settings_handlers.set_polish_articulation
+
+_selection_router, _selection_handlers = create_selection_router(
+    SelectionDependencies(
+        characters=lambda: CHARACTER_BY_ID,
+        lines=lambda: LINES,
+        lines_by_character=lambda: LINES_BY_CHARACTER,
+        line_by_id=lambda: LINE_BY_ID,
+        canonical_lines=lambda speaker_id: canonical_character_lines(speaker_id),
+        line_selectable=lambda line, state: line_is_selectable_for_package(line, state),
+        has_saved_audio=lambda line, state: has_saved_generated_audio(line, state),
+        update_state=lambda transform: update_state(transform),
+        state_snapshot=lambda: dialogue_state_snapshot(),
+        query_dialogues=lambda **kwargs: query_dialogues(**kwargs),
+        query_dependencies=lambda: _dialogue_query_dependencies(),
+        excluded_strrefs=lambda state, replacements: excluded_strrefs(state, replacements),
+        original_sounds=lambda: ORIGINAL_SOUNDS,
+        line_voice_structure=lambda line, state: line_voice_structure(line, state),
+        effective_polish_text=lambda line, state: effective_polish_text(line, state),
+        has_polish_text=lambda text: has_polish_text(text),
+        is_silent_strref=lambda line, state: is_silent_strref(line, state),
+    )
+)
+app.include_router(_selection_router)
+update_selection = _selection_handlers.update_selection
+select_filtered_dialogues = _selection_handlers.select_filtered_dialogues
+select_dialogues_without_audio = _selection_handlers.select_dialogues_without_audio
+clear_selection = _selection_handlers.clear_selection
+_review_router, _review_handlers = create_review_router(
+    ReviewDependencies(
+        line_by_id=lambda: LINE_BY_ID,
+        lines_by_character=lambda: LINES_BY_CHARACTER,
+        job_status=lambda: LINE_JOB_STATUS,
+        job_lock=lambda: JOB_LOCK,
+        state_snapshot=lambda: state_snapshot(),
+        has_saved_audio=lambda line, state: has_saved_generated_audio(line, state),
+        legacy_model_audio=lambda line, engine, state: legacy_model_audio(line, engine, state),
+        update_state=lambda transform: update_state(transform),
+        review_model_audio=lambda line, approved, state: review_model_audio(line, approved, state),
+        current_audio=lambda line, state: current_generated_audio(line, state),
+        counts_for_lines=lambda lines, state: counts_for_lines(lines, state),
+        line_status=lambda line, state: line_status(line, state),
+        review_candidates=lambda payload, state: review_bulk_candidate_lines(payload, state),
+        start_bulk_job=lambda lines, state: start_review_bulk_job(lines, state),
+        perform_bulk_review=lambda lines, **kwargs: perform_bulk_audio_review(lines, **kwargs),
+        bulk_job=lambda operation_id: _review_bulk_job_snapshot(operation_id),
+    )
+)
+app.include_router(_review_router)
+review_line = _review_handlers.review_line
+review_lines_bulk = _review_handlers.review_lines_bulk
+get_review_bulk_job = _review_handlers.get_bulk_job
+
+_dialogue_edit_router, _dialogue_edit_handlers = create_dialogue_edit_router(
+    DialogueEditDependencies(
+        line_by_id=lambda: LINE_BY_ID,
+        lines=lambda: LINES,
+        state_snapshot=lambda: state_snapshot(),
+        job_lock=lambda: JOB_LOCK,
+        project_jobs_active=lambda: project_jobs_active(),
+        original_sounds=lambda: ORIGINAL_SOUNDS,
+        project_excluded_strrefs=PROJECT_EXCLUDED_STRREFS,
+        has_polish_text=lambda text: has_polish_text(text),
+        parse_inline_voice_styles=lambda text: parse_inline_voice_styles(text),
+        validated_dubbing_filters=lambda payload: validated_dubbing_bulk_filters(payload, CHARACTER_BY_ID),
+        filtered_dubbing_lines=lambda filters, state, replacements: filtered_original_dubbing_lines(filters, state, replacements, line_count=len(LINES), original_strrefs=ORIGINAL_SOUNDS, query_dialogues=lambda **kwargs: query_dialogues(**kwargs), query_dependencies=lambda: _dialogue_query_dependencies(), excluded_strrefs=lambda current, values: excluded_strrefs(current, values)),
+        voice_segments=lambda line, text: line_voice_segments(line, text),
+        effective_text=lambda line, state: effective_polish_text(line, state),
+        text_hash=lambda text: text_hash(text),
+        update_state=lambda transform: update_state(transform),
+        line_view=lambda line, state: line_view(line, state),
+        acting_intents=ACTING_INTENTS,
+        acting_deliveries=ACTING_DELIVERIES,
+        max_instruction=MAX_ACTING_INSTRUCTION,
+        narrator_profile_id=NARRATOR_PROFILE_ID,
+    )
+)
+app.include_router(_dialogue_edit_router)
+update_acting_direction = _dialogue_edit_handlers.update_acting_direction
+update_translation = _dialogue_edit_handlers.update_translation
+set_dialogue_dubbing_protection = _dialogue_edit_handlers.set_dubbing_protection
+_sigil_router, _sigil_handlers = create_sigil_router(
+    SigilDependencies(
+        lines=lambda: LINES,
+        original_strrefs=lambda: set(ORIGINAL_SOUNDS),
+        state_snapshot=lambda: state_snapshot(),
+        update_state=lambda transform: update_state(transform),
+        job_lock=lambda: JOB_LOCK,
+        project_jobs_active=lambda: project_jobs_active(),
+    )
+)
+app.include_router(_sigil_router)
+set_sigil_dubbing_protection = _sigil_handlers.set_dubbing_protection
+
+_nameless_read_router, _nameless_read_handlers = create_nameless_read_router(
+    NamelessReadDependencies(
+        filtered_responses=lambda *args, **kwargs: filtered_nameless_responses(*args, **kwargs),
+        audio_file_entries=lambda strref, version: nameless_audio_file_entries(strref, version),
+        state_snapshot=lambda: state_snapshot(),
+        response_is_eligible=lambda row, state: nameless_response_is_eligible(row, state),
+        ogg_is_current=lambda path: nameless_ogg_is_current(path),
+        record_path=lambda strref, version: safe_nameless_record_path(strref, version),
+        samples=lambda root: player_responses.nameless_samples(root),
+        game_root=lambda: GAME_ROOT_AT_START,
+        summary=lambda: _nameless_summary(),
+    )
+)
+app.include_router(_nameless_read_router)
+list_nameless_responses = _nameless_read_handlers.list_responses
+get_nameless_response = _nameless_read_handlers.get_response
+list_selectable_nameless_refs = _nameless_read_handlers.list_selectable_refs
+list_filtered_nameless_audio_files = _nameless_read_handlers.list_audio_files
+list_nameless_samples = _nameless_read_handlers.list_samples
+nameless_summary = _nameless_read_handlers.get_summary
+_drama_settings_router, _drama_settings_handlers = create_drama_settings_router(
+    DramaSettingsDependencies(
+        valid_profile_id=lambda speaker_id: valid_voice_profile_id(speaker_id),
+        state_snapshot=lambda: state_snapshot(),
+        update_state=lambda transform: update_state(transform),
+        normalize_reference_tuning=lambda payload: normalize_reference_tuning(payload),
+        normalize_reference_gender=lambda payload: normalize_reference_gender(payload),
+        effective_reference_tuning=lambda tuning, gender: effective_reference_tuning(tuning, gender),
+        preview_lock=lambda: DRAMA_REFERENCE_PREVIEW_LOCK,
+        profile_reference=lambda speaker_id, state: profile_reference(speaker_id, state),
+        drama3_reference=lambda speaker_id, profile, state: drama3_reference(speaker_id, profile, state),
+        synthesis_reference=lambda profile, path: synthesis_reference(profile, path),
+        read_tuned_reference=lambda path, tuning: read_tuned_reference(path, tuning),
+        normalize_drama3_settings=lambda value: normalize_drama3_settings(value),
+        normalize_w4a8_resource_settings=lambda value: normalize_w4a8_resource_settings(value),
+        job_lock=lambda: JOB_LOCK,
+        generation_active=lambda: any(job["state"] in ACTIVE_GENERATION_STATES for job in JOBS.values()),
+        generation_lock=lambda: GENERATION_LOCK,
+        current_model=lambda: TTS_MODEL,
+        drama3_adapter_type=Drama3Adapter,
+        w4a8_adapter_type=Drama3W4A8Adapter,
+        w4a8_engine_id=W4A8_ENGINE_ID,
+        set_model_status=lambda status, **values: set_model_status(status, **values),
+        release_model=lambda: release_tts_model(),
+        install_w4a8_disk_patch=lambda root: install_w4a8_disk_patch(root),
+        project_root=ROOT,
+    )
+)
+app.include_router(_drama_settings_router)
+get_drama3_reference_tuning = _drama_settings_handlers.get_reference_tuning
+save_drama3_reference_tuning = _drama_settings_handlers.save_reference_tuning
+get_drama3_reference_gender = _drama_settings_handlers.get_reference_gender
+save_drama3_reference_gender = _drama_settings_handlers.save_reference_gender
+preview_drama3_reference_tuning = _drama_settings_handlers.preview_reference_tuning
+get_drama3_settings = _drama_settings_handlers.get_drama3_settings
+update_drama3_settings = _drama_settings_handlers.update_drama3_settings
+w4a8_resource_settings_response = _drama_settings_handlers.w4a8_resource_settings_response
+get_w4a8_resource_settings = _drama_settings_handlers.get_w4a8_resource_settings
+update_w4a8_resource_settings = _drama_settings_handlers.update_w4a8_resource_settings

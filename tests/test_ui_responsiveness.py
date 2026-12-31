@@ -2728,6 +2728,41 @@ def test_sigil_bulk_generation_shows_each_skipped_entry_reason():
         browser.close()
 
 
+def test_sigil_catalog_has_one_counted_generator_with_explicit_route():
+    with playwright.sync_playwright() as runtime:
+        browser, page = open_studio(runtime)
+        page.evaluate("""() => {
+            window.sigilRouteRequest = null;
+            ui.sigilCatalogSelectedRefs = [4140,4141];
+            ui.sigilCatalogSelectedLineIds = ['line-a'];
+            ui.sigilCatalogSelectedNamelessRefs = [];
+            ui.sigilCatalogLoaded = true;
+            ui.sigilCatalogItems = [];
+            ui.sigilCatalogTotal = 0;
+            ui.sigilCatalogPages = 1;
+            ui.dialogueSource = 'sigil';
+            byId('sigilCatalogView').hidden = false;
+            api = async (path, options) => {
+                window.sigilRouteRequest = {path,body:JSON.parse(options.body)};
+                return {job_id:'sigil-route-job',total:2,kind:'sigil_revoiced_batch'};
+            };
+            byId('sigilCatalogGenerationRoute').value = 'en2';
+            byId('sigilCatalogGenerationRoute').dispatchEvent(new Event('change', {bubbles:true}));
+            byId('sigilCatalogGenerateActiveSelected').click();
+        }""")
+        page.wait_for_function("window.sigilRouteRequest !== null")
+        assert page.evaluate("window.sigilRouteRequest") == {
+            "path":"/api/sigil/revoiced/polish-audio/bulk",
+            "body":{"strrefs":[4140,4141],"overrides":{}},
+        }
+        assert page.locator("#sigilCatalogGenerateActiveSelected").inner_text() == "Generuj zaznaczone (2)"
+        assert page.locator("#sigilCatalogView #sigilCatalogGenerateActiveSelected").is_visible()
+        assert page.locator(".sigil-catalog-secondary-actions").evaluate("element => element.open") is False
+        assert page.locator(".sigil-catalog-secondary-actions:not([open]) #sigilCatalogGenerateSelected").count() == 1
+        assert page.locator(".sigil-catalog-secondary-actions:not([open]) #sigilCatalogGenerateContentSelected").count() == 1
+        browser.close()
+
+
 def test_sigil_en2_bulk_generation_keeps_cross_page_selection_and_editor_override():
     with playwright.sync_playwright() as runtime:
         browser, page = open_studio(runtime)
@@ -2878,11 +2913,11 @@ def test_sigil_en2_bulk_approval_uses_selected_strrefs_and_refreshes_counts():
         browser.close()
 
 
-def test_sigil_en2_missing_audio_shortcuts_select_page_and_all_filtered_results():
+def test_sigil_missing_polish_audio_shortcuts_select_page_and_all_filtered_results():
     with playwright.sync_playwright() as runtime:
         browser, page = open_studio(runtime)
         page.evaluate("""() => {
-            window.sigilMissingEn2Queries = [];
+            window.sigilMissingPolishQueries = [];
             ui.sigilCatalogLoaded = true;
             ui.sigilCatalogSelectedRefs = [4144];
             ui.sigilCatalogSelectedLineIds = ['project-existing'];
@@ -2894,16 +2929,34 @@ def test_sigil_en2_missing_audio_shortcuts_select_page_and_all_filtered_results(
             ];
             window.renderSigilCatalog = () => {};
             api = async (path) => {
-                window.sigilMissingEn2Queries.push(path);
+                window.sigilMissingPolishQueries.push(path);
                 return {strrefs:[4140,4143],line_ids:['project-linked'],nameless_refs:[4146]};
             };
-            byId('sigilCatalogSelectMissingRevoicedPage').click();
-            byId('sigilCatalogSelectAllMissingRevoiced').click();
+            byId('sigilCatalogSelectMissingPolishPage').click();
         }""")
-        page.wait_for_function("window.sigilMissingEn2Queries.length === 1")
-        assert page.evaluate("ui.sigilCatalogSelectedRefs") == [4140,4143,4144]
+        page.wait_for_function("window.sigilMissingPolishQueries.length === 1")
+        assert page.evaluate("ui.sigilCatalogSelectedRefs") == [4140,4144]
         assert page.evaluate("ui.sigilCatalogSelectedLineIds") == ['project-existing']
         assert page.evaluate("ui.sigilCatalogSelectedNamelessRefs") == [4145]
-        query = page.evaluate("new URL(window.sigilMissingEn2Queries[0], location.href).searchParams.get('revoiced_audio')")
-        assert query == "missing_audio"
+        page.evaluate("byId('sigilCatalogSelectAllMissingPolish').click()")
+        page.wait_for_function("window.sigilMissingPolishQueries.length === 2")
+        assert page.evaluate("ui.sigilCatalogSelectedRefs") == [4140,4143,4144]
+        assert page.evaluate("ui.sigilCatalogSelectedLineIds") == ['project-existing','project-linked']
+        assert page.evaluate("ui.sigilCatalogSelectedNamelessRefs") == [4145,4146]
+        queries = page.evaluate("window.sigilMissingPolishQueries.map((path) => { const params = new URL(path, location.href).searchParams; return {polishAudio:params.get('polish_audio'),revoicedAudio:params.get('revoiced_audio')}; })")
+        assert all(query == {"polishAudio":"missing_audio","revoicedAudio":None} for query in queries)
+        browser.close()
+
+
+def test_sigil_polish_audio_preview_is_visible_for_shared_en_and_en2_source():
+    with playwright.sync_playwright() as runtime:
+        browser, page = open_studio(runtime)
+        preview = page.evaluate("""() => renderSigilRevoicedManagement({
+            strref:4147,
+            sources:{en:[{resref:'EN4147'}],en2:[{resref:'EN24147'}]},
+            revoiced_polish_audio:[{id:'sample-1',speaker_id:'narrator',approved:true,audio_url:'/audio.wav'}],
+        })""")
+        assert "POLSKIE AUDIO" in preview
+        assert "POLSKIE EN2" not in preview
+        assert "Generuj polskie audio" not in preview
         browser.close()

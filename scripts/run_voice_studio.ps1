@@ -48,6 +48,28 @@ if (-not (Test-Path $python)) {
     throw "Brak środowiska .venv-voices. Najpierw przygotuj je według README.md."
 }
 
+$nativeBinary = Join-Path $projectRoot "rust\pst_game_resources\target\release\pst-game-resources.exe"
+$nativeManifest = Join-Path $projectRoot "rust\pst_game_resources\Cargo.toml"
+$nativeSources = Get-ChildItem (Join-Path $projectRoot "rust\pst_game_resources\src") -File -Filter "*.rs"
+$nativeNeedsBuild = -not (Test-Path -LiteralPath $nativeBinary -PathType Leaf)
+if (-not $nativeNeedsBuild) {
+    $binaryTime = (Get-Item -LiteralPath $nativeBinary).LastWriteTimeUtc
+    $nativeNeedsBuild = (Get-Item -LiteralPath $nativeManifest).LastWriteTimeUtc -gt $binaryTime
+    if (-not $nativeNeedsBuild) {
+        $nativeNeedsBuild = [bool]($nativeSources | Where-Object { $_.LastWriteTimeUtc -gt $binaryTime } | Select-Object -First 1)
+    }
+}
+if ($nativeNeedsBuild -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    try {
+        & (Join-Path $PSScriptRoot "build_pst_game_resources.ps1")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Parser Rust nie został zbudowany. Aplikacja użyje parsera Python."
+        }
+    } catch {
+        Write-Warning "Parser Rust nie został zbudowany: $_ Aplikacja użyje parsera Python."
+    }
+}
+
 $modelsRoot = & $python -c 'from scripts.build_dialogue_manifest import ROOT, load_config; from app.model_storage import resolve_models_root; config, configDir = load_config(); print(resolve_models_root(ROOT, config, configDir))'
 if ($LASTEXITCODE -ne 0 -or -not $modelsRoot) {
     throw "Nie udało się ustalić katalogu modeli z config\local.toml."

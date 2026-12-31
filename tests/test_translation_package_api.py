@@ -805,6 +805,7 @@ def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_pat
     launcher = tmp_path / "PST_Voices_Launcher.exe"
     launcher.write_bytes(b"LAUNCHER TEST EXECUTABLE")
     monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
+    monkeypatch.setattr(server, "sigil_catalog_read_aloud_candidate_refs", lambda *_args: set())
     monkeypatch.setattr(server, "GENERATED_DIR", audio_root)
     monkeypatch.setattr(server, "PACKAGE_DIR", package_root)
     monkeypatch.setattr(server, "PACKAGE_JOBS", {})

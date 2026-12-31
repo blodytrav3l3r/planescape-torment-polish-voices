@@ -5,6 +5,7 @@ from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 
+from app.game_resources import run_native
 from app.game_voices import LANG, _records, _resources
 
 CRE = 1009
@@ -83,6 +84,18 @@ def _restored_dialogue_sounds(root: Path, talk: bytes, count: int, voices: set[s
 
 
 def _links(root: Path, voices: set[str]):
+    native = run_native("voice-links", root)
+    if native is not None:
+        if not isinstance(native, list) or any(
+            not isinstance(item, list)
+            or len(item) != 3
+            or any(not isinstance(value, str) for value in item)
+            for item in native
+        ):
+            raise RuntimeError("Parser Rust zwrócił nieprawidłowe przypisania głosów do postaci.")
+        yield from ((voice, actor, evidence) for voice, actor, evidence in native)
+        return
+
     talk = (root / LANG / "dialog.tlk").read_bytes()
     if len(talk) < 18 or talk[:8] != b"TLK V1  ":
         raise ValueError("Niepoprawny polski dialog.tlk.")

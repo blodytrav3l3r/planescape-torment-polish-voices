@@ -4,12 +4,32 @@ import re
 import struct
 from pathlib import Path
 
+from app.game_resources import run_native
 from app.game_voices import ARCHIVE, LANG, _read_clip, _records, _resources
 
 REFERENCE_LOCALES = ("en_US", "fr_FR", "de_DE")
 
 
 def _sound_index(path: Path) -> tuple[int, dict[int, str]]:
+    try:
+        native = run_native("tlk-sounds", path.parents[2], path.parent.name)
+    except RuntimeError as error:
+        raise ValueError(f"Nieprawidłowy plik dialog.tlk ({path.parent.name}).") from error
+    if native is not None:
+        if (
+            not isinstance(native, dict)
+            or isinstance(native.get("count"), bool)
+            or not isinstance(native.get("count"), int)
+            or not isinstance(native.get("links"), dict)
+        ):
+            raise RuntimeError("Parser Rust zwrócił nieprawidłowy indeks dźwięków TLK.")
+        links: dict[int, str] = {}
+        for reference, resref in native["links"].items():
+            if not isinstance(reference, str) or not reference.isdecimal() or not isinstance(resref, str):
+                raise RuntimeError("Parser Rust zwrócił nieprawidłowe przypisanie dźwięku TLK.")
+            links[int(reference)] = resref
+        return native["count"], links
+
     data = path.read_bytes()
     if len(data) < 18 or data[:8] != b"TLK V1  ":
         raise ValueError(f"Nieprawidłowy plik dialog.tlk ({path.parent.name}).")

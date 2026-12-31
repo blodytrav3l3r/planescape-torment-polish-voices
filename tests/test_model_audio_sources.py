@@ -6,11 +6,19 @@ import pytest
 from app import server
 
 
+def _empty_nameless_readiness(*_args, **_kwargs):
+    return {
+        "total": 0, "included": 0, "missing_audio": 0, "missing_audio_strrefs": [],
+        "ready": True, "blockers": [],
+    }
+
+
 def test_legacy_library_is_counted_and_packaged_for_its_assigned_engine(monkeypatch, tmp_path):
     line = server.LINE_BY_ID["dakkon-audio"]
     monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
     monkeypatch.setattr(server, "LINES", [line])
     monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
+    monkeypatch.setattr(server, "nameless_package_readiness", _empty_nameless_readiness)
     monkeypatch.setattr(server, "STATE", {
         **server.state_snapshot(), "tts_engine": "drama3-q3",
         "legacy_audio_engine": "voxcpm2", "approved_ids": [],
@@ -46,6 +54,7 @@ def test_package_requires_audio_from_selected_model(monkeypatch, tmp_path):
     line = server.LINE_BY_ID["dakkon-audio"]
     monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
     monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
+    monkeypatch.setattr(server, "nameless_package_readiness", _empty_nameless_readiness)
     path = server.generated_path(line)
     path.parent.mkdir(parents=True)
     path.write_bytes(b"legacy audio")
@@ -80,6 +89,8 @@ def test_selected_model_archive_survives_other_model_and_exports(monkeypatch, tm
         assert response.status_code == 200, response.text
 
     monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
+    monkeypatch.setattr(server, "nameless_package_readiness", _empty_nameless_readiness)
+    monkeypatch.setattr(server, "sigil_catalog_read_aloud_candidate_refs", lambda *_args: set())
     monkeypatch.setattr(server, "package_nameless_selection", lambda state: ({}, []))
     weidu = tmp_path / "weidu.exe"
     weidu.write_bytes(b"test")
@@ -832,6 +843,7 @@ def test_versioned_exports_keep_earlier_run_and_approval(monkeypatch, tmp_path):
     line = server.LINE_BY_ID["dakkon-audio"]
     monkeypatch.setattr(server, "GENERATED_DIR", tmp_path / "audio")
     monkeypatch.setattr(server, "LINES", [line])
+    monkeypatch.setattr(server, "nameless_package_readiness", _empty_nameless_readiness)
     source = tmp_path / "source.wav"
     source.write_bytes(b"first")
     first = "a" * 32

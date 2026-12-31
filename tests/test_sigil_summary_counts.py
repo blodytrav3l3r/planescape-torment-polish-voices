@@ -2,6 +2,31 @@ from app import server
 from fastapi.testclient import TestClient
 
 
+def test_summary_uses_light_audio_status_mode(monkeypatch):
+    line = {
+        "id": "summary-line", "strref": 4100, "group_id": "companions",
+        "speaker_id": "annnah", "polish_text": "Cześć.", "resref": "HELLO",
+    }
+    state = {
+        "approved_ids": [line["id"]], "selected_ids": [], "polish_text_overrides": {},
+        "excluded_strrefs": [], "silent_strrefs": [], "tts_engine": "voxcpm2",
+    }
+    received = {}
+    monkeypatch.setattr(server, "LINES", [line])
+    monkeypatch.setattr(server, "state_snapshot", lambda: state)
+    monkeypatch.setattr(server, "canonical_package_lines", lambda: [line])
+    monkeypatch.setattr(server, "project_audio_status_index", lambda _state, **kwargs: (
+        received.update(kwargs) or {line["id"]: {"saved": True, "current": False, "approved": True}}
+    ))
+    monkeypatch.setattr(server, "model_audio_catalog", lambda: {})
+
+    result = server._summary_data(include_model_counts=False)
+
+    assert result["approved"] == 1
+    assert result["generated"] == 1
+    assert received["summary_only"] is True
+
+
 def test_project_summary_counts_match_all_character_roster_counts():
     with TestClient(server.app) as client:
         summaryResponse = client.get("/api/summary?include_model_counts=false")
@@ -119,6 +144,33 @@ def test_sigil_counts_revoiced_audio_for_en2_only_entries():
     assert counts["en2_only_approved_strrefs"] == 1
     assert counts["en2_only_revoiced_audio_files"] == 1
     assert counts["en2_only_approved_revoiced_audio_files"] == 1
+
+
+def test_sigil_polish_audio_status_ignores_en_or_en2_text_source():
+    item = {
+        "strref": 4104, "categories": ["examine"], "_sigil_audited": True,
+        "_sigil_has_saved_audio": True,
+        "sources": {"en": [{"resref": "EN4104"}], "en2": [{"resref": "EN24104"}],
+                    "project_polish_line_ids": []},
+    }
+    polishSamples = {4104: [{"id": "sample-1", "approved": True}]}
+
+    assert server._matchesSigilCatalogFilters(
+        item, "examine", "", "", "has_audio", "all", "all",
+        revoicedAudioByStrref=polishSamples,
+    )
+    assert not server._matchesSigilCatalogFilters(
+        item, "examine", "", "", "missing_audio", "all", "all",
+        revoicedAudioByStrref=polishSamples,
+    )
+    assert server._matchesSigilCatalogFilters(
+        item, "examine", "", "", "all", "all", "all", status="approved",
+        revoicedAudioByStrref=polishSamples,
+    )
+    assert not server._matchesSigilCatalogFilters(
+        item, "examine", "", "", "all", "all", "all", status="to_review",
+        revoicedAudioByStrref=polishSamples,
+    )
 
 
 def test_sigil_item_name_and_description_count_is_a_unique_strref_union():
@@ -347,6 +399,8 @@ def test_sigil_en2_only_without_generated_audio_matches_missing_filter():
     item = {
         "strref": 4109,
         "categories": ["en2_only"],
+        "_sigil_audited": True,
+        "_sigil_has_saved_audio": False,
         "sources": {"en": [], "en2": [{"resref": "EN2VOICE"}], "project_polish_line_ids": []},
     }
 
@@ -356,11 +410,11 @@ def test_sigil_en2_only_without_generated_audio_matches_missing_filter():
     )
 
 
-def test_sigil_filters_ignore_stale_revoiced_audio_without_en2_source():
+def test_sigil_filters_count_indexed_polish_audio_without_en2_source():
     item = {"strref": 4110, "categories": ["other"], "sources": {"en": [], "en2": []}}
     audio = {4110: [{"id": "stale-sample", "approved": True}]}
 
-    assert not server._matchesSigilCatalogFilters(
+    assert server._matchesSigilCatalogFilters(
         item, "all", "", "", "has_audio", "all", "all", status="approved",
         revoicedAudioByStrref=audio,
     )
@@ -565,7 +619,7 @@ def test_sigil_revoiced_details_follow_en_source_priority():
     assert details["revoiced_polish_audio"] == [sample]
     assert details["revoiced_voice_route"] == "annnah"
     assert details["revoiced_polish_text"] == "Polski tekst"
-    assert shared_details["revoiced_polish_audio"] == []
+    assert shared_details["revoiced_polish_audio"] == [sample]
 
 
 def test_nameless_summary_counts_audio_files_separately_from_strrefs(monkeypatch):
@@ -826,3 +880,20 @@ def test_sigil_catalog_project_totals_include_manifest_lines_without_catalog_str
     assert result["summary"]["all_approved_project_lines"] == 1
     assert result["summary"]["side_npcs_project_lines"] == 2
     assert result["summary"]["side_npcs_active_audio_files"] == 2
+
+
+def test_sigil_missing_polish_read_aloud_items_remain_visible_without_runtime_context():
+    item = {
+        "strref": 4109,
+        "categories": ["examine"],
+        "english_game_text": "A clear English source text.",
+        "project_language_game_text": "Wyraźny polski tekst do odczytu.",
+        "sources": {"en": [], "en2": [], "project_polish_line_ids": []},
+        "contexts": {"examine_regions": []},
+    }
+
+    audited = server._sigilCatalogAuditedItems(
+        [item], {}, {}, set(), {}, {}, set(),
+    )
+
+    assert [row["strref"] for row in audited] == [4109]

@@ -1,0 +1,58 @@
+name: Release game resource parser binaries
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  parser-binaries:
+    name: Publish parser (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: windows-x86_64
+            extension: .exe
+          - os: ubuntu-latest
+            asset: linux-x86_64
+            extension: ""
+          - os: macos-latest
+            asset: macos-arm64
+            extension: ""
+          - os: macos-15-intel
+            asset: macos-x86_64
+            extension: ""
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release parser
+        run: cargo build --locked --release --manifest-path rust/pst_game_resources/Cargo.toml
+
+      - name: Stage and checksum release asset
+        shell: bash
+        run: |
+          source_path="rust/pst_game_resources/target/release/pst-game-resources${{ matrix.extension }}"
+          asset="pst-game-resources-${{ matrix.asset }}${{ matrix.extension }}"
+          cp "$source_path" "$asset"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$asset" > "$asset.sha256"
+          else
+            shasum -a 256 "$asset" > "$asset.sha256"
+          fi
+          echo "PARSER_ASSET=$asset" >> "$GITHUB_ENV"
+
+      - name: Upload parser and checksum to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "$GITHUB_REF_NAME" "$PARSER_ASSET" "$PARSER_ASSET.sha256" --clobber

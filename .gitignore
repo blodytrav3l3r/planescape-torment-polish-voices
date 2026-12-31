@@ -53,3 +53,4 @@ config/local.toml
 
 # Rust/Tauri launcher build artifacts
 /launcher/src-tauri/target/
+/rust/pst_game_resources/target/

@@ -51,6 +51,67 @@ def test_sigil_source_rows_report_text_match_against_authoritative_game_tlk():
     assert managed["source_game_text_match"] == {"en": True, "en2": False}
 
 
+def test_sigil_manual_category_remains_visible_for_en2_only_audio_item():
+    item = {
+        "strref": 4109,
+        "categories": ["en2_only"],
+        "english_game_text": "",
+        "project_language_game_text": "",
+        "sources": {
+            "en": [],
+            "en2": [{
+                "text": "The golem watches your movements.",
+                "audio": {"exists": True},
+            }],
+        },
+        "contexts": {"examine_regions": []},
+    }
+
+    display_categories = server._sigilCatalogDisplayCategories(item, "examine")
+
+    assert "examine" in display_categories
+    assert "en2_only" in display_categories
+    assert "missing_polish" in display_categories
+    translated_categories = server._sigilCatalogDisplayCategories(
+        item, "examine", {"sigil_text_overrides": {"4109": "Opis golema."}},
+    )
+    assert "missing_polish" not in translated_categories
+
+
+def test_sigil_read_aloud_category_uses_legacy_en2_category_override():
+    item = {
+        "strref": 4110,
+        "categories": ["en2_only"],
+        "sources": {"en": [], "en2": [{"text": "An EN2 line."}]},
+    }
+    state = {"revoiced_categories": {"4110": "examine"}}
+
+    assert server._sigilCatalogReadAloudCategory(item, state) == "examine"
+
+
+def test_sigil_read_aloud_candidates_include_legacy_en2_category_override(monkeypatch):
+    item = {
+        "strref": 4111,
+        "categories": ["en2_only"],
+        "english_game_text": "A massive golem watches you.",
+        "project_language_game_text": "Wielki golem obserwuje twoje ruchy.",
+        "sources": {"en": [], "en2": [{
+            "text": "The golem watches your movements.",
+            "audio": {"exists": True},
+        }]},
+        "contexts": {"examine_regions": [{"resref": "AR0100"}]},
+    }
+    state = {
+        "revoiced_categories": {"4111": "examine"},
+        "sigil_text_overrides": {"4111": "Opis golema."},
+    }
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [item]})
+
+    candidates = server.sigil_catalog_read_aloud_candidate_refs(state, [], [])
+
+    assert candidates == {4111}
+
+
 def test_sigil_generation_startup_resumes_only_saved_unaccounted_job_scope(monkeypatch, tmp_path):
     job_id = "a" * 32
     jobs_path = tmp_path / "sigil-jobs.json"
@@ -390,9 +451,11 @@ def test_sigil_catalog_audio_generation_saves_text_and_uses_catalog_sample_flow(
     state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}, "voice_samples": {}}
     item = {
         "strref": 4102,
-        "categories": ["item_description"],
+        "categories": ["quest"],
+        "english_game_text": "I learned the proper incantation.",
         "project_language_game_text": "Stary opis.",
-        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+        "contexts": {"runtime_quests": [{"task_id": "task-1"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": [{"resref": "VT4102"}]},
     }
     generated = {}
 
@@ -417,6 +480,80 @@ def test_sigil_catalog_audio_generation_saves_text_and_uses_catalog_sample_flow(
     assert generated == {"speaker_id": "narrator", "text": "Poprawiony opis.", "catalog_strref": 4102}
     assert state["sigil_text_overrides"] == {"4102": "Późniejsza korekta."}
     assert state["sigil_voice_routes"] == {"4102": "narrator"}
+
+
+def test_sigil_catalog_default_voice_route_includes_en2_only_quest(monkeypatch):
+    state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}}
+    item = {
+        "strref": 4103,
+        "categories": ["quest"],
+        "english_game_text": "The quest is complete.",
+        "project_language_game_text": "Zadanie zostało ukończone.",
+        "contexts": {"runtime_quests": [{"task_id": "task-1"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": [{"resref": "VT4103"}]},
+    }
+    monkeypatch.setattr(server, "canonical_package_lines", lambda: [])
+    client = _client(monkeypatch, state, [item])
+
+    response = client.post("/api/sigil/catalog/voice-route/defaults")
+
+    assert response.status_code == 200
+    assert response.json()["updated"] == 1
+    assert state["sigil_voice_routes"] == {"4103": server.NAMELESS_PROFILE_ID}
+
+
+def test_sigil_catalog_bulk_generation_uses_and_saves_default_voice_for_en2_quest(monkeypatch):
+    state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}, "voice_samples": {}}
+    item = {
+        "strref": 4105,
+        "categories": ["quest"],
+        "english_game_text": "I learned the proper incantation.",
+        "project_language_game_text": "Nauczyłem się odpowiedniej inkantacji.",
+        "contexts": {"runtime_quests": [{"task_id": "task-1"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": [{"resref": "VT4105"}]},
+    }
+    generated = []
+    monkeypatch.setattr(server, "generate_voice_sample", lambda speaker, payload: generated.append((speaker, payload)) or {"id": "b" * 32})
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch)
+    client = _client(monkeypatch, state, [item])
+
+    response = client.post("/api/sigil/catalog/polish-audio/bulk", json={"strrefs": [4105]})
+
+    assert response.status_code == 200
+    assert captured.wait(1)
+    worker(*worker_arguments[0])
+    job = client.get(f"/api/generation/{response.json()['job_id']}").json()
+    assert job["state"] == "completed"
+    assert job["skipped"] == []
+    assert generated == [(server.NAMELESS_PROFILE_ID, {
+        "text": "Nauczyłem się odpowiedniej inkantacji.", "catalog_strref": 4105,
+    })]
+    assert state["sigil_voice_routes"] == {"4105": server.NAMELESS_PROFILE_ID}
+
+
+def test_sigil_catalog_generation_skip_reason_identifies_unconfirmed_game_context():
+    item = {
+        "strref": 4106,
+        "categories": ["quest"],
+        "english_game_text": "A quest sentence.",
+        "project_language_game_text": "Zdanie zadania.",
+        "contexts": {},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": [{"resref": "VT4106"}]},
+    }
+
+    assert server._sigilCatalogGenerationSkipReason(item, {}) == (
+        "Brak potwierdzonego kontekstu tej kwestii w plikach gry/runtime."
+    )
+
+
+def test_sigil_catalog_default_voice_route_maps_item_description_to_narrator():
+    item = {
+        "strref": 4107,
+        "categories": ["item_description"],
+        "contexts": {"item_descriptions": [{"kind": "description"}]},
+    }
+
+    assert server._sigilCatalogDefaultVoiceRoute(item, {}) == "narrator"
 
 
 def test_sigil_catalog_acting_direction_is_bound_to_text_and_voice(monkeypatch):
@@ -602,7 +739,15 @@ def test_sigil_en2_bulk_approval_updates_selected_samples_and_reports_skips(monk
         ],
     }}
     client = _client(monkeypatch, state, [])
-    monkeypatch.setattr(server, "_sigilEnglishSourceStrrefs", lambda: frozenset({4141}))
+    def availableSamples(current, *_args):
+        indexed = {}
+        for samples in current.get("voice_samples", {}).values():
+            for sample in samples:
+                if sample.get("purpose") == "revoiced-polish":
+                    indexed.setdefault(int(sample["revoiced_strref"]), []).append(sample)
+        return indexed
+
+    monkeypatch.setattr(server, "revoiced_voice_audio_index", availableSamples)
 
     response = client.put("/api/sigil/revoiced/polish-audio/approval", json={
         "strrefs": [4140, 4141, 4142], "approved": True,
@@ -610,19 +755,35 @@ def test_sigil_en2_bulk_approval_updates_selected_samples_and_reports_skips(monk
 
     assert response.status_code == 200
     assert response.json() == {
-        "updated": 1,
-        "skipped": [
-            {"strref": 4141, "reason": "EN ma pierwszeństwo; wpis EN2 pominięto."},
-            {"strref": 4142, "reason": "Brak polskiego audio EN2."},
-        ],
+        "updated": 2,
+        "already_available": [],
+        "skipped": [{"strref": 4142, "reason": "Brak polskiego audio."}],
     }
-    assert [sample["approved"] for sample in state["voice_samples"]["narrator"]] == [False, True, False, False]
+    assert [sample["approved"] for sample in state["voice_samples"]["narrator"]] == [False, True, True, False]
     revoke = client.put("/api/sigil/revoiced/polish-audio/approval", json={
         "strrefs": [4140], "approved": False,
     })
     assert revoke.status_code == 200
-    assert revoke.json() == {"updated": 2, "skipped": []}
-    assert [sample["approved"] for sample in state["voice_samples"]["narrator"]] == [False, False, False, False]
+    assert revoke.json() == {"updated": 2, "already_available": [], "skipped": []}
+    assert [sample["approved"] for sample in state["voice_samples"]["narrator"]] == [False, False, True, False]
+
+
+def test_polish_audio_sample_approval_accepts_shared_en_and_en2_strref(monkeypatch, tmp_path):
+    sample_id = "a" * 32
+    speaker_dir = tmp_path / "narrator"
+    speaker_dir.mkdir()
+    (speaker_dir / f"{sample_id}.wav").write_bytes(b"audio")
+    state = {"voice_samples": {"narrator": [{
+        "id": sample_id, "purpose": "revoiced-polish", "revoiced_strref": 4144, "approved": False,
+    }]}}
+    item = {"strref": 4144, "sources": {"en": [{"resref": "EN4144"}], "en2": [{"resref": "EN24144"}]}}
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path)
+    client = _client(monkeypatch, state, [item])
+
+    response = client.post(f"/api/revoiced/4144/polish-audio/{sample_id}/approval", json={"approved": True})
+
+    assert response.status_code == 200
+    assert state["voice_samples"]["narrator"][0]["approved"] is True
 
 
 def test_sigil_catalog_strrefs_can_select_missing_en2_audio_without_touching_project_audio(monkeypatch, tmp_path):
@@ -631,9 +792,19 @@ def test_sigil_catalog_strrefs_can_select_missing_en2_audio_without_touching_pro
         {"id": "6" * 32, "purpose": "revoiced-polish", "revoiced_strref": 4142},
     ]}}
     items = [
-        {"strref": 4140, "categories": ["other"], "sources": {"en": [], "en2": [{"resref": "ONLY2"}]}},
-        {"strref": 4141, "categories": ["other"], "sources": {"en": [], "en2": [{"resref": "HASPL"}]}},
+        {"strref": 4140, "categories": ["journal"], "english_game_text": "Journal entry.",
+         "project_language_game_text": "Wpis dziennika.", "contexts": {"journal_entries": [{"kind": "journal"}]},
+         "sources": {"en": [], "en2": [{"resref": "ONLY2", "group_id": "read_aloud", "audio": {"exists": True}}]}},
+        {"strref": 4141, "categories": ["journal"], "english_game_text": "Another entry.",
+         "project_language_game_text": "Kolejny wpis.", "contexts": {"journal_entries": [{"kind": "journal"}]},
+         "sources": {"en": [], "en2": [{"resref": "HASPL", "group_id": "read_aloud", "audio": {"exists": True}}]}},
         {"strref": 4142, "categories": ["other"], "sources": {"en": [{"resref": "BOTH"}], "en2": [{"resref": "BOTH2"}]}},
+        {"strref": 4143, "categories": ["journal"], "english_game_text": "Not a spoken entry.",
+         "project_language_game_text": "Nie jest odczytywany.", "contexts": {"journal_entries": [{"kind": "journal"}]},
+         "sources": {"en": [], "en2": [{"resref": "TABLE", "group_id": "journal_table", "audio": {"exists": True}}]}},
+        {"strref": 4144, "categories": ["npc_dialogue"], "english_game_text": "A mod dialogue.",
+         "project_language_game_text": "Dialog z moda.", "contexts": {"npc_dialogues": ["DIALOG"]},
+         "sources": {"en": [], "en2": [{"resref": "MODLINE", "group_id": "dialogue", "audio": {"exists": True}}]}},
     ]
     catalog_path = tmp_path / "sigil-catalog.json"
     catalog_path.touch()
@@ -641,13 +812,16 @@ def test_sigil_catalog_strrefs_can_select_missing_en2_audio_without_touching_pro
     monkeypatch.setattr(server, "_sigilAudioStatusSets", lambda *_args: (set(), set()))
     monkeypatch.setattr(server, "revoiced_voice_audio_index", lambda *_args: {4141: [{}], 4142: [{}]})
     monkeypatch.setattr(server, "sigil_catalog_audio_index", lambda *_args: {})
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {"items": [
+        {"source": "revoiced", "strref": 4144},
+    ]})
     client = _client(monkeypatch, state, items)
 
     missing = client.get("/api/sigil/catalog/strrefs?revoiced_audio=missing_audio")
     present = client.get("/api/sigil/catalog/strrefs?revoiced_audio=has_audio")
 
     assert missing.status_code == 200
-    assert missing.json()["strrefs"] == [4140]
+    assert missing.json()["strrefs"] == [4140, 4144]
     assert present.status_code == 200
     assert present.json()["strrefs"] == [4141]
 
@@ -693,6 +867,60 @@ def test_sigil_en2_bulk_generation_cancels_between_entries(monkeypatch, tmp_path
     assert job["generated"] == [{"strref": 4150, "sample_id": "a" * 32, "speaker_id": "narrator"}]
     assert job["skipped"] == [{"strref": 4151, "reason": "przerwano przed wykonaniem"}]
     assert generated == [(4150, {"speaker_id": "narrator", "text": "Tekst 4150."})]
+
+
+def test_sigil_en2_bulk_retries_once_after_engine_returns_empty_audio(monkeypatch, tmp_path):
+    state = {"revoiced_voice_routes": {"4152": "narrator"}, "voice_samples": {}}
+    catalog_items = [{"strref": 4152, "sources": {"en": [], "en2": [{}]}, "speakers": [{"speaker_id": "narrator"}]}]
+    report_items = [{"source": "revoiced", "strref": 4152, "scope": "dialogue",
+                     "dialog_resources": ["DIALOG"], "polish_text": "Wypowiedz tekst."}]
+    monkeypatch.setattr(server, "SIGIL_GENERATION_JOBS_PATH", tmp_path / "sigil-jobs.json")
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {"items": report_items})
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch, "run_sigil_revoiced_batch_generation")
+    client = _client(monkeypatch, state, catalog_items)
+    response = client.post("/api/sigil/revoiced/polish-audio/bulk", json={"strrefs": [4152]})
+    assert response.status_code == 200
+    assert captured.wait(1)
+    calls = []
+
+    def generate(strref, payload):
+        calls.append((strref, payload.copy()))
+        if len(calls) == 1:
+            raise server.HTTPException(
+                status_code=500,
+                detail="Nie udało się wygenerować próbki Drama 3 · W4A8 · PyTorch: "
+                       "Silnik zwrócił pusty lub zbyt krótki plik audio (poniżej 0,1 s).",
+            )
+        return {"id": "c" * 32, "speaker_id": payload["speaker_id"]}
+
+    monkeypatch.setattr(server, "generate_revoiced_polish_audio", generate)
+    worker(*worker_arguments[0])
+    job = client.get(f"/api/generation/{response.json()['job_id']}").json()
+
+    assert job["state"] == "completed"
+    assert job["generated"] == [{"strref": 4152, "sample_id": "c" * 32, "speaker_id": "narrator"}]
+    assert job["skipped"] == []
+    assert len(calls) == 2
+
+
+def test_sigil_en2_bulk_accepts_uncategorized_entries_like_single_generation(monkeypatch, tmp_path):
+    state = {"revoiced_voice_routes": {"4153": "narrator"}, "voice_samples": {}}
+    catalog_items = [{"strref": 4153, "sources": {"en": [], "en2": [{}]}, "speakers": [{"speaker_id": "narrator"}]}]
+    report_items = [{"source": "revoiced", "strref": 4153, "scope": "read_aloud",
+                     "category": "unclassified", "polish_text": "Wpis bez przypisanej kategorii."}]
+    monkeypatch.setattr(server, "SIGIL_GENERATION_JOBS_PATH", tmp_path / "sigil-jobs.json")
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {"items": report_items})
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch, "run_sigil_revoiced_batch_generation")
+    client = _client(monkeypatch, state, catalog_items)
+
+    response = client.post("/api/sigil/revoiced/polish-audio/bulk", json={"strrefs": [4153]})
+
+    assert response.status_code == 200
+    assert captured.wait(1)
+    assert worker_arguments[0][1] == [{
+        "strref": 4153, "speaker_id": "narrator", "text": "Wpis bez przypisanej kategorii.",
+    }]
+    assert worker_arguments[0][2] == []
 
 
 def test_sigil_en2_batch_generation_resumes_from_saved_text_and_voice(monkeypatch, tmp_path):
@@ -1332,4 +1560,25 @@ def test_sigil_catalog_default_voice_routes_force_journal_to_nameless(monkeypatc
 
     assert response.status_code == 200
     assert state["sigil_voice_routes"]["4130"] == "nameless"
-    assert state["revoiced_voice_routes"]["4131"] == "nameless"
+    assert state["sigil_voice_routes"]["4131"] == "nameless"
+    assert state["revoiced_voice_routes"]["4131"] == "narrator"
+
+
+def test_sigil_en2_approval_counts_project_audio_as_available(monkeypatch):
+    strref = 4143
+    item = {
+        "strref": strref,
+        "sources": {"project_polish_line_ids": ["project-line"], "en": [], "en2": []},
+    }
+    client = _client(monkeypatch, {"voice_samples": {}}, [item])
+    monkeypatch.setattr(server, "_sigilEnglishSourceStrrefs", lambda: frozenset())
+    monkeypatch.setattr(server, "_sigilAudioStatusSets", lambda _catalog, _state: ({"project-line"}, set()))
+    monkeypatch.setattr(server, "revoiced_voice_audio_index", lambda *_args: {})
+    monkeypatch.setattr(server, "sigil_catalog_audio_index", lambda *_args: {})
+
+    response = client.put("/api/sigil/revoiced/polish-audio/approval", json={
+        "strrefs": [strref], "approved": True,
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"updated": 0, "already_available": [strref], "skipped": []}

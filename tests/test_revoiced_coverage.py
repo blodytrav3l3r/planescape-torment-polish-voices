@@ -304,7 +304,7 @@ def test_revoiced_coverage_finds_audio_by_matching_english_and_polish_text(monke
     assert [item["strref"] for item in with_audio.json()["items"]] == [427]
 
 
-def test_revoiced_audio_index_ignores_samples_when_en_source_exists(monkeypatch, tmp_path):
+def test_polish_audio_index_counts_samples_for_shared_en_and_en2_strrefs(monkeypatch, tmp_path):
     sample_root = tmp_path / "voice-samples"
     speaker_root = sample_root / "narrator"
     speaker_root.mkdir(parents=True)
@@ -323,7 +323,8 @@ def test_revoiced_audio_index_ignores_samples_when_en_source_exists(monkeypatch,
         {"id": en2_only_id, "purpose": "revoiced-polish", "revoiced_strref": 428},
     ]}})
 
-    assert set(audio) == {428}
+    assert set(audio) == {427, 428}
+    assert audio[427][0]["id"] == shared_id
     assert audio[428][0]["id"] == en2_only_id
 
 

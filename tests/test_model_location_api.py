@@ -25,6 +25,45 @@ def test_model_location_reports_active_root_and_restart_state(monkeypatch, tmp_p
     }
 
 
+def test_game_location_reports_pending_path_without_changing_active_path(monkeypatch, tmp_path):
+    active_root = tmp_path / "active-game"
+    pending_root = tmp_path / "pending-game"
+    monkeypatch.setattr(server, "GAME_ROOT_AT_START", active_root)
+    monkeypatch.setattr(server, "PENDING_GAME_ROOT", pending_root)
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+
+    response = _client().get("/api/config/game")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "game_root": str(pending_root),
+        "active_root": str(active_root),
+        "restart_required": True,
+        "tasks_active": False,
+        "language": server.CONFIG.get("game", {}).get("language", "pl_PL"),
+    }
+
+
+def test_game_location_rechecks_jobs_before_saving_and_keeps_pending_value(monkeypatch, tmp_path):
+    config_path = tmp_path / "config" / "local.toml"
+    config_path.parent.mkdir()
+    original_config = '[game]\nroot = "old-game"\n'
+    config_path.write_text(original_config, encoding="utf-8")
+    pending_root = tmp_path / "old-game"
+    validated_root = tmp_path / "new-game"
+    checks = iter((False, True))
+    monkeypatch.setattr(server, "CONFIG_PATH", config_path)
+    monkeypatch.setattr(server, "PENDING_GAME_ROOT", pending_root)
+    monkeypatch.setattr(server, "validated_game_root", lambda _raw: validated_root)
+    monkeypatch.setattr(server, "project_jobs_active", lambda: next(checks))
+
+    response = _client().put("/api/config/game", json={"game_root": str(validated_root)})
+
+    assert response.status_code == 409
+    assert server.PENDING_GAME_ROOT == pending_root
+    assert config_path.read_text(encoding="utf-8") == original_config
+
+
 def test_model_location_can_validate_and_save_a_writable_directory(monkeypatch, tmp_path):
     config_path = tmp_path / "config" / "local.toml"
     config_path.parent.mkdir()

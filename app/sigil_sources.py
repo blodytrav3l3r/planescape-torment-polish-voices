@@ -8,6 +8,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from app.game_resources import native_resource_records
+
 ITM_RESOURCE_TYPE = 0x03ED
 SPL_RESOURCE_TYPE = 0x03EE
 IDS_RESOURCE_TYPE = 0x03F0
@@ -370,6 +372,9 @@ def areaActorContexts(gameRoot: Path) -> dict[str, list[dict[str, Any]]]:
 
 
 def _resourceRecords(gameRoot: Path, resourceType: int, signature: bytes) -> list[tuple[str, bytes]]:
+    native_records = native_resource_records(gameRoot, resourceType, signature)
+    if native_records is not None:
+        return native_records
     keyData = (gameRoot / "chitin.key").read_bytes()
     if len(keyData) < 24 or keyData[:8] != b"KEY V1  ":
         raise ValueError("Nieprawidłowy plik chitin.key.")

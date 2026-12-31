@@ -1,4 +1,4 @@
-const CHARACTER_ROSTER_CHUNK_SIZE = 80;
+﻿const CHARACTER_ROSTER_CHUNK_SIZE = 80;
 const DIALOGUE_PAGE_SIZE = 35;
 const DIALOGUE_BUFFER_PAGE_SIZE = 500;
 let localizedCharacterNames = null;
@@ -6146,7 +6146,9 @@ function defaultSigilCatalogSpeaker(item, route) {
   const isJournal = (item.categories || []).includes("journal")
     || item.custom_category === "journal"
     || (item.contexts?.journal_entries || []).length > 0;
-  if (isJournal && (!route || route === "narrator")) return "nameless";
+  const isQuest = (item.categories || []).includes("quest") || item.custom_category === "quest"
+    || (item.contexts?.runtime_quests || []).length > 0;
+  if ((isJournal || isQuest) && (!route || route === "narrator")) return "nameless";
   if (route) return route;
   const isBiography = (item.categories || []).includes("biography") || (item.contexts?.biographies || []).length > 0;
   if (isBiography) return defaultSigilBiographySpeaker(item);
@@ -7933,6 +7935,7 @@ async function startGeneration(ids = null) {
     saveActiveGenerationId(ui.jobId);
     byId("jobPanel").hidden = false;
     byId("jobPanel").classList.remove("done");
+    byId("sigilCatalogGenerateActiveSelected").disabled = true;
     updateCancelGenerationButton("queued");
     const engineName = selectedEngineName(ui.engineId);
     byId("jobLabel").textContent = ids ? "Ponownie generuję polskie audio…" : "Uruchamiam " + engineName + " na lokalnym GPU…";
@@ -9156,7 +9159,6 @@ function renderSigilCatalog(result) {
   setStrrefCount("sigilCountBestiary", summary.bestiary_strrefs);
   setStrrefCount("sigilCountCharacterHelp", summary.character_help_strrefs);
   setStrrefCount("sigilCountMissingPolish", summary.missing_polish_strrefs);
-  setStrrefCount("sigilCountEn2Only", summary.en2_only_strrefs);
   setStrrefCount("sigilCountModOnly", summary.mod_only_strrefs);
   setStrrefCount("sigilCountOther", summary.unclassified_strrefs);
   const statusFields = {
@@ -9164,7 +9166,7 @@ function renderSigilCatalog(result) {
     SideNpcs: "side_npcs", MinorNpcs: "minor_npcs", Player: "player_response",
     Items: "item_description", Spells: "spell", Journal: "journal", Quests: "quest",
     Examine: "examine", Biography: "biography", Bestiary: "bestiary", CharacterHelp: "character_help",
-    En2Only: "en2_only", ModOnly: "mod_only", MissingPolish: "missing_polish", Other: "unclassified",
+    ModOnly: "mod_only", MissingPolish: "missing_polish", Other: "unclassified",
   };
   const statusTotalFields = {
     All: "total_strrefs", Npc: "npc_dialogue_strrefs", Companions: "companion_strrefs",
@@ -9172,7 +9174,7 @@ function renderSigilCatalog(result) {
     Player: "player_response_strrefs", Items: "item_description_strrefs", Spells: "spell_strrefs",
     Journal: "journal_strrefs", Quests: "quest_strrefs", Examine: "examine_strrefs",
     Biography: "biography_strrefs", Bestiary: "bestiary_strrefs", CharacterHelp: "character_help_strrefs",
-    En2Only: "en2_only_strrefs", ModOnly: "mod_only_strrefs", MissingPolish: "missing_polish_strrefs",
+    ModOnly: "mod_only_strrefs", MissingPolish: "missing_polish_strrefs",
     Other: "unclassified_strrefs",
   };
   Object.entries(statusFields).forEach(([suffix, key]) => {
@@ -9278,6 +9280,32 @@ function renderSigilCatalog(result) {
   const namelessGenerationButton = byId("sigilCatalogGenerateNamelessSelected");
   namelessGenerationButton.textContent = `${localizedText("Generuj odpowiedzi Bezimiennego")} (${formatNumber(ui.sigilCatalogSelectedNamelessRefs.length)})`;
   namelessGenerationButton.disabled = ui.sigilCatalogSelectedNamelessRefs.length === 0 || Boolean(ui.jobId);
+  const generationRoute = byId("sigilCatalogGenerationRoute");
+  const routeCounts = {
+    dialogue: ui.sigilCatalogSelectedLineIds.length,
+    catalog: ui.sigilCatalogSelectedRefs.length,
+    en2: ui.sigilCatalogSelectedRefs.length,
+    nameless: ui.sigilCatalogSelectedNamelessRefs.length,
+  };
+  const routeOrder = ["dialogue", "catalog", "en2", "nameless"];
+  if (!routeCounts[generationRoute.value]) {
+    generationRoute.value = routeOrder.find((route) => routeCounts[route] > 0) || "dialogue";
+  }
+  const generationCount = routeCounts[generationRoute.value] || 0;
+  const generationButton = byId("sigilCatalogGenerateActiveSelected");
+  const generationLabels = {
+    dialogue: "kwestii projektu",
+    catalog: "polskiego tekstu katalogu",
+    en2: "tekstów EN2",
+    nameless: "odpowiedzi Bezimiennego",
+  };
+  generationButton.textContent = `Generuj zaznaczone (${formatNumber(generationCount)})`;
+  generationButton.disabled = generationCount === 0 || (generationRoute.value === "en2" && generationCount > 20000) || Boolean(ui.jobId);
+  generationButton.title = `Generuje ${generationLabels[generationRoute.value]} · liczba oznacza zaznaczone pozycje tej trasy.`;
+  if (generationRoute.value === "en2" && generationCount > 20000) {
+    generationButton.title = "Limit partii EN2 wynosi 20 000 wpisów. Zmniejsz zaznaczenie przed generowaniem.";
+  }
+  generationRoute.disabled = Boolean(ui.jobId);
   byId("sigilCatalogApproveNamelessSelected").disabled = ui.sigilCatalogSelectedNamelessRefs.length === 0 || Boolean(ui.jobId);
   byId("sigilCatalogAllowDubbingOverride").disabled = ui.sigilCatalogSelectedRefs.length === 0 || ui.sigilDubbingBulkBusy || Boolean(ui.jobId || ui.hybridJob);
   byId("sigilCatalogProtectDubbing").disabled = ui.sigilCatalogSelectedRefs.length === 0 || ui.sigilDubbingBulkBusy || Boolean(ui.jobId || ui.hybridJob);
@@ -9381,7 +9409,7 @@ function trackSigilContentGeneration(result, kind = "sigil_catalog") {
   updateCancelGenerationButton("queued");
   setSigilCatalogContentEditorsDisabled(true);
   [
-    "sigilCatalogGenerateSelected", "sigilCatalogGenerateContentSelected", "sigilCatalogGenerateRevoicedSelected", "sigilCatalogApproveSelected",
+    "sigilCatalogGenerateActiveSelected", "sigilCatalogGenerateSelected", "sigilCatalogGenerateContentSelected", "sigilCatalogGenerateRevoicedSelected", "sigilCatalogApproveSelected",
     "sigilCatalogApproveContentSelected", "sigilCatalogRevokeContentSelected", "sigilCatalogApproveRevoicedSelected", "sigilCatalogRevokeRevoicedSelected", "sigilCatalogGenerateNamelessSelected",
     "sigilCatalogApproveNamelessSelected", "sigilCatalogAllowDubbingOverride", "sigilCatalogProtectDubbing",
   ].forEach((id) => { byId(id).disabled = true; });
@@ -9469,10 +9497,16 @@ function renderSigilCatalogItem(item) {
     return `Nazwa postaci: ${context.character_name}${identity}${dialogue}`;
   });
   contexts.unshift(...characterNameContexts);
+  const enSourceText = (item.sources?.en || []).find((source) => String(source.text || "").trim())?.text || "";
+  const en2SourceText = (item.sources?.en2 || []).find((source) => String(source.text || "").trim())?.text || "";
+  const englishDisplayText = item.english_game_text || enSourceText || en2SourceText || "—";
+  const englishDisplayLabel = item.english_game_text ? "ORYGINAŁ EN · TLK"
+    : enSourceText ? "TEKST ANGIELSKI · EN"
+      : en2SourceText ? "TEKST ANGIELSKI · EN2" : "ORYGINAŁ EN · TLK";
   const noProjectLineMessage = item.sigil_can_generate
     ? "Brak kwestii projektu. Edycja tekstu i generowanie są dostępne w panelu katalogowym powyżej."
-    : "Brak powiązanej kwestii projektu. Generowanie dialogu wymaga potwierdzonego powiązania z kwestią projektu.";
-  return `<article class="sigil-catalog-row${isSelected ? " selected" : ""}"><header><label class="sigil-row-select"><input type="checkbox" data-sigil-select="${Number(item.strref)}"${isSelected ? " checked" : ""} aria-label="Wybierz kwestię STRREF ${Number(item.strref)}"><strong>STRREF ${Number(item.strref)}</strong></label><div>${categories.map((category) => `<span class="sigil-catalog-tag">${escapeHtml(category)}</span>`).join("")}<span class="sigil-catalog-tag">PL audio ${polishCount ? polishCount : "brak"} · zatwierdzone ${approvedPolishCount}</span></div></header>${speakers ? `<div class="sigil-catalog-speakers" aria-label="Postacie źródeł modów">${speakers}</div>` : ""}${gameNpcOwners ? `<div class="sigil-catalog-speakers" aria-label="Kandydaci postaci z oryginalnych plików gry">${gameNpcOwners}</div>` : ""}<div class="sigil-catalog-texts"><section><span class="label">ORYGINAŁ EN · TLK</span><p>${escapeHtml(item.english_game_text || "—")}</p></section><section><span class="label">TEKST GRY · ${escapeHtml(resultLanguage())}</span><p>${escapeHtml(item.project_language_game_text || "Brak tekstu")}</p></section></div>${renderSigilQuickActions(item)}<footer><span class="sigil-source-comparison">${escapeHtml(sourceMatchLabel)}</span>${sourceSummary}<small>${contexts.length} kontekstów gry · ${(item.managed_lines || []).length} kwestii projektu</small>${manageAction}</footer>${namelessManager}${classify}<details class="sigil-source-details"><summary>Porównaj źródła i konteksty</summary><div class="sigil-source-detail-grid">${sourceTexts}<section><span class="label">KONTEKST GRY</span><p>${escapeHtml(contexts.join(" · ") || "Brak odczytanego kontekstu zasobu gry")}</p></section></div></details><details class="sigil-manage-details"><summary>Zarządzaj tekstem i audio (${(item.managed_lines || []).length})</summary>${managedLines || `<p>${escapeHtml(noProjectLineMessage)}</p>`}</details></article>`;
+    : "Brak tekstu PL lub kategorii do odczytu. Dodaj tekst albo ustaw kategorię treści, aby wygenerować audio.";
+  return `<article class="sigil-catalog-row${isSelected ? " selected" : ""}"><header><label class="sigil-row-select"><input type="checkbox" data-sigil-select="${Number(item.strref)}"${isSelected ? " checked" : ""} aria-label="Wybierz kwestię STRREF ${Number(item.strref)}"><strong>STRREF ${Number(item.strref)}</strong></label><div>${categories.map((category) => `<span class="sigil-catalog-tag">${escapeHtml(category)}</span>`).join("")}<span class="sigil-catalog-tag">PL audio ${polishCount ? polishCount : "brak"} · zatwierdzone ${approvedPolishCount}</span></div></header>${speakers ? `<div class="sigil-catalog-speakers" aria-label="Postacie źródeł modów">${speakers}</div>` : ""}${gameNpcOwners ? `<div class="sigil-catalog-speakers" aria-label="Kandydaci postaci z oryginalnych plików gry">${gameNpcOwners}</div>` : ""}<div class="sigil-catalog-texts"><section><span class="label">${escapeHtml(englishDisplayLabel)}</span><p>${escapeHtml(englishDisplayText)}</p></section><section><span class="label">TEKST GRY · ${escapeHtml(resultLanguage())}</span><p>${escapeHtml(item.project_language_game_text || "Brak tekstu")}</p></section></div>${renderSigilQuickActions(item)}<footer><span class="sigil-source-comparison">${escapeHtml(sourceMatchLabel)}</span>${sourceSummary}<small>${contexts.length} kontekstów gry · ${(item.managed_lines || []).length} kwestii projektu</small>${manageAction}</footer>${namelessManager}${classify}<details class="sigil-source-details"><summary>Porównaj źródła i konteksty</summary><div class="sigil-source-detail-grid">${sourceTexts}<section><span class="label">KONTEKST GRY</span><p>${escapeHtml(contexts.join(" · ") || "Brak odczytanego kontekstu zasobu gry")}</p></section></div></details><details class="sigil-manage-details"><summary>Zarządzaj tekstem i audio (${(item.managed_lines || []).length})</summary>${managedLines || `<p>${escapeHtml(noProjectLineMessage)}</p>`}</details></article>`;
 }
 
 function renderSigilQuickActions(item) {
@@ -9587,14 +9621,17 @@ async function loadSigilCatalogAudioHistory() {
 function renderSigilRevoicedManagement(item) {
   const enSources = item.sources?.en || [];
   const en2Sources = item.sources?.en2 || [];
-  if (enSources.length || !en2Sources.length) return "";
+  const canGenerateFromEn2 = !enSources.length && en2Sources.length > 0;
+  const hasPolishAudio = (item.revoiced_polish_audio || []).length > 0;
+  if (!canGenerateFromEn2 && !hasPolishAudio) return "";
   const text = item.revoiced_polish_text || item.project_language_game_text || "";
   const selectedSpeaker = defaultSigilCatalogSpeaker(item, item.revoiced_voice_route);
   const audio = (item.revoiced_polish_audio || []).map((sample) => {
     const approval = sample.approved === true;
-    return `<div class="sigil-audio-preview"><span class="label">POLSKIE EN2 · ${escapeHtml(sample.speaker_id || selectedSpeaker)} · ${approval ? "ZATWIERDZONE" : "DO ODSŁUCHU"}</span><audio controls preload="none" src="${escapeHtml(sample.audio_url)}"></audio><div class="sigil-quick-actions"><button type="button" class="button button-quiet" data-sigil-revoiced-approval="${Number(item.strref)}" data-sample-id="${escapeHtml(sample.id)}" data-approved="${approval}">${approval ? "Cofnij zatwierdzenie" : "Zatwierdź audio"}</button><button type="button" class="button button-danger" data-sigil-revoiced-delete="${Number(item.strref)}" data-speaker-id="${escapeHtml(sample.speaker_id || selectedSpeaker)}" data-sample-id="${escapeHtml(sample.id)}" title="Usuwa plik audio i wpis nagrania z projektu.">Usuń audio</button></div></div>`;
+    return `<div class="sigil-audio-preview"><span class="label">POLSKIE AUDIO · ${escapeHtml(sample.speaker_id || selectedSpeaker)} · ${approval ? "ZATWIERDZONE" : "DO ODSŁUCHU"}</span><audio controls preload="none" src="${escapeHtml(sample.audio_url)}"></audio><div class="sigil-quick-actions"><button type="button" class="button button-quiet" data-sigil-revoiced-approval="${Number(item.strref)}" data-sample-id="${escapeHtml(sample.id)}" data-approved="${approval}">${approval ? "Cofnij zatwierdzenie" : "Zatwierdź audio"}</button><button type="button" class="button button-danger" data-sigil-revoiced-delete="${Number(item.strref)}" data-speaker-id="${escapeHtml(sample.speaker_id || selectedSpeaker)}" data-sample-id="${escapeHtml(sample.id)}" title="Usuwa plik audio i wpis nagrania z projektu.">Usuń audio</button></div></div>`;
   }).join("");
-  return `<section class="sigil-managed-line" data-sigil-revoiced="${Number(item.strref)}"><header><strong>EN2 · polskie audio</strong><span>${item.revoiced_polish_audio?.length || 0} nagrań</span></header><label><span class="label">GŁOS DO GENEROWANIA</span>${renderSigilVoiceSearch(Number(item.strref), "revoiced")}<select data-sigil-revoiced-voice="${Number(item.strref)}">${revoicedVoiceOptions(selectedSpeaker)}</select></label><label><span class="label">TEKST DO POLSKIEGO AUDIO</span><textarea rows="3" data-sigil-revoiced-text="${Number(item.strref)}">${escapeHtml(text)}</textarea></label><div class="sigil-managed-actions"><button type="button" class="button button-primary" data-sigil-revoiced-generate="${Number(item.strref)}"${!text.trim() ? " disabled" : ""}>Generuj polskie audio EN2</button><small>Audio EN2 jest dostępne tylko tam, gdzie nie znaleziono wpisu EN.</small><span data-sigil-revoiced-status="${Number(item.strref)}" role="status"></span></div><div class="sigil-quick-actions">${audio || "<small>Brak wygenerowanego polskiego audio EN2.</small>"}</div></section>`;
+  const generationForm = canGenerateFromEn2 ? `<label><span class="label">GŁOS DO GENEROWANIA</span>${renderSigilVoiceSearch(Number(item.strref), "revoiced")}<select data-sigil-revoiced-voice="${Number(item.strref)}">${revoicedVoiceOptions(selectedSpeaker)}</select></label><label><span class="label">TEKST DO POLSKIEGO AUDIO</span><textarea rows="3" data-sigil-revoiced-text="${Number(item.strref)}">${escapeHtml(text)}</textarea></label><div class="sigil-managed-actions"><button type="button" class="button button-primary" data-sigil-revoiced-generate="${Number(item.strref)}"${!text.trim() ? " disabled" : ""}>Generuj polskie audio</button><span data-sigil-revoiced-status="${Number(item.strref)}" role="status"></span></div>` : "";
+  return `<section class="sigil-managed-line" data-sigil-revoiced="${Number(item.strref)}"><header><strong>Polskie audio</strong><span>${item.revoiced_polish_audio?.length || 0} nagrań</span></header>${generationForm}<div class="sigil-quick-actions">${audio || "<small>Brak wygenerowanego polskiego audio.</small>"}</div></section>`;
 }
 
 function renderSigilManagedLine(line, strref) {
@@ -10112,7 +10149,7 @@ byId("sigilCatalogList").addEventListener("click", async (event) => {
     } catch (error) {
       if (revoicedGenerate.isConnected) {
         revoicedGenerate.disabled = false;
-        revoicedGenerate.textContent = "Generuj polskie audio EN2";
+        revoicedGenerate.textContent = "Generuj polskie audio";
       }
       showToast(error.message, true);
     }
@@ -10130,12 +10167,12 @@ byId("sigilCatalogList").addEventListener("click", async (event) => {
     const strref = Number(revoicedDelete.dataset.sigilRevoicedDelete);
     const speakerId = revoicedDelete.dataset.speakerId;
     const sampleId = revoicedDelete.dataset.sampleId;
-    if (!window.confirm(`Usunąć polskie audio EN2 dla STRREF ${strref}?`)) return;
+    if (!window.confirm(`Usunąć polskie audio dla STRREF ${strref}?`)) return;
     revoicedDelete.disabled = true;
     try {
       await api(`/api/voices/${encodeURIComponent(speakerId)}/samples/${encodeURIComponent(sampleId)}`, { method: "DELETE" });
       await refreshAfterRevoicedChange();
-      showToast(`Usunięto polskie audio EN2 dla STRREF ${strref}.`);
+      showToast(`Usunięto polskie audio dla STRREF ${strref}.`);
     } catch (error) {
       showToast(error.message, true);
     } finally {
@@ -10287,13 +10324,13 @@ byId("sigilCatalogSelectPage").addEventListener("click", () => {
   });
   renderSigilCatalog({ ready: ui.sigilCatalogLoaded, items: ui.sigilCatalogItems, total: ui.sigilCatalogTotal, summary: {} });
 });
-async function selectSigilCatalogFiltered(revoicedAudio = "all") {
+async function selectSigilCatalogFiltered({ revoicedAudio = "all", polishAudio = null, pageOnly = false } = {}) {
   try {
     const params = new URLSearchParams({
       query: byId("sigilCatalogSearch").value.trim(),
       category: byId("sigilCatalogCategory").value,
       project_link: byId("sigilCatalogProjectLink").value,
-      polish_audio: byId("sigilCatalogPolishAudio").value,
+      polish_audio: polishAudio || byId("sigilCatalogPolishAudio").value,
       en_audio: byId("sigilCatalogEnAudio").value,
       en2_audio: byId("sigilCatalogEn2Audio").value,
       mod_audio: byId("sigilCatalogModAudio").value,
@@ -10306,14 +10343,18 @@ async function selectSigilCatalogFiltered(revoicedAudio = "all") {
       content_type: byId("sigilCatalogType").value,
       speaker_id: ui.sigilCatalogSpeakerId,
       game_dlg: ui.sigilGameNpcDialog,
-      revoiced_audio: revoicedAudio,
     });
+    if (revoicedAudio !== "all") params.set("revoiced_audio", revoicedAudio);
     const result = await api(`/api/sigil/catalog/strrefs?${params}`);
-    const isEn2Selection = revoicedAudio === "missing_audio";
+    const pageRefs = pageOnly ? new Set(ui.sigilCatalogItems.map((item) => Number(item.strref))) : null;
+    const selectedRefs = (result.strrefs || []).filter((strref) => !pageRefs || pageRefs.has(Number(strref)));
+    const pageLineIds = pageOnly ? new Set(ui.sigilCatalogItems.flatMap((item) => item.sources?.project_polish_line_ids || []).map(String)) : null;
+    const selectedLineIds = (result.line_ids || []).filter((lineId) => !pageLineIds || pageLineIds.has(String(lineId)));
+    const selectedNamelessRefs = (result.nameless_refs || []).filter((strref) => !pageRefs || pageRefs.has(Number(strref)));
     updateUiState({
-      sigilCatalogSelectedRefs: [...new Set([...ui.sigilCatalogSelectedRefs, ...(result.strrefs || [])])].sort((left, right) => left - right),
-      sigilCatalogSelectedLineIds: isEn2Selection ? ui.sigilCatalogSelectedLineIds : [...new Set([...ui.sigilCatalogSelectedLineIds, ...(result.line_ids || [])])].sort(),
-      sigilCatalogSelectedNamelessRefs: isEn2Selection ? ui.sigilCatalogSelectedNamelessRefs : [...new Set([...ui.sigilCatalogSelectedNamelessRefs, ...(result.nameless_refs || [])])].sort((left, right) => left - right),
+      sigilCatalogSelectedRefs: [...new Set([...ui.sigilCatalogSelectedRefs, ...selectedRefs])].sort((left, right) => left - right),
+      sigilCatalogSelectedLineIds: [...new Set([...ui.sigilCatalogSelectedLineIds, ...selectedLineIds])].sort(),
+      sigilCatalogSelectedNamelessRefs: [...new Set([...ui.sigilCatalogSelectedNamelessRefs, ...selectedNamelessRefs])].sort((left, right) => left - right),
     });
     renderSigilCatalog({ ready: ui.sigilCatalogLoaded, items: ui.sigilCatalogItems, total: ui.sigilCatalogTotal, summary: {} });
   } catch (error) {
@@ -10336,17 +10377,8 @@ byId("sigilCatalogSelectMissingReadAloud").addEventListener("click", async () =>
     showToast(`Zaznaczono ${formatNumber(result.total || 0)} brakujących odczytów${categories ? ` · ${categories}` : ""}.`);
   } catch (error) { showToast(error.message, true); }
 });
-byId("sigilCatalogSelectAllMissingRevoiced").addEventListener("click", () => selectSigilCatalogFiltered("missing_audio"));
-byId("sigilCatalogSelectMissingRevoicedPage").addEventListener("click", () => {
-  const missingRefs = ui.sigilCatalogItems.filter((item) => {
-    const sources = item.sources || {};
-    return !(sources.en || []).length && (sources.en2 || []).length && !(item.revoiced_polish_audio || []).length;
-  }).map((item) => Number(item.strref));
-  updateUiState({
-    sigilCatalogSelectedRefs: [...new Set([...ui.sigilCatalogSelectedRefs, ...missingRefs])].sort((left, right) => left - right),
-  });
-  renderSigilCatalog({ ready: ui.sigilCatalogLoaded, items: ui.sigilCatalogItems, total: ui.sigilCatalogTotal, summary: {} });
-});
+byId("sigilCatalogSelectAllMissingPolish").addEventListener("click", () => selectSigilCatalogFiltered({ polishAudio: "missing_audio" }));
+byId("sigilCatalogSelectMissingPolishPage").addEventListener("click", () => selectSigilCatalogFiltered({ polishAudio: "missing_audio", pageOnly: true }));
 byId("sigilCatalogList").addEventListener("toggle", (event) => {
   const details = event.target.closest("[data-model-audio]");
   if (details?.open) loadModelAudio(details);
@@ -10410,6 +10442,25 @@ byId("sigilCatalogGenerateSelected").addEventListener("click", async () => {
     if (!ui.sigilCatalogSelectedLineIds.length) throw new Error("Wybrane wpisy nie mają powiązanych kwestii projektu do generowania.");
     await startGeneration(ui.sigilCatalogSelectedLineIds);
     await loadSigilCatalog();
+  } catch (error) { showToast(error.message, true); }
+});
+byId("sigilCatalogGenerationRoute").addEventListener("change", (event) => {
+  const route = event.currentTarget.value;
+  const count = route === "dialogue" ? ui.sigilCatalogSelectedLineIds.length
+    : route === "nameless" ? ui.sigilCatalogSelectedNamelessRefs.length
+      : ui.sigilCatalogSelectedRefs.length;
+  byId("sigilCatalogGenerateActiveSelected").textContent = `Generuj zaznaczone (${formatNumber(count)})`;
+  byId("sigilCatalogGenerateActiveSelected").disabled = count === 0 || (route === "en2" && count > 20000) || Boolean(ui.jobId);
+  const label = { dialogue: "kwestii projektu", catalog: "polskiego tekstu katalogu", en2: "tekstów EN2", nameless: "odpowiedzi Bezimiennego" }[route];
+  byId("sigilCatalogGenerateActiveSelected").title = `Generuje ${label} · liczba oznacza zaznaczone pozycje tej trasy.`;
+});
+byId("sigilCatalogGenerateActiveSelected").addEventListener("click", async () => {
+  const route = byId("sigilCatalogGenerationRoute").value;
+  try {
+    if (route === "dialogue") await startGeneration([...ui.sigilCatalogSelectedLineIds]);
+    else if (route === "catalog") await startSigilContentGeneration([...ui.sigilCatalogSelectedRefs]);
+    else if (route === "en2") await startSigilRevoicedBatchGeneration([...ui.sigilCatalogSelectedRefs]);
+    else await startNamelessGeneration([...ui.sigilCatalogSelectedNamelessRefs]);
   } catch (error) { showToast(error.message, true); }
 });
 byId("sigilCatalogApproveSelected").addEventListener("click", async () => {
@@ -10528,10 +10579,10 @@ async function setSigilRevoicedBulkApproval(approved) {
       body: JSON.stringify({ strrefs, approved }),
     });
     renderSigilCatalogBulkResults(
-      approved ? "Zatwierdzanie audio EN2" : "Cofanie akceptacji audio EN2",
+      approved ? "Zatwierdzanie polskiego audio" : "Cofanie zatwierdzenia polskiego audio",
       result.updated, result.skipped || [],
     );
-    showToast(`${approved ? "Zatwierdzono" : "Cofnięto akceptację"} ${formatNumber(result.updated)} próbek EN2 · pominięto ${formatNumber(result.skipped?.length || 0)}.`);
+    showToast(`${approved ? "Zatwierdzono" : "Cofnięto zatwierdzenie"} ${formatNumber(result.updated)} polskich nagrań · pominięto ${formatNumber(result.skipped?.length || 0)}.`);
     void refreshAfterRevoicedApproval().catch((error) => {
       showToast(`Zapisano zatwierdzenie, ale odświeżenie widoku nie powiodło się: ${error.message}`, true);
     });

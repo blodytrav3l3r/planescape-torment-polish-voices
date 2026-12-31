@@ -50,10 +50,7 @@ def query_dialogues(
     dependencies: DialogueQueryDependencies,
     background_tasks: Any = None,
 ) -> DialoguePage:
-    candidate_lines = [
-        line for line in _candidate_lines(speaker_id, group_id, dependencies)
-        if dependencies.has_polish_text(dependencies.effective_polish_text(line, state))
-    ]
+    candidate_lines = list(_candidate_lines(speaker_id, group_id, dependencies))
     statuses = _audio_statuses(audio_status, hide_polish_audio, state, candidate_lines, dependencies)
     filtered = _filter_group(candidate_lines, group_id, state, dependencies)
     filtered = _filter_dubbing(filtered, dubbing, replacement_strrefs, dependencies.original_sounds)

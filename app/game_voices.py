@@ -5,11 +5,15 @@ import re
 import struct
 import subprocess
 import wave
+from functools import lru_cache
 from pathlib import Path
+
+from app import game_resources
 
 LANG = Path("lang/pl_PL")
 ARCHIVE = LANG / "data/voice.bif"
 MAX_PCM = 22050 * 2 * 60
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _records(data: bytes, start: int, count: int, layout: str):
@@ -59,9 +63,34 @@ def _labels(root: Path) -> dict[str, str]:
 
 def catalog(root: Path) -> list[dict[str, str]]:
     """Include sounds without dialogue labels, such as character reactions."""
-    (root / ARCHIVE).stat()
+    root = root.resolve()
+    stamps = tuple(_catalog_file_stamp(path) for path in (
+        root / "chitin.key", root / LANG / "dialog.tlk", root / ARCHIVE,
+    ))
+    return [{"id": name, "text": text} for name, text in _catalog_cached(str(root), stamps)]
+
+
+def _catalog_file_stamp(path: Path) -> tuple[int, int]:
+    metadata = path.stat()
+    return metadata.st_size, metadata.st_mtime_ns
+
+
+@lru_cache(maxsize=2)
+def _catalog_cached(root_text: str, stamps: tuple[tuple[int, int], ...]) -> tuple[tuple[str, str], ...]:
+    root = Path(root_text)
+    rows = game_resources.run_native("catalog", root)
+    if rows is not None:
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("id"), str)
+            or not isinstance(row.get("text"), str)
+            for row in rows
+        ):
+            raise RuntimeError("Parser Rust zwrócił nieprawidłowy katalog głosów.")
+        return tuple((row["id"], row["text"]) for row in rows)
+
     labels = _labels(root)
-    return [{"id": name, "text": labels.get(name, "")} for name in sorted(_resources(root))]
+    return tuple((name, labels.get(name, "")) for name in sorted(_resources(root)))
 
 
 def _read_clip(root: Path, index: int) -> bytes:

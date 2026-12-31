@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -659,9 +660,13 @@ class Drama3W4A8Adapter:
                        resultCallback: Any = None, errorCallback: Any = None) -> dict[str, numpy.ndarray]:
         if not requests:
             return {}
+        seeded_requests = [
+            request if request.get("seed") is not None else {**request, "seed": secrets.randbits(63)}
+            for request in requests
+        ]
         with self._lock:
             try:
-                return self._generate_batch_locked(requests, cancel_event, progress_callback,
+                return self._generate_batch_locked(seeded_requests, cancel_event, progress_callback,
                                                    lineStartedCallback, resultCallback, errorCallback)
             finally:
                 self.schedule_idle_unload()

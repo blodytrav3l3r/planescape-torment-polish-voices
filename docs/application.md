@@ -29,6 +29,8 @@ Lokalne pliki gry i moda
           │
           ▼
 scripts/build_dialogue_manifest.py ──► manifest + raport
+            │
+            └──► opcjonalny parser Rust (KEY / BIFF / TLK / DLG)
                                           │
                                           ▼
 PowerShell launcher ──► FastAPI / Uvicorn (127.0.0.1)
@@ -49,7 +51,20 @@ Główne komponenty:
 
 | Ścieżka | Rola |
 | --- | --- |
-| `app/server.py` | Serwer HTTP/API, stan pracowni, zadania generowania, profile głosów, przegląd audio i budowanie paczki. |
+| `app/server.py` | Punkt składania aplikacji oraz tymczasowa warstwa zgodności dla istniejących wywołań; pozostałe domeny są nadal przenoszone etapami. |
+| `app/api/routers/` | Routery dialogów, selekcji, edycji dubbingu, review, ustawień, referencji głosu, próbek, lokalizacji, audio modeli i Sigil. Routery zachowują dotychczasowe ścieżki HTTP. |
+| `app/audio_review.py` | Reguły zbiorczego zatwierdzania audio oraz kolejka zadań review. |
+| `app/dialogue_selection.py` | Walidacja filtrów selekcji i filtrowanie dialogów do zmian ochrony dubbingu. |
+| `app/api/routers/nameless.py` | Trasy odczytu i filtrowania odpowiedzi Bezimiennego oraz ich wersji audio. |
+| `app/api/routers/drama_settings.py` | Trasy ustawień referencji Drama3 oraz zasobów W4A8. |
+| `app/speech_text.py`, `app/state_validation.py` | Oczyszczanie i przygotowanie tekstu TTS, wskazówki aktorskie, reguły wymowy oraz walidacja trwałego stanu. |
+| `app/reference_audio_files.py` | Indeksuje pliki źródłowych nagrań referencyjnych i sprawdza ich położenie względem katalogu moda. |
+| `app/game_resources.py`, `rust/pst_game_resources/` | Opcjonalne natywne parsowanie zasobów gry; aplikacja używa implementacji Python, gdy binarka Rust nie jest dostępna. |
+| `app/location_config.py`, `app/api/routers/locations.py` | Walidacja i zapis lokalizacji gry oraz modeli; ścieżki pozostają w lokalnym `config/local.toml`. |
+| `app/api/routers/pronunciation.py` | Reguły wymowy, słownik i podgląd tekstu TTS. |
+| `app/api/routers/model_audio.py` | Strumieniowanie nagrań, lista wersji modelu i ich ocena/usuwanie. |
+
+Parser można zbudować lokalnie przez `scripts/build_pst_game_resources.ps1`. Workflow `application-ci.yml` kompiluje go na Windows x64, Linux x64, macOS ARM64 i macOS x64 oraz zapisuje artefakty CI. Po opublikowaniu wydania workflow `release-game-resource-parser.yml` dołącza te binarki i pliki SHA-256 do wydania. Dla pakietu aplikacji binarkę należy umieścić w `rust/pst_game_resources/bin/<platform>/pst-game-resources[.exe]`; adapter wybiera ten plik przed lokalnym buildem, a bez niego nadal używa Pythona.
 | `app/tts_engines.py` | Adaptery silników VoxCPM2 i Reverb-TTS. |
 | `app/local_models.py` | Katalog modeli lokalnych i bezpieczne operacje zarządzania cache Hugging Face oraz lokalnymi wagami. |
 | `app/drama3_runtime.py`, `app/drama3_w4a8_runtime.py` | Osobne runtime Drama 3 GGUF/audio.cpp oraz W4A8/ComfyUI/PyTorch. |
