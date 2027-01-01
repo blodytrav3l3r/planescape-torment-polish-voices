@@ -337,6 +337,66 @@ def test_game_catalog_counts_spell_descriptions_from_2da_contexts(monkeypatch, t
     assert catalog["items"][0]["contexts"]["spell_descriptions"][0]["field"] == "SPELDESC.DESCRIPTION"
 
 
+def test_game_catalog_dialogue_total_excludes_standalone_spell_names():
+    spell_name = {
+        "strref": 8804,
+        "english_game_text": "Ignus' Fury",
+        "project_language_game_text": "Furia Ignusa",
+        "categories": ["npc_dialogue", "spell"],
+        "contexts": {"spell_descriptions": [{"resref": "SPWI112", "kind": "spell_description"}]},
+        "project_polish_audio_line_ids": [],
+    }
+    spoken_line = {
+        "strref": 8805,
+        "english_game_text": "Come Here",
+        "project_language_game_text": "Chodź tutaj",
+        "categories": ["npc_dialogue", "spell"],
+        "contexts": {"npc_dialogues": ["DIGNUS"], "spell_descriptions": [{"resref": "SPWI112"}]},
+        "project_polish_audio_line_ids": [],
+    }
+
+    summary = catalog_inventory._gameCatalogSummary([spell_name, spoken_line])
+
+    assert catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(spell_name)
+    assert not catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(spoken_line)
+    assert summary["npc_dialogue_strrefs"] == 1
+
+
+def test_game_catalog_keeps_standalone_spell_name_when_english_audio_exists():
+    item = {
+        "strref": 8804,
+        "english_game_text": "Ignus' Fury",
+        "project_language_game_text": "Furia Ignusa",
+        "categories": ["npc_dialogue", "spell"],
+        "contexts": {"spell_descriptions": [{"resref": "SPWI112", "kind": "spell_description"}]},
+        "sources": {"en": [{"audio": {"exists": True}}], "en2": []},
+        "project_polish_audio_line_ids": [],
+    }
+
+    assert not catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(item)
+    assert catalog_inventory._gameCatalogSummary([item])["npc_dialogue_strrefs"] == 1
+
+
+def test_game_catalog_excludes_standalone_bestiary_names_without_english_audio():
+    item = {
+        "strref": 263,
+        "english_game_text": "Deionarra",
+        "project_language_game_text": "Deionarra",
+        "categories": ["bestiary", "character_name"],
+        "contexts": {
+            "runtime_bestiary": [{
+                "resref": "BESTIARY:16",
+                "kind": "bestiary_name",
+                "field": "bestiary[].name",
+            }],
+        },
+        "project_polish_audio_line_ids": [],
+    }
+
+    assert catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(item)
+    assert catalog_inventory._gameCatalogSummary([item])["total_strrefs"] == 0
+
+
 def test_game_catalog_classifies_runtime_character_help_strrefs(monkeypatch, tmp_path):
     monkeypatch.setattr(
         catalog_inventory,

@@ -9364,10 +9364,18 @@ function setSigilCatalogContentEditorsDisabled(disabled) {
 async function startSigilContentGeneration(strrefs) {
   if (ui.jobId) throw new Error("Poczekaj na zakończenie bieżącego zadania generowania.");
   if (!strrefs.length) throw new Error("Zaznacz co najmniej jeden wpis katalogu do generowania.");
+  const overrides = Object.fromEntries(strrefs.flatMap((strref) => {
+    const card = byId("sigilCatalogList").querySelector(`[data-sigil-content="${strref}"]`);
+    if (!card) return [];
+    const text = card.querySelector(`[data-sigil-content-text="${strref}"]`);
+    const voice = card.querySelector(`[data-sigil-content-voice="${strref}"]`);
+    if (!text || !voice) return [];
+    return [[String(strref), { text: text.value.trim(), speaker_id: voice.value }]];
+  }));
   unlockGenerationCompletionAudio();
   const result = await api("/api/sigil/catalog/polish-audio/bulk", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ strrefs }),
+    body: JSON.stringify({ strrefs, overrides }),
   });
   trackSigilContentGeneration(result);
 }

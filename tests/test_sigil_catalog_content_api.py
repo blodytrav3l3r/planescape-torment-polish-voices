@@ -112,6 +112,55 @@ def test_sigil_read_aloud_candidates_include_legacy_en2_category_override(monkey
     assert candidates == {4111}
 
 
+def test_sigil_read_aloud_candidates_exclude_test_journal_entry(monkeypatch):
+    item = {
+        "strref": 61617,
+        "categories": ["journal"],
+        "english_game_text": "This is a test. Had this been a real journal entry...",
+        "project_language_game_text": "To jest testowy wpis dziennika.",
+        "contexts": {"journal_entries": [{"kind": "journal_entry"}]},
+        "sources": {"en": [], "en2": [], "project_polish_line_ids": []},
+    }
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [item]})
+
+    candidates = server.sigil_catalog_read_aloud_candidate_refs({}, [], [])
+
+    assert candidates == set()
+
+
+def test_sigil_catalog_strrefs_exclude_test_journal_but_keep_real_test_wording(monkeypatch, tmp_path):
+    state = {}
+    testItem = {
+        "strref": 61617, "categories": ["journal"],
+        "english_game_text": "This is a test. Had this been a real journal entry...",
+        "project_language_game_text": "Testowy wpis dziennika.",
+        "contexts": {"journal_entries": [{"kind": "journal_entry"}]},
+        "sources": {"en": [], "en2": [], "project_polish_line_ids": []},
+    }
+    realItem = {
+        "strref": 61618, "categories": ["journal"],
+        "english_game_text": "This is a test of your courage.",
+        "project_language_game_text": "To próba twojej odwagi.",
+        "contexts": {"journal_entries": [{"kind": "journal_entry"}]},
+        "sources": {"en": [], "en2": [], "project_polish_line_ids": []},
+    }
+    catalogPath = tmp_path / "sigil-catalog.json"
+    catalogPath.touch()
+    monkeypatch.setattr(server, "SIGIL_CATALOG_PATH", catalogPath)
+    monkeypatch.setattr(server, "_sigilAudioStatusSets", lambda *_args: (set(), set()))
+    monkeypatch.setattr(server, "revoiced_voice_audio_index", lambda *_args: {})
+    monkeypatch.setattr(server, "sigil_catalog_audio_index", lambda *_args: {})
+    monkeypatch.setattr(server, "_nameless_summary", lambda *_args: {
+        "models": {}, "_generated_strrefs_by_engine": {}, "_approved_strrefs_by_engine": {},
+    })
+    client = _client(monkeypatch, state, [testItem, realItem])
+
+    response = client.get("/api/sigil/catalog/strrefs?category=journal")
+
+    assert response.status_code == 200
+    assert response.json()["strrefs"] == [61618]
+
+
 def test_sigil_generation_startup_resumes_only_saved_unaccounted_job_scope(monkeypatch, tmp_path):
     job_id = "a" * 32
     jobs_path = tmp_path / "sigil-jobs.json"
@@ -262,8 +311,10 @@ def test_sigil_catalog_resume_uses_current_w4a8_engine_for_batching(monkeypatch)
         {
             "strref": strref,
             "content_id": f"pst-ee:f879961e267c9c74:{strref}",
+            "english_game_text": f"Item description {strref}.",
             "categories": ["item_description"],
             "project_language_game_text": f"Opis {strref}.",
+            "contexts": {"item_descriptions": [{"kind": "description"}]},
             "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
         }
         for strref in (4100, 4101)
@@ -314,6 +365,55 @@ def test_sigil_catalog_resume_uses_current_w4a8_engine_for_batching(monkeypatch)
     assert server.JOBS[job_id]["state"] == "completed"
     assert server.JOBS[job_id]["completed"] == 2
     assert len(state_snapshots) == 1
+
+
+def test_sigil_catalog_w4a8_batch_failure_retries_entries_individually(monkeypatch):
+    refs = (4160, 4161, 4162)
+    items = [
+        {
+            "strref": strref,
+            "content_id": f"pst-ee:f879961e267c9c74:{strref}",
+            "english_game_text": f"Item description {strref}.",
+            "categories": ["item_description"],
+            "project_language_game_text": f"Opis {strref}.",
+            "contexts": {"item_descriptions": [{"kind": "description"}]},
+            "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+        }
+        for strref in refs
+    ]
+    state = {
+        "tts_engine": server.W4A8_ENGINE_ID,
+        "sigil_voice_routes": {str(strref): "narrator" for strref in refs},
+        "sigil_text_overrides": {},
+        "voice_samples": {},
+    }
+    job_id = "9" * 32
+    calls = []
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": items})
+    monkeypatch.setattr(server, "state_snapshot", lambda: copy.deepcopy(state))
+    monkeypatch.setattr(server, "JOBS", {
+        job_id: {"id": job_id, "state": "queued", "generated": [], "skipped": [], "total": len(refs)},
+    })
+    monkeypatch.setattr(server, "_persist_sigil_generation_job_locked", lambda *_args: None)
+    monkeypatch.setattr(server, "_generate_sigil_catalog_w4a8_batch", lambda *_args: (_ for _ in ()).throw(RuntimeError("awaria partii")))
+    monkeypatch.setattr(server, "sigil_catalog_acting_direction", lambda *_args: None)
+
+    def generate(_speaker_id, payload):
+        strref = payload["catalog_strref"]
+        calls.append(strref)
+        if strref == 4161:
+            raise RuntimeError("pojedyncza kwestia nie działa")
+        return {"id": f"{strref:032x}"}
+
+    monkeypatch.setattr(server, "generate_voice_sample", generate)
+
+    server.run_sigil_catalog_content_generation(job_id, list(refs), state, threading.Event())
+
+    job = server.JOBS[job_id]
+    assert calls == list(refs)
+    assert [row["strref"] for row in job["generated"]] == [4160, 4162]
+    assert job["skipped"] == [{"strref": 4161, "reason": "pojedyncza kwestia nie działa"}]
+    assert job["state"] == "completed_with_errors"
 
 
 def test_sigil_enqueue_storage_failure_rolls_back_own_edit_and_preserves_concurrent_ref(monkeypatch, tmp_path):
@@ -1333,6 +1433,110 @@ def test_sigil_catalog_bulk_generation_runs_as_trackable_background_job(monkeypa
     assert generated == [("narrator", {"text": "Poprawiony tekst.", "catalog_strref": 4120})]
 
 
+def test_sigil_catalog_bulk_generation_accepts_polish_game_text_without_english_audio(monkeypatch):
+    state = {
+        "sigil_categories": {}, "sigil_text_overrides": {},
+        "sigil_voice_routes": {"4124": "narrator"}, "voice_samples": {},
+    }
+    item = {
+        "strref": 4124,
+        "categories": ["item_description"],
+        "english_game_text": "A description that has no recorded source audio.",
+        "project_language_game_text": "Polski opis z plików gry.",
+        "contexts": {"item_descriptions": [{"kind": "description"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+    }
+    generated = []
+    monkeypatch.setattr(
+        server, "generate_voice_sample",
+        lambda speaker, payload: generated.append((speaker, payload)) or {"id": "d" * 32},
+    )
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch)
+    client = _client(monkeypatch, state, [item])
+
+    response = client.post("/api/sigil/catalog/polish-audio/bulk", json={"strrefs": [4124]})
+
+    assert response.status_code == 200
+    assert captured.wait(1)
+    worker(*worker_arguments[0])
+    job = client.get(f"/api/generation/{response.json()['job_id']}").json()
+    assert job["state"] == "completed"
+    assert job["generated"] == [{"strref": 4124, "sample_id": "d" * 32, "speaker_id": "narrator"}]
+    assert job["skipped"] == []
+    assert generated == [("narrator", {"text": "Polski opis z plików gry.", "catalog_strref": 4124})]
+
+
+def test_sigil_catalog_hides_and_skips_unvoiced_standalone_spell_names(monkeypatch):
+    state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}, "voice_samples": {}}
+    item = {
+        "strref": 8612,
+        "categories": ["spell"],
+        "english_game_text": "Armor",
+        "project_language_game_text": "Zbroja",
+        "contexts": {"spell_descriptions": [{"resref": "SPWI112", "kind": "spell_description"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+    }
+    generated = []
+    monkeypatch.setattr(server, "generate_voice_sample", lambda *_args: generated.append(True) or {"id": "e" * 32})
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch)
+    client = _client(monkeypatch, state, [item])
+
+    catalog = client.get("/api/sigil/catalog?category=spell&polish_audio=all")
+    response = client.post("/api/sigil/catalog/polish-audio/bulk", json={"strrefs": [8612]})
+
+    assert catalog.status_code == 200
+    assert catalog.json()["items"] == []
+    assert response.status_code == 200
+    assert captured.wait(1)
+    worker(*worker_arguments[0])
+    job = client.get(f"/api/generation/{response.json()['job_id']}").json()
+    assert job["generated"] == []
+    assert job["skipped"] == [{
+        "strref": 8612,
+        "reason": "Samodzielna nazwa bez angielskiego audio nie jest kwestią do generowania.",
+    }]
+    assert generated == []
+
+
+def test_sigil_catalog_bulk_generation_uses_visible_text_and_voice_overrides(monkeypatch):
+    state = {
+        "sigil_categories": {}, "sigil_text_overrides": {},
+        "sigil_voice_routes": {"4120": server.NAMELESS_PROFILE_ID, "4121": server.NAMELESS_PROFILE_ID}, "voice_samples": {},
+    }
+    items = [
+        {"strref": value, "categories": ["item_description"],
+         "english_game_text": f"Base item description {value}.",
+         "project_language_game_text": f"Opis bazowy {value}.",
+         "contexts": {"item_descriptions": [{"kind": "description"}]},
+         "sources": {"project_polish_line_ids": [], "en": [], "en2": []}}
+        for value in (4120, 4121)
+    ]
+    generated = []
+    monkeypatch.setattr(
+        server, "generate_voice_sample",
+        lambda speaker, payload: generated.append((speaker, payload)) or {"id": f"{payload['catalog_strref']:032x}"},
+    )
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch)
+    client = _client(monkeypatch, state, items)
+
+    response = client.post("/api/sigil/catalog/polish-audio/bulk", json={
+        "strrefs": [4120, 4121],
+        "overrides": {"4120": {"text": "Tekst wpisany w formularzu.", "speaker_id": "narrator"}},
+    })
+
+    assert response.status_code == 200
+    assert captured.wait(1)
+    worker(*worker_arguments[0])
+    assert generated == [
+        ("narrator", {"text": "Tekst wpisany w formularzu.", "catalog_strref": 4120}),
+        (server.NAMELESS_PROFILE_ID, {"text": "Opis bazowy 4121.", "catalog_strref": 4121}),
+    ]
+    assert state["sigil_text_overrides"] == {"4120": "Tekst wpisany w formularzu."}
+    assert state["sigil_voice_routes"] == {
+        "4120": "narrator", "4121": server.NAMELESS_PROFILE_ID,
+    }
+
+
 def test_sigil_catalog_bulk_generation_keeps_unfinished_entries_retryable_after_cancel(monkeypatch):
     state = {
         "sigil_categories": {}, "sigil_text_overrides": {},
@@ -1541,6 +1745,41 @@ def test_sigil_catalog_audio_history_includes_en2_and_nameless_audio(monkeypatch
     assert en2.json()["items"][0]["approved_current"] is True
     assert nameless.json()["items"][0]["source_kind"] == "nameless_response"
     assert nameless.json()["items"][0]["audio_url"] == f"/api/nameless/audio/4125/{nameless_id}"
+
+
+def test_sigil_catalog_audio_history_excludes_test_journal_audio(monkeypatch, tmp_path):
+    sample_id = "8" * 32
+    audio_dir = tmp_path / "narrator"
+    audio_dir.mkdir()
+    (audio_dir / f"{sample_id}.wav").write_bytes(b"audio")
+    item = {
+        "strref": 61617, "categories": ["journal"],
+        "english_game_text": "This is a test. Had this been a real journal entry...",
+        "project_language_game_text": "To jest testowy wpis dziennika.",
+        "contexts": {"journal_entries": [{"kind": "journal_entry"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": [{"resref": "TEST", "text": "This is a test."}]},
+    }
+    state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {},
+             "voice_samples": {"narrator": [{
+                 "id": sample_id, "purpose": "sigil-catalog-polish", "sigil_catalog_strref": 61617,
+                 "text": "To jest testowy wpis dziennika.",
+                 "text_sha256": server.text_hash("To jest testowy wpis dziennika."),
+             }]}}
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path)
+    monkeypatch.setattr(server, "revoiced_voice_audio_index", lambda _state: {61617: [{
+        "id": "9" * 32, "speaker_id": "narrator", "text": "To jest testowy wpis dziennika.",
+        "audio_url": "/test.wav",
+    }]})
+    monkeypatch.setattr(server, "audio_library_audio_index", lambda: [])
+    client = _client(monkeypatch, state, [item])
+
+    catalog = client.get("/api/sigil/catalog?category=journal&polish_audio=all")
+    history = client.get("/api/sigil/catalog/audio-history?source=all")
+
+    assert catalog.status_code == 200
+    assert catalog.json()["items"] == []
+    assert history.status_code == 200
+    assert history.json()["total"] == 0
 
 
 def test_sigil_catalog_default_voice_routes_force_journal_to_nameless(monkeypatch):

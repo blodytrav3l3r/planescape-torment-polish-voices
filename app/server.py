@@ -59,7 +59,7 @@ from app.original_dubbing import original_sounds
 from app.reference_audio_files import reference_audio_inventory, reference_audio_path_within_root, reference_audio_request_index
 from app import hybrid_dubbing
 from app import revoiced_coverage
-from app.catalog_inventory import _gameCatalogItemHasUsableText
+from app.catalog_inventory import _gameCatalogItemHasUsableText, _gameCatalogItemIsUnvoicedStandaloneName
 from app.asr_runtime import AsrModelRuntime
 from app.audio_quality import analyze_audio, compare_transcripts
 from app.acting_cues import acting_cues_for_segments
@@ -242,6 +242,10 @@ ACTING_INTENTS = {"neutral", "happy", "sad", "angry", "afraid", "ironic", "tende
 ACTING_DELIVERIES = {"neutral", "whisper", "hiss", "raised", "calm", "firm", "trembling", "breathy", "crying", "laughing", "slow", "quick"}
 REVOICED_READ_ALOUD_CATEGORIES = frozenset({"examine", "journal", "quest", "biography", "bestiary", "character_help", "item", "spell"})
 REVOICED_DIALOGUE_CATEGORIES = frozenset({"dialogue", "restored_dialogue"})
+SIGIL_TEST_AUDIO_TEXT_PATTERN = re.compile(
+    r"^\s*[\"'“‘]?\s*this is a test\.\s*had this been a real journal entry\b",
+    re.IGNORECASE,
+)
 PREVIEW_INFERENCE_STEPS = 10
 NARRATOR_PROFILE_ID = "narrator"
 NAMELESS_PROFILE_ID = "nameless"
@@ -4392,9 +4396,9 @@ def write_revoiced_package_component(roots: tuple, selected: list[dict[str, Any]
     dialogue = [item for item in selected if item.get("category") in REVOICED_DIALOGUE_CATEGORIES]
     read_aloud = [item for item in selected if item.get("category") in REVOICED_READ_ALOUD_CATEGORIES]
     if dialogue:
-        write_revoiced_component_group(audio_root, tra_root, tp2, dialogue, job_id, mod_root, "Dodatkowe dialogi EN2", "revoiced-dialogue")
+        write_revoiced_component_group(audio_root, tra_root, tp2, dialogue, job_id, mod_root, "Dodatkowe dialogi po polsku", "revoiced-dialogue")
     if read_aloud:
-        write_revoiced_component_group(audio_root, tra_root, tp2, read_aloud, job_id, mod_root, "Odczyt tekstów · Sigil V2 / EN2", "read-aloud")
+        write_revoiced_component_group(audio_root, tra_root, tp2, read_aloud, job_id, mod_root, "Odczyt tekstów · Sigil V2", "read-aloud")
         append_read_aloud_readme(work_dir)
 
 
@@ -4651,7 +4655,11 @@ def build_package_archive(job_id: str) -> None:
             rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
             package_scope = job.get("package_scope", "full")
             nameless_data = package_nameless_selection(state) if package_scope == "nameless" else None
-            revoiced_selected, revoiced_missing_audio = revoiced_package_audio_selection(state, rows) if package_scope == "full" else ([], 0)
+            if package_scope == "sigil":
+                revoiced_selected = sigil_revoiced_read_aloud_package_selection(state, rows)
+                revoiced_missing_audio = 0
+            else:
+                revoiced_selected, revoiced_missing_audio = revoiced_package_audio_selection(state, rows) if package_scope == "full" else ([], 0)
             sigilCatalogSelected = sigil_catalog_package_audio_selection(state, rows, revoiced_selected) if package_scope in {"full", "sigil"} else []
             additional_selected = revoiced_selected + sigilCatalogSelected
             if package_scope == "nameless":
@@ -4676,7 +4684,7 @@ def build_package_archive(job_id: str) -> None:
             revoiced_snapshot = revoiced_audio_snapshot(additional_selected)
             line_count = len(nameless_selected) if package_scope == "nameless" else len(additional_selected) if package_scope == "sigil" else len(rows) + (len(nameless_selected) if package_scope == "full" else 0) + len(additional_selected)
             read_aloud_count = sum(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in additional_selected)
-            record_package_job_event(job_id, f"Dane gotowe: {line_count} kwestii; dodatkowe EN2: {len(revoiced_selected)}, próbki katalogu Sigil: {len(sigilCatalogSelected)} (odczyt poza dialogami: {read_aloud_count}); nagrania Bezimiennego: {len(audio_snapshot)}.", current={})
+            record_package_job_event(job_id, f"Dane gotowe: {line_count} kwestii; dodatkowe polskie audio: {len(revoiced_selected) + len(sigilCatalogSelected)} (odczyt poza dialogami: {read_aloud_count}); nagrania Bezimiennego: {len(audio_snapshot)}.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
             release = {key: job[key] for key in ("version", "release_type", "package_scope", "base_release_id", "base_version", "notes") if key in job}
             release["include_weidu_exe"] = bool(job.get("include_weidu_exe", True))
@@ -4703,7 +4711,10 @@ def build_package_archive(job_id: str) -> None:
                 )
             current_state = state_snapshot()
             current_nameless_selected = package_nameless_selection({**current_state, "package_audio_source": state["package_audio_source"]})[1] if package_scope in {"full", "nameless"} else []
-            current_en2_selected = revoiced_package_audio_selection(current_state, rows)[0] if package_scope == "full" else []
+            if package_scope == "sigil":
+                current_en2_selected = sigil_revoiced_read_aloud_package_selection(current_state, rows)
+            else:
+                current_en2_selected = revoiced_package_audio_selection(current_state, rows)[0] if package_scope == "full" else []
             current_sigil_selected = sigil_catalog_package_audio_selection(current_state, rows, current_en2_selected) if package_scope in {"full", "sigil"} else []
             current_revoiced_selected = current_en2_selected + current_sigil_selected
             audio_matches = (
@@ -5348,6 +5359,8 @@ def _matchesSigilCatalogFilters(
     namelessApprovedRefs: set[int] | None = None,
     revoicedSourceStrrefs: set[int] | frozenset[int] | None = None,
 ) -> bool:
+    if _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+        return False
     isAudited = item.get("_sigil_audited") is True
     categories = item.get("categories") if isinstance(item.get("categories"), list) else []
     sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
@@ -5691,11 +5704,13 @@ SIGIL_GENERATABLE_CATEGORIES = frozenset({
 
 
 def _sigilCatalogContentEligible(item: dict[str, Any], state: dict[str, Any]) -> bool:
+    if _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+        return False
     polishText = str(_sigilCatalogStateValue(
         state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
     ))
     customCategory = _sigilCatalogCategoryOverride(item, state)
-    if not has_polish_text(polishText):
+    if not has_polish_text(polishText) or not _sigilCatalogHasConfirmedGameSource(item, customCategory):
         return False
     sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
     projectLines = sources.get("project_polish_line_ids") if isinstance(sources.get("project_polish_line_ids"), list) else []
@@ -5740,6 +5755,8 @@ def _sigilCatalogResolvedVoiceRoute(item: dict[str, Any], state: dict[str, Any])
 def _sigilCatalogGenerationSkipReason(item: dict[str, Any] | None, state: dict[str, Any]) -> str:
     if item is None:
         return "Nie znaleziono wpisu w katalogu."
+    if _gameCatalogItemIsUnvoicedStandaloneName(item):
+        return "Samodzielna nazwa bez angielskiego audio nie jest kwestią do generowania."
     sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
     project_lines = sources.get("project_polish_line_ids") if isinstance(sources.get("project_polish_line_ids"), list) else []
     if project_lines:
@@ -6027,10 +6044,13 @@ def generateSigilCatalogPolishAudio(strref: int, payload: dict[str, Any] = Body(
 @app.post("/api/sigil/catalog/polish-audio/bulk")
 def generateSigilCatalogPolishAudioBulk(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     strrefs = payload.get("strrefs")
+    rawOverrides = payload.get("overrides", {})
     if not isinstance(strrefs, list) or not strrefs:
         raise HTTPException(status_code=400, detail="Zaznacz co najmniej jeden wpis katalogu do generowania.")
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in strrefs):
         raise HTTPException(status_code=400, detail="Lista zawiera nieprawidłowy STRREF.")
+    if not isinstance(rawOverrides, dict):
+        raise HTTPException(status_code=400, detail="Ustawienia zaznaczonych wpisów mają nieprawidłowy format.")
     selectedRefs = list(dict.fromkeys(strrefs))
     catalogItems = {
         int(item["strref"]): item for item in _readSigilCatalog().get("items", [])
@@ -6039,6 +6059,21 @@ def generateSigilCatalogPolishAudioBulk(payload: dict[str, Any] = Body(...)) -> 
     catalogRefs = set(catalogItems)
     if any(strref not in catalogRefs for strref in selectedRefs):
         raise HTTPException(status_code=400, detail="Zaznaczenie zawiera wpis spoza katalogu Sigil.")
+    overrides: dict[int, tuple[str, str]] = {}
+    for key, value in rawOverrides.items():
+        try:
+            strref = int(key)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Ustawienia zawierają nieprawidłowy STRREF.") from None
+        if strref not in selectedRefs or not isinstance(value, dict):
+            raise HTTPException(status_code=400, detail=f"Nieprawidłowe ustawienia STRREF {strref}.")
+        text = value.get("text")
+        speakerId = value.get("speaker_id")
+        if not isinstance(text, str) or not has_polish_text(text.strip()):
+            raise HTTPException(status_code=400, detail=f"STRREF {strref}: wpisz polski tekst przed generowaniem.")
+        if not isinstance(speakerId, str) or not valid_voice_profile_id(speakerId):
+            raise HTTPException(status_code=400, detail=f"STRREF {strref}: wybierz prawidłowy profil głosu.")
+        overrides[strref] = (text.strip(), speakerId)
     currentState = state_snapshot()
     defaultRoutes = {
         _sigilCatalogStateKey(catalogItems[strref]): _sigilCatalogDefaultVoiceRoute(catalogItems[strref], currentState)
@@ -6053,7 +6088,19 @@ def generateSigilCatalogPolishAudioBulk(payload: dict[str, Any] = Body(...)) -> 
     def assign_visible_defaults(state: dict[str, Any]) -> dict[str, Any]:
         existing = state.get("sigil_voice_routes", {})
         routes = existing if isinstance(existing, dict) else {}
-        return {**state, "sigil_voice_routes": {**routes, **defaultRoutes}}
+        textOverrides = state.get("sigil_text_overrides", {})
+        textOverrides = textOverrides if isinstance(textOverrides, dict) else {}
+        nextRoutes = {**routes, **defaultRoutes}
+        nextTextOverrides = dict(textOverrides)
+        for strref, (text, speakerId) in overrides.items():
+            item = catalogItems[strref]
+            updateState = {"sigil_text_overrides": nextTextOverrides, "sigil_voice_routes": nextRoutes}
+            nextTextOverrides = _sigilUpdatedContentMap(
+                updateState, "sigil_text_overrides", item, text,
+                remove=text == str(item.get("project_language_game_text") or ""),
+            )
+            nextRoutes = _sigilUpdatedContentMap(updateState, "sigil_voice_routes", item, speakerId)
+        return {**state, "sigil_text_overrides": nextTextOverrides, "sigil_voice_routes": nextRoutes}
 
     return _enqueue_sigil_catalog_content_job(selectedRefs, assign_visible_defaults)
 
@@ -6280,6 +6327,21 @@ def _saved_sigil_generation_sample(
     ), None)
 
 
+def _generate_sigil_catalog_content_sample(
+    strref: int, speaker_id: str, text: str, direction: dict[str, Any] | None,
+) -> dict[str, Any]:
+    saved_sample = _saved_sigil_generation_sample(
+        state_snapshot(), "sigil-catalog-polish", strref, speaker_id, text,
+    )
+    if saved_sample:
+        return {"id": saved_sample.get("id"), "speaker_id": speaker_id}
+    return generate_voice_sample(speaker_id, {
+        "text": text,
+        "catalog_strref": strref,
+        **({"performance_instruction": acting_instruction(direction), "acting_direction": direction} if direction else {}),
+    })
+
+
 def resume_sigil_generation_jobs() -> None:
     if not SIGIL_GENERATION_JOBS_PATH.is_file():
         return
@@ -6470,11 +6532,24 @@ def run_sigil_catalog_content_generation(
                 generated.extend(_generate_sigil_catalog_w4a8_batch(
                     batch, {**live_state, **generation_state}, cancel_event, update_batch_progress,
                 ))
-            except Exception as error:
-                skipped.extend(
-                    {"strref": int(item["strref"]), "reason": str(error)[:240]}
-                    for item, _speaker, _text, _direction in batch
-                )
+            except Exception:
+                for item, speaker_id, text_value, direction in batch:
+                    strref = int(item["strref"])
+                    if cancel_event.is_set():
+                        cancelled = True
+                        skipped.append({"strref": strref, "reason": "przerwano przed wykonaniem"})
+                        continue
+                    try:
+                        result = _generate_sigil_catalog_content_sample(
+                            strref, speaker_id, text_value, direction,
+                        )
+                        generated.append({
+                            "strref": strref,
+                            "sample_id": result.get("id"),
+                            "speaker_id": speaker_id,
+                        })
+                    except Exception as error:
+                        skipped.append({"strref": strref, "reason": str(error)[:240]})
             with JOB_LOCK:
                 JOBS[job_id] = {
                     **JOBS[job_id], "completed": len(generated) + len(skipped), "failed": len(skipped),
@@ -6502,15 +6577,10 @@ def run_sigil_catalog_content_generation(
                     skipped.append({"strref": strref, "reason": _sigilCatalogGenerationSkipReason(item, current)})
                 else:
                     direction = sigil_catalog_acting_direction(current, strref, speaker_id, text_value, item)
-                    saved_sample = _saved_sigil_generation_sample(state_snapshot(), "sigil-catalog-polish", strref, speaker_id, text_value)
-                    if saved_sample:
-                        generated.append({"strref": strref, "sample_id": saved_sample.get("id"), "speaker_id": speaker_id})
-                    else:
-                        result = generate_voice_sample(speaker_id, {
-                            "text": text_value, "catalog_strref": strref,
-                            **({"performance_instruction": acting_instruction(direction), "acting_direction": direction} if direction else {}),
-                        })
-                        generated.append({"strref": strref, "sample_id": result.get("id"), "speaker_id": speaker_id})
+                    result = _generate_sigil_catalog_content_sample(
+                        strref, speaker_id, text_value, direction,
+                    )
+                    generated.append({"strref": strref, "sample_id": result.get("id"), "speaker_id": speaker_id})
             except Exception as error:
                 skipped.append({"strref": strref, "reason": str(error)[:240]})
             with JOB_LOCK:
@@ -6829,6 +6899,8 @@ def _sigilGroupCounts(
     }
     itemNameDescriptionRefs: set[int] = set()
     for item in items:
+        if _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+            continue
         sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
         enSources = sources.get("en") if isinstance(sources.get("en"), list) else []
         en2Sources = sources.get("en2") if isinstance(sources.get("en2"), list) else []
@@ -7033,6 +7105,8 @@ def _sigilStatusCounts(
     revoicedCounts = {group: {"audio": set(), "approved": set()} for group in groups}
     catalogAudioCounts = {group: {"audio": set(), "approved": set()} for group in groups}
     for item in items:
+        if _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+            continue
         strref = int(item.get("strref", -1))
         itemCategories = _sigilEffectiveCategories(item, (customCategories or {}).get(str(strref)))
         if _sigilHiddenReferenceCategories(itemCategories):
@@ -7120,6 +7194,18 @@ def _sigilStatusCounts(
     counts["player_response"]["approved"].update(playerResponseApprovedRefs or set())
     counts["all"]["generated"].update(playerResponseGeneratedRefs or set())
     counts["all"]["approved"].update(playerResponseApprovedRefs or set())
+    for item in items:
+        strref = int(item.get("strref", -1))
+        itemCategories = _sigilEffectiveCategories(item, (customCategories or {}).get(str(strref)))
+        if "player_response" not in itemCategories or _sigilHiddenReferenceCategories(itemCategories):
+            continue
+        for category in itemCategories:
+            if category not in counts:
+                continue
+            if strref in (playerResponseGeneratedRefs or set()):
+                counts[category]["generated"].add(strref)
+            if strref in (playerResponseApprovedRefs or set()):
+                counts[category]["approved"].add(strref)
     statusCounts = {
         f"{group}_{status}_strrefs": len(values[status])
         for group, values in counts.items()
@@ -7333,6 +7419,8 @@ def _sigilCatalogAuditedItems(
             return SIGIL_AUDITED_CACHE[1]
     audited = []
     for item in items:
+        if _sigilCatalogIsTestContent(item):
+            continue
         customCategory = customCategories.get(str(item.get("strref")))
         hasSavedAudio = _sigilCatalogHasSavedAudio(
             item, activeAudioIds, revoicedAudioByStrref, sigilAudioByStrref, namelessGeneratedRefs,
@@ -8995,7 +9083,7 @@ def sigil_catalog_audio_index(state: dict[str, Any], catalog: dict[str, Any]) ->
                     or not isinstance(sampleId, str) or not re.fullmatch(r"[a-f0-9]{32}", sampleId)):
                 continue
             item = items.get(strref)
-            if item is None:
+            if item is None or _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
                 continue
             path = VOICE_SAMPLE_DIR / speakerId / f"{sampleId}.wav"
             if path.is_symlink() or path.resolve().parent != sampleRoot or not path.is_file():
@@ -9052,7 +9140,7 @@ def _sigilCatalogAudioHistoryRows(
     if source in {"all", "catalog"}:
         for strref, samples in sigil_catalog_audio_index(state, catalog).items():
             item = items.get(strref)
-            if item is None:
+            if item is None or _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
                 continue
             for sample in samples:
                 rows.append({
@@ -9089,7 +9177,8 @@ def _sigilCatalogAudioHistoryRows(
         for strref, samples in revoiced_voice_audio_index(state).items():
             item = items.get(strref)
             sources = item.get("sources", {}) if item else {}
-            if (not item or (sources.get("en") or []) or not (sources.get("en2") or [])):
+            if (not item or _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item)
+                    or (sources.get("en") or []) or not (sources.get("en2") or [])):
                 continue
             current_text = item.get("polish_text", item.get("project_language_game_text", ""))
             for sample in samples:
@@ -9935,7 +10024,6 @@ def revoiced_package_audio_selection(
     report_data = get_revoiced_coverage_report()
     if report_data.get("error"):
         return [], 0
-    en_source_strrefs = _sigilEnglishSourceStrrefs()
     occupied_refs = {int(line["strref"]) for line in rows}
     occupied_refs.update(nameless_rows())
     excluded = excluded_strrefs(state)
@@ -9944,7 +10032,7 @@ def revoiced_package_audio_selection(
         for sample in samples:
             strref = sample.get("revoiced_strref")
             if (sample.get("purpose") == "revoiced-polish" and sample.get("approved") is True
-                    and isinstance(strref, int) and strref not in en_source_strrefs):
+                    and isinstance(strref, int)):
                 approved_by_ref.setdefault(strref, []).append((speaker_id, sample))
     selected = []
     missing_audio = 0
@@ -9995,6 +10083,13 @@ def revoiced_package_audio_selection(
     return selected, missing_audio
 
 
+def sigil_revoiced_read_aloud_package_selection(
+    state: dict[str, Any], rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    selected, _ = revoiced_package_audio_selection(state, rows)
+    return [item for item in selected if item.get("category") in REVOICED_READ_ALOUD_CATEGORIES]
+
+
 def sigil_catalog_package_audio_selection(
     state: dict[str, Any], rows: list[dict[str, Any]], revoiced_selected: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -10018,8 +10113,10 @@ def sigil_catalog_package_audio_selection(
         if category not in REVOICED_READ_ALOUD_CATEGORIES:
             continue
         active_id = _sigilCatalogStateValue(state, "sigil_active_catalog_samples", item)
-        sample = next((entry for entry in samples if entry.get("id") == active_id
-                       and entry.get("approved_current") is True), None)
+        approved_current = [entry for entry in samples if entry.get("approved_current") is True]
+        sample = next((entry for entry in approved_current if entry.get("id") == active_id), None)
+        if sample is None:
+            sample = max(approved_current, key=lambda entry: str(entry.get("created_at", "")), default=None)
         if sample is None:
             continue
         speaker_id = str(sample.get("speaker_id") or "")
@@ -10078,6 +10175,8 @@ def sigil_catalog_read_aloud_candidate_refs(
 
 
 def _sigilCatalogReadAloudCategory(item: dict[str, Any], state: dict[str, Any]) -> str:
+    if _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+        return ""
     category_order = ("journal", "quest", "examine", "biography", "bestiary", "character_help", "item", "spell")
     categoryOverride = _sigilCatalogCategoryOverride(item, state)
     categories = _sigilEffectiveCategories(
@@ -10086,6 +10185,17 @@ def _sigilCatalogReadAloudCategory(item: dict[str, Any], state: dict[str, Any]) 
     if "item_description" in categories:
         return "item"
     return next((value for value in category_order if value in categories), "")
+
+
+def _sigilCatalogIsTestContent(item: dict[str, Any]) -> bool:
+    textCandidates = [str(item.get("english_game_text") or "")]
+    sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
+    for language in ("en", "en2"):
+        rows = sources.get(language) if isinstance(sources.get(language), list) else []
+        textCandidates.extend(
+            str(row.get("text") or "") for row in rows if isinstance(row, dict)
+        )
+    return any(SIGIL_TEST_AUDIO_TEXT_PATTERN.match(text) for text in textCandidates)
 
 
 def _sigilCatalogCategoryOverride(item: dict[str, Any], state: dict[str, Any]) -> str | None:
@@ -10156,8 +10266,25 @@ def package_scope_readiness(package_scope: str, audio_source: str, include_weidu
 
 def sigil_package_readiness(state: dict[str, Any], include_weidu_exe: bool) -> dict[str, Any]:
     rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
-    candidates = sigil_catalog_read_aloud_candidate_refs(state, rows, [])
-    selected = sigil_catalog_package_audio_selection(state, rows, [])
+    revoiced_selected = sigil_revoiced_read_aloud_package_selection(state, rows)
+    catalog_candidates = sigil_catalog_read_aloud_candidate_refs(state, rows, revoiced_selected)
+    catalog_selected = sigil_catalog_package_audio_selection(state, rows, revoiced_selected)
+    selected = [*revoiced_selected, *catalog_selected]
+    occupied_refs = {int(line["strref"]) for line in rows}
+    excluded = excluded_strrefs(state)
+    revoiced_candidate_categories = {}
+    for item in get_revoiced_coverage_report().get("items", []):
+        strref = item.get("strref")
+        if (item.get("source") != "revoiced" or item.get("matches_game_tlk") is not True
+                or not isinstance(strref, int) or strref in occupied_refs or strref in excluded):
+            continue
+        category = "dialogue" if item.get("dialog_resources") else state.get("revoiced_categories", {}).get(
+            str(strref), item.get("category", "unclassified"),
+        )
+        if category in REVOICED_READ_ALOUD_CATEGORIES:
+            revoiced_candidate_categories[strref] = category
+    revoiced_candidates = set(revoiced_candidate_categories)
+    candidates = revoiced_candidates | catalog_candidates
     items_by_ref = {
         int(item["strref"]): item
         for item in _readSigilCatalog().get("items", [])
@@ -10165,9 +10292,12 @@ def sigil_package_readiness(state: dict[str, Any], include_weidu_exe: bool) -> d
     }
     candidate_categories = {
         strref: _sigilCatalogReadAloudCategory(items_by_ref[strref], state)
-        for strref in candidates
-        if strref in items_by_ref
+        for strref in candidates if strref in items_by_ref
     }
+    candidate_categories.update({
+        strref: category for strref, category in revoiced_candidate_categories.items()
+        if strref not in items_by_ref
+    })
     missing = max(0, len(candidates) - len(selected))
     blockers = package_installer_blockers(include_weidu_exe)
     if not selected:
@@ -10401,6 +10531,7 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
         build_rows = [line for line in package_lines if line["strref"] not in excluded]
         revoiced_selected, _ = revoiced_package_audio_selection(startup_state, build_rows)
         scoped_state = {**startup_state, "package_audio_source": release["audio_source"]}
+        sigil_catalog_selected = sigil_catalog_package_audio_selection(scoped_state, build_rows, revoiced_selected)
         nameless_rows_data, nameless_selected = package_nameless_selection(scoped_state)
         nameless_readiness = nameless_package_readiness(
             scoped_state, nameless_selected, release["include_weidu_exe"], nameless_rows_data,
@@ -10409,7 +10540,7 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
             raise HTTPException(409, detail="Paczka nie jest gotowa: " + "; ".join(
                 blocker["message"] for blocker in nameless_readiness["blockers"]
             ))
-        included_total += len(revoiced_selected) + len(nameless_selected)
+        included_total += len(revoiced_selected) + len(sigil_catalog_selected) + len(nameless_selected)
     if package_scope == "nameless":
         protected_total = 0
         scoped_state = {**startup_state, "package_audio_source": release["audio_source"]}

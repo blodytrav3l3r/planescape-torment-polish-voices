@@ -85,6 +85,43 @@ def test_sigil_all_counts_union_bezimienny_strrefs_without_double_counting(monke
     assert counts["player_response_approved_strrefs"] == 2
 
 
+def test_sigil_status_counts_include_nameless_audio_in_overlapping_game_categories():
+    item = {
+        "strref": 27608,
+        "categories": ["player_response", "quest"],
+        "sources": {"project_polish_line_ids": []},
+    }
+
+    counts = server._sigilStatusCounts(
+        [item], set(), set(),
+        playerResponseGeneratedRefs={27608}, playerResponseApprovedRefs={27608},
+    )
+
+    assert counts["quest_generated_strrefs"] == 1
+    assert counts["quest_approved_strrefs"] == 1
+    assert counts["player_response_generated_strrefs"] == 1
+    assert counts["player_response_approved_strrefs"] == 1
+
+
+def test_sigil_test_journal_entry_is_excluded_from_audio_counts_and_generation():
+    item = {
+        "strref": 61617,
+        "categories": ["journal"],
+        "english_game_text": "This is a test. Had this been a real journal entry...",
+        "project_language_game_text": "To jest testowy wpis dziennika.",
+        "contexts": {"journal_entries": [{"kind": "journal_entry"}]},
+        "sources": {"en": [], "en2": [], "project_polish_line_ids": []},
+    }
+
+    groupCounts = server._sigilGroupCounts([item])
+    statusCounts = server._sigilStatusCounts([item], set(), set())
+
+    assert groupCounts["journal_strrefs"] == 0
+    assert statusCounts["journal_generated_strrefs"] == 0
+    assert server._sigilCatalogReadAloudCategory(item, {}) == ""
+    assert not server._sigilCatalogContentEligible(item, {})
+
+
 def test_sigil_status_counts_keep_automatic_content_classification(monkeypatch):
     line = {"id": "item-line", "group_id": "minor_npcs", "speaker_id": "able"}
     monkeypatch.setattr(server, "LINE_BY_ID", {line["id"]: line})
@@ -809,7 +846,7 @@ def test_sigil_catalog_summary_exposes_nameless_file_counts(monkeypatch, tmp_pat
     catalog_path.write_text("{}", encoding="utf-8")
     item = {
         "strref": 4102,
-        "categories": ["player_response"],
+        "categories": ["player_response", "quest"],
         "sources": {"project_polish_line_ids": [], "en": [], "en2": [{"resref": "EN2VOICE"}]},
     }
     state = {"tts_engine": "engine-a", "sigil_categories": {}, "replace_original_strrefs": []}
@@ -836,6 +873,8 @@ def test_sigil_catalog_summary_exposes_nameless_file_counts(monkeypatch, tmp_pat
 
     assert result["summary"]["player_response_generated_strrefs"] == 1
     assert result["summary"]["player_response_approved_strrefs"] == 1
+    assert result["summary"]["quest_generated_strrefs"] == 1
+    assert result["summary"]["quest_approved_strrefs"] == 1
     assert result["summary"]["player_response_text_strrefs"] == 1
     assert result["summary"]["player_response_missing_audio_strrefs"] == 0
     assert result["summary"]["player_response_nameless_audio_files"] == 2

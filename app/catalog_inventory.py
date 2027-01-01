@@ -1114,6 +1114,7 @@ def _gameCatalogSummary(
     visibleItems = [
         item for item in items
         if _gameCatalogItemHasUsableText(item, manifestLinesById)
+        and not _gameCatalogItemIsUnvoicedStandaloneName(item)
         if "ui_reference" not in item.get("categories", [])
         and item.get("categories") not in (["empty"], ["item"], ["character_name"])
     ]
@@ -1142,6 +1143,36 @@ def _gameCatalogSummary(
         "empty_strrefs": sum(item["categories"] == ["empty"] for item in visibleItems),
         "strrefs_with_project_polish_audio": sum(bool(item["project_polish_audio_line_ids"]) for item in items),
     }
+
+
+def _gameCatalogItemIsUnvoicedStandaloneName(item: dict[str, Any]) -> bool:
+    rawCategories = item.get("categories") if isinstance(item.get("categories"), list) else []
+    categories = {category for category in rawCategories if isinstance(category, str)}
+    if not categories.intersection({"spell", "item", "item_description", "character_name"}):
+        return False
+    contexts = item.get("contexts") if isinstance(item.get("contexts"), dict) else {}
+    if "spell" in categories and not contexts.get("spell_descriptions"):
+        return False
+    speechContexts = (
+        "npc_dialogues", "player_responses", "journal_entries", "runtime_quests",
+        "examine_regions", "biographies", "character_help",
+    )
+    if any(contexts.get(key) for key in speechContexts):
+        return False
+    sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
+    hasEnglishAudio = any(
+        isinstance(source, dict)
+        and isinstance(source.get("audio"), dict)
+        and source["audio"].get("exists") is True
+        for key in ("en", "en2")
+        for source in (sources.get(key) if isinstance(sources.get(key), list) else [])
+    )
+    if hasEnglishAudio:
+        return False
+    return _looksLikeNonSpeechName(
+        str(item.get("english_game_text") or ""),
+        str(item.get("project_language_game_text") or ""),
+    )
 
 
 def _gameCatalogItemHasUsableText(

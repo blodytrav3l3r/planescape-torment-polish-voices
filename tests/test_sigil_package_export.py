@@ -34,8 +34,10 @@ def test_sigil_catalog_package_selection_includes_only_active_current_approved_r
     item = {
         "strref": 7001,
         "content_id": content_id,
+        "english_game_text": "A dustman badge.",
         "project_language_game_text": "Opis przedmiotu po polsku.",
         "categories": ["item_description"],
+        "contexts": {"item_descriptions": [{"kind": "description"}]},
         "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
     }
     state = {
@@ -67,7 +69,46 @@ def test_sigil_catalog_package_selection_includes_only_active_current_approved_r
     }]
 
 
-def test_sigil_catalog_package_selection_omits_dialogue_en2_and_unapproved_entries(monkeypatch, tmp_path):
+def test_sigil_catalog_package_uses_latest_approved_current_sample_when_none_is_active(monkeypatch, tmp_path):
+    audio_root = tmp_path / "voices" / "narrator"
+    audio_root.mkdir(parents=True)
+    older_id = "1" * 32
+    newest_id = "2" * 32
+    (audio_root / f"{older_id}.wav").write_bytes(b"older approved audio")
+    newest_path = audio_root / f"{newest_id}.wav"
+    newest_path.write_bytes(b"new approved audio")
+    content_id = "pst-ee:0123456789abcdef:7008"
+    text = "Kolejny opis przedmiotu."
+    item = {
+        "strref": 7008,
+        "content_id": content_id,
+        "english_game_text": "Another item description.",
+        "project_language_game_text": text,
+        "categories": ["item_description"],
+        "contexts": {"item_descriptions": [{"kind": "description"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+    }
+    samples = [{
+        "id": older_id, "purpose": "sigil-catalog-polish", "sigil_catalog_strref": 7008,
+        "sigil_catalog_content_id": content_id, "text_sha256": server.text_hash(text),
+        "approved": True, "created_at": "2026-12-01T10:00:00",
+    }, {
+        "id": newest_id, "purpose": "sigil-catalog-polish", "sigil_catalog_strref": 7008,
+        "sigil_catalog_content_id": content_id, "text_sha256": server.text_hash(text),
+        "approved": True, "created_at": "2026-12-02T10:00:00",
+    }]
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path / "voices")
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [item]})
+    monkeypatch.setattr(server, "nameless_rows", lambda: {})
+
+    selected = server.sigil_catalog_package_audio_selection({"voice_samples": {"narrator": samples}}, [], [])
+
+    assert len(selected) == 1
+    assert selected[0]["sample_id"] == newest_id
+    assert selected[0]["source"] == newest_path
+
+
+def test_sigil_catalog_package_selection_includes_en2_and_omits_dialogue_and_unapproved_entries(monkeypatch, tmp_path):
     audio_root = tmp_path / "voices" / "narrator"
     audio_root.mkdir(parents=True)
     items = []
@@ -86,8 +127,12 @@ def test_sigil_catalog_package_selection_omits_dialogue_en2_and_unapproved_entri
         items.append({
             "strref": strref,
             "content_id": content_id,
+            "english_game_text": f"English text {strref}.",
             "project_language_game_text": text,
             "categories": categories,
+            "contexts": {
+                "item_descriptions": [{"kind": "description"}] if "item_description" in categories else [],
+            },
             "sources": {"project_polish_line_ids": [], **sources},
         })
         samples.append({
@@ -106,7 +151,53 @@ def test_sigil_catalog_package_selection_omits_dialogue_en2_and_unapproved_entri
         {"voice_samples": {"narrator": samples}, "sigil_active_catalog_samples": active}, [], [],
     )
 
-    assert selected == []
+    assert [item["strref"] for item in selected] == [7101]
+
+
+def test_sigil_package_readiness_includes_approved_read_aloud_audio_regardless_of_english_source(monkeypatch, tmp_path):
+    sample_id = "f" * 32
+    audio_root = tmp_path / "voices" / "narrator"
+    audio_root.mkdir(parents=True)
+    (audio_root / f"{sample_id}.wav").write_bytes(b"approved journal audio")
+    strref = 7201
+    text = "Wpis do dziennika."
+    catalog_item = {
+        "strref": strref,
+        "content_id": f"pst-ee:{strref:016x}:{strref}",
+        "english_game_text": "A journal entry.",
+        "project_language_game_text": text,
+        "categories": ["journal"],
+        "contexts": {"journal_entries": [{"kind": "journal"}]},
+        "sources": {"project_polish_line_ids": [], "en": [{"resref": "VV7201"}], "en2": []},
+    }
+    state = {
+        "voice_samples": {"narrator": [{
+            "id": sample_id,
+            "purpose": "revoiced-polish",
+            "revoiced_strref": strref,
+            "text": text,
+            "approved": True,
+            "created_at": "2026-12-30T12:00:00",
+        }]},
+        "revoiced_categories": {str(strref): "journal"},
+        "sigil_active_catalog_samples": {},
+    }
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path / "voices")
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [catalog_item]})
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {"items": [{
+        "source": "revoiced", "strref": strref, "matches_game_tlk": True,
+        "dialog_resources": [], "category": "journal",
+    }]})
+    monkeypatch.setattr(server, "canonical_package_lines", lambda: [])
+    monkeypatch.setattr(server, "nameless_rows", lambda: {})
+    monkeypatch.setattr(server, "package_installer_blockers", lambda _include: [])
+    monkeypatch.setattr(server, "pst_forever_runtime_ready", lambda: True)
+
+    readiness = server.sigil_package_readiness(state, include_weidu_exe=False)
+
+    assert readiness["included"] == 1
+    assert readiness["sigil_catalog_read_aloud"] == 1
+    assert readiness["ready"] is True
 
 
 def test_sigil_catalog_package_selection_rejects_audio_outside_sample_root(monkeypatch, tmp_path):
@@ -156,15 +247,19 @@ def test_package_readiness_reports_sigil_catalog_audio_for_mod_export(monkeypatc
     item = {
         "strref": 7002,
         "content_id": content_id,
+        "english_game_text": "A complete item description.",
         "project_language_game_text": text,
         "categories": ["item_description"],
+        "contexts": {"item_descriptions": [{"kind": "description"}]},
         "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
     }
     missing_item = {
         "strref": 7004,
         "content_id": "pst-ee:0123456789abcdef:7004",
+        "english_game_text": "Another description.",
         "project_language_game_text": "Opis kolejnego obiektu.",
         "categories": ["examine"],
+        "contexts": {"examine_regions": [{"resref": "AR0001"}]},
         "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
     }
     en2_only_item = {
@@ -293,7 +388,7 @@ def test_sigil_scope_writes_only_its_read_aloud_component(monkeypatch, tmp_path)
 
     root = work / "PST_Sigil_V2"
     tp2 = (work / "setup-PST_Sigil_V2.tp2").read_text(encoding="utf-8")
-    assert "BEGIN ~Odczyt tekstów · Sigil V2 / EN2~" in tp2
+    assert "BEGIN ~Odczyt tekstów · Sigil V2~" in tp2
     assert "companions" not in tp2 and "Bezimiennego" not in tp2
     assert (root / "audio" / "read-aloud" / "VT7007.WAV").is_file()
     assert "@7007 = ~Opis bestiariusza.~ [VT7007]" in (root / "tra" / "pl_PL" / "read-aloud.tra").read_text(encoding="utf-8")
