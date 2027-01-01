@@ -631,6 +631,77 @@ def test_sigil_catalog_bulk_generation_uses_and_saves_default_voice_for_en2_ques
     assert state["sigil_voice_routes"] == {"4105": server.NAMELESS_PROFILE_ID}
 
 
+def test_sigil_catalog_bulk_generation_infers_confirmed_npc_voice(monkeypatch):
+    state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}, "voice_samples": {}}
+    item = {
+        "strref": 4142,
+        "categories": ["npc_dialogue"],
+        "english_game_text": "The guard steps aside.",
+        "project_language_game_text": "Strażnik odsuwa się na bok.",
+        "contexts": {
+            "npc_dialogues": ["DGRACE"],
+            "npc_dialogue_owners": [{"candidates": [{"cre_resref": "GRACE", "name": "Nie-Sława"}]}],
+            "area_actor_contexts": [{"actor_name": "Fall-from-Grace"}],
+        },
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": [{"resref": "VV4142"}]},
+    }
+    generated = []
+    monkeypatch.setattr(
+        server, "generate_voice_sample",
+        lambda speaker, payload: generated.append((speaker, payload)) or {"id": "c" * 32},
+    )
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch)
+    client = _client(monkeypatch, state, [item])
+    monkeypatch.setattr(server, "CHARACTER_BY_ID", {"grace": {"speaker_id": "grace"}})
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    monkeypatch.setattr(server, "_persist_sigil_generation_jobs_locked", lambda: None)
+    monkeypatch.setattr(server, "JOBS", {})
+    monkeypatch.setattr(server, "CANCEL_EVENTS", {})
+    monkeypatch.setattr(server, "SIGIL_JOB_RECOVERY", {})
+    monkeypatch.setattr(server.LOCAL_MODEL_INSTALL_MANAGER, "snapshot", lambda: {"status": "idle"})
+    monkeypatch.setattr(server, "MODEL_STATUS", {"status": "unloaded"})
+
+    response = client.post(
+        "/api/sigil/catalog/polish-audio/bulk",
+        json={"strrefs": [4142]},
+    )
+
+    assert response.status_code == 200
+    assert captured.wait(1)
+    worker(*worker_arguments[0])
+    job = client.get(f"/api/generation/{response.json()['job_id']}").json()
+    assert job["generated"] == [{"strref": 4142, "sample_id": "c" * 32, "speaker_id": "grace"}]
+    assert job["skipped"] == []
+    assert generated == [("grace", {"text": "Strażnik odsuwa się na bok.", "catalog_strref": 4142})]
+    assert state["sigil_voice_routes"] == {"4142": "grace"}
+
+
+def test_sigil_catalog_npc_dialogue_requires_confirmed_game_context():
+    item = {
+        "strref": 4143,
+        "categories": ["npc_dialogue"],
+        "english_game_text": "An unlinked line.",
+        "project_language_game_text": "Niepowiązana kwestia.",
+        "contexts": {},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+    }
+
+    assert server._sigilCatalogContentEligible(item, {}) is False
+
+
+def test_sigil_catalog_npc_dialogue_linked_to_project_is_not_catalog_eligible():
+    item = {
+        "strref": 4144,
+        "categories": ["npc_dialogue"],
+        "english_game_text": "A managed project line.",
+        "project_language_game_text": "Zarządzana kwestia projektu.",
+        "contexts": {"npc_dialogues": ["DGUARD"]},
+        "sources": {"project_polish_line_ids": ["line-4144"], "en": [], "en2": []},
+    }
+
+    assert server._sigilCatalogContentEligible(item, {}) is False
+
+
 def test_sigil_catalog_generation_skip_reason_identifies_unconfirmed_game_context():
     item = {
         "strref": 4106,

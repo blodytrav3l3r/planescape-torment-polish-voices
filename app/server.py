@@ -5699,7 +5699,7 @@ def setSigilCatalogCategory(payload: dict[str, Any] = Body(...)) -> dict[str, An
 
 
 SIGIL_GENERATABLE_CATEGORIES = frozenset({
-    "item_description", "journal", "quest", "examine", "biography", "bestiary", "character_help", "spell",
+    "npc_dialogue", "item_description", "journal", "quest", "examine", "biography", "bestiary", "character_help", "spell",
 })
 
 
@@ -5722,12 +5722,54 @@ def _sigilCatalogContentEligible(item: dict[str, Any], state: dict[str, Any]) ->
     hasConfirmedContext = _sigilCatalogHasConfirmedGameSource(item, customCategory)
     if hasConfirmedContext:
         return True
-    if "quest" in categories:
+    if categories and any(category in {"npc_dialogue", "quest"} for category in categories):
         return False
     return bool(str(item.get("english_game_text") or "").strip())
 
 
+def _sigilCatalogNpcVoiceRoute(item: dict[str, Any]) -> str:
+    contexts = item.get("contexts") if isinstance(item.get("contexts"), dict) else {}
+    owner_rows = contexts.get("npc_dialogue_owners") if isinstance(contexts.get("npc_dialogue_owners"), list) else []
+    candidates = [
+        candidate
+        for owner in owner_rows if isinstance(owner, dict)
+        for candidate in (owner.get("candidates") if isinstance(owner.get("candidates"), list) else [])
+        if isinstance(candidate, dict)
+    ]
+    direct_ids = {
+        str(candidate.get("cre_resref") or "").strip().casefold()
+        for candidate in candidates
+        if str(candidate.get("cre_resref") or "").strip().casefold() in CHARACTER_BY_ID
+    }
+    if len(direct_ids) == 1:
+        return next(iter(direct_ids))
+    aliases = {
+        "bezimienny": NAMELESS_PROFILE_ID, "namelessone": NAMELESS_PROFILE_ID,
+        "morte": "morte", "anna": "annah", "annah": "annah", "dakkon": "dakkon",
+        "nieslawa": "grace", "niesawa": "grace", "fallfromgrace": "grace", "ignus": "ignus",
+        "nordom": "nordom", "vhailor": "vhail", "vhail": "vhail",
+    }
+    names = {
+        re.sub(r"[^a-z0-9]", "", str(candidate.get("name") or "").casefold())
+        for candidate in candidates
+        if str(candidate.get("name") or "").strip()
+    }
+    area_actors = contexts.get("area_actor_contexts") if isinstance(contexts.get("area_actor_contexts"), list) else []
+    names.update(
+        re.sub(r"[^a-z0-9]", "", str(row.get("actor_name") or "").casefold())
+        for row in area_actors
+        if isinstance(row, dict) and str(row.get("actor_name") or "").strip()
+    )
+    routes = {aliases[name] for name in names if name in aliases}
+    return next(iter(routes)) if len(routes) == 1 else ""
+
+
 def _sigilCatalogDefaultVoiceRoute(item: dict[str, Any], state: dict[str, Any]) -> str:
+    categories = _sigilEffectiveCategories(
+        item, _sigilCatalogCategoryOverride(item, state),
+    )
+    if "npc_dialogue" in categories:
+        return _sigilCatalogNpcVoiceRoute(item)
     category = _sigilCatalogReadAloudCategory(item, state)
     if category in {"journal", "quest"}:
         return NAMELESS_PROFILE_ID
@@ -6075,15 +6117,18 @@ def generateSigilCatalogPolishAudioBulk(payload: dict[str, Any] = Body(...)) -> 
             raise HTTPException(status_code=400, detail=f"STRREF {strref}: wybierz prawidłowy profil głosu.")
         overrides[strref] = (text.strip(), speakerId)
     currentState = state_snapshot()
-    defaultRoutes = {
-        _sigilCatalogStateKey(catalogItems[strref]): _sigilCatalogDefaultVoiceRoute(catalogItems[strref], currentState)
-        for strref in selectedRefs
-        if _sigilCatalogContentEligible(catalogItems[strref], currentState)
-        and not valid_voice_profile_id(_sigilCatalogStateValue(
-            currentState, "sigil_voice_routes", catalogItems[strref], "",
-        ))
-        and valid_voice_profile_id(_sigilCatalogDefaultVoiceRoute(catalogItems[strref], currentState))
-    }
+    defaultRoutes: dict[str, str] = {}
+    for strref in selectedRefs:
+        item = catalogItems[strref]
+        if not _sigilCatalogContentEligible(item, currentState):
+            continue
+        if valid_voice_profile_id(_sigilCatalogStateValue(
+            currentState, "sigil_voice_routes", item, "",
+        )):
+            continue
+        route = _sigilCatalogDefaultVoiceRoute(item, currentState)
+        if valid_voice_profile_id(route):
+            defaultRoutes[_sigilCatalogStateKey(item)] = route
 
     def assign_visible_defaults(state: dict[str, Any]) -> dict[str, Any]:
         existing = state.get("sigil_voice_routes", {})
