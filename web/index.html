@@ -501,6 +501,10 @@
           <section class="package-runtime-summary package-runtime-dashboard" aria-labelledby="packageRuntimeHeading">
             <div class="package-runtime-heading"><div><span class="label">SIGIL V2 · PST FOREVER</span><h4 id="packageRuntimeHeading">Odczyt tekstów w grze</h4></div><span id="packageRuntimeStatus" class="package-runtime-state" data-state="checking" role="status">Sprawdzam zawartość…</span></div>
             <p>Liczba gotowych nagrań względem wykrytych tekstów kwalifikujących się do odczytu. Do runtime’u trafiają tylko zatwierdzone pliki audio.</p>
+            <div class="package-runtime-progress-summary">
+              <div class="package-runtime-progress-label"><span id="packageRuntimeProgressLabel">Postęp gotowych nagrań</span><strong id="packageRuntimeProgressText">—</strong></div>
+              <div id="packageRuntimeProgress" class="package-runtime-progress-track" role="progressbar" aria-labelledby="packageRuntimeProgressLabel" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0" aria-valuetext="Oczekiwanie na dane"><span></span></div>
+            </div>
             <div class="package-runtime-categories" id="packageRuntimeCategories" aria-label="Nagrane teksty według kategorii Sigil"></div>
             <small id="packageRuntimeInstallHint">Runtime zostanie dołączony, gdy zakres zawiera zatwierdzone nagrania odczytu.</small>
           </section>

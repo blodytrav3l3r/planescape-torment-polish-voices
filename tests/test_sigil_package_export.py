@@ -13,6 +13,7 @@ def test_pst_forever_runtime_readiness_requires_voice_only_mode(monkeypatch, tmp
         "THIRD_PARTY_LICENSES/PST-EE-Forever-GPL-2.0-or-later.txt",
         "THIRD_PARTY_LICENSES/PST-EE-Forever-SOURCE.txt",
         "THIRD_PARTY_LICENSES/PST-EE-Forever-source.tar.gz",
+        "THIRD_PARTY_LICENSES/NOTICE.txt",
     ):
         (runtime_root / relative).write_bytes(b"runtime")
     config_path = runtime_root / "pst_forever" / "pst_forever.ini"
@@ -119,6 +120,7 @@ def test_sigil_catalog_package_selection_includes_en2_and_omits_dialogue_and_una
         (7102, ["dialogue"], {"en": [], "en2": []}, True),
         (7103, ["item_description"], {"en": [], "en2": []}, False),
         (7104, ["player_response", "item_description"], {"en": [], "en2": []}, True),
+        (7105, ["journal"], {"en": [], "en2": []}, True),
     ):
         sample_id = f"{strref:032x}"
         content_id = f"pst-ee:{strref:016x}:{strref}"
@@ -148,7 +150,10 @@ def test_sigil_catalog_package_selection_includes_en2_and_omits_dialogue_and_una
     monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": items})
 
     selected = server.sigil_catalog_package_audio_selection(
-        {"voice_samples": {"narrator": samples}, "sigil_active_catalog_samples": active}, [], [],
+        {
+            "voice_samples": {"narrator": samples}, "sigil_active_catalog_samples": active,
+            "sigil_categories": {"7105": "player_response"},
+        }, [], [],
     )
 
     assert [item["strref"] for item in selected] == [7101]
@@ -197,6 +202,70 @@ def test_sigil_package_readiness_includes_approved_read_aloud_audio_regardless_o
 
     assert readiness["included"] == 1
     assert readiness["sigil_catalog_read_aloud"] == 1
+    assert readiness["ready"] is True
+
+
+def test_sigil_package_readiness_includes_approved_en2_biography_sample_without_voices_tra_match(monkeypatch, tmp_path):
+    sample_id = "9" * 32
+    audio_root = tmp_path / "voices" / "narrator"
+    audio_root.mkdir(parents=True)
+    (audio_root / f"{sample_id}.wav").write_bytes(b"approved biography audio")
+    stale_sample_id = "8" * 32
+    (audio_root / f"{stale_sample_id}.wav").write_bytes(b"approved but stale biography audio")
+    strref = 39423
+    text = "Biografia gotowa do odczytu."
+    content_id = f"pst-ee:{strref:016x}:{strref}"
+    catalog_item = {
+        "strref": strref,
+        "content_id": content_id,
+        "english_game_text": "A biography ready for read aloud.",
+        "project_language_game_text": text,
+        "categories": ["biography"],
+        "contexts": {"biographies": [{"kind": "biography"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": [{
+            "group_id": "read_aloud", "resref": f"VT{strref}",
+            "audio": {"exists": True},
+        }]},
+    }
+    state = {
+        "voice_samples": {"narrator": [{
+            "id": sample_id,
+            "purpose": "revoiced-polish",
+            "revoiced_strref": strref,
+            "text": text,
+            "approved": True,
+            "created_at": "2026-12-30T12:00:00",
+        }, {
+            "id": stale_sample_id,
+            "purpose": "revoiced-polish",
+            "revoiced_strref": strref,
+            "text": "Nieaktualny tekst biografii.",
+            "approved": True,
+            "created_at": "2026-12-31T12:00:00",
+        }]},
+    }
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path / "voices")
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [catalog_item]})
+    monkeypatch.setattr(server, "get_revoiced_coverage_report", lambda: {"items": []})
+    monkeypatch.setattr(server, "canonical_package_lines", lambda: [])
+    monkeypatch.setattr(server, "nameless_rows", lambda: {})
+    monkeypatch.setattr(server, "package_installer_blockers", lambda _include: [])
+    monkeypatch.setattr(server, "pst_forever_runtime_ready", lambda: True)
+
+    readiness = server.sigil_package_readiness(state, include_weidu_exe=False)
+    selected = server.sigil_catalog_package_audio_selection(state, [], [])
+
+    assert readiness["included"] == 1
+    assert readiness["sigil_catalog_read_aloud"] == 1
+    assert readiness["sigil_catalog_read_aloud_missing"] == 0
+    assert readiness["read_aloud_categories"] == [{
+        "category": category,
+        "candidates": int(category == "biography"),
+        "ready": int(category == "biography"),
+    } for category in (
+        "journal", "quest", "examine", "biography", "bestiary", "character_help", "item", "spell",
+    )]
+    assert selected[0]["sample_id"] == sample_id
     assert readiness["ready"] is True
 
 
@@ -300,14 +369,14 @@ def test_package_readiness_reports_sigil_catalog_audio_for_mod_export(monkeypatc
 
     assert readiness["sigil_catalog_included"] == 1
     assert readiness["sigil_catalog_read_aloud"] == 1
-    assert readiness["sigil_catalog_read_aloud_candidates"] == 2
-    assert readiness["sigil_catalog_read_aloud_missing"] == 1
+    assert readiness["sigil_catalog_read_aloud_candidates"] == 3
+    assert readiness["sigil_catalog_read_aloud_missing"] == 2
     assert readiness["native_runtime_included"] is True
     assert readiness["ready"] is False
     assert {
         "code": "sigil_catalog_read_aloud_missing",
-        "count": 1,
-        "message": "Wygeneruj, zatwierdź i ustaw aktywne audio dla kwalifikujących się tekstów odczytu Sigil.",
+        "count": 2,
+        "message": "Wygeneruj lub zatwierdź aktualne polskie audio dla kwalifikujących się tekstów odczytu Sigil.",
     } in readiness["blockers"]
 
 

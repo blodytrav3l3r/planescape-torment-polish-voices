@@ -450,6 +450,69 @@ def test_w4a8_parallel_prompt_decodes_lines_together_and_saves_separate_outputs(
     assert set(output_prefixes) == {"STRREF-0", "STRREF-1"}
 
 
+def test_w4a8_retries_once_when_comfyui_does_not_return_saved_audio(tmp_path, monkeypatch):
+    adapter = Drama3W4A8Adapter(tmp_path)
+    prompt_attempts = []
+    output_attempts = []
+    expected_audio = numpy.ones(16, dtype=numpy.float32)
+
+    def submit(endpoint, payload=None, timeout=30):
+        if endpoint == "/prompt":
+            prompt_attempts.append(payload["prompt"])
+            return {"prompt_id": f"prompt-{len(prompt_attempts)}"}
+        return {}
+
+    def read_outputs(_record, save_nodes):
+        output_attempts.append(save_nodes)
+        if len(output_attempts) == 1:
+            raise RuntimeError("ComfyUI nie zapisał audio dla kwestii line-1.")
+        return {"line-1": expected_audio}
+
+    monkeypatch.setattr(adapter, "_ensure_running", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_build_prompt", lambda *_args: ({"1": {}}, {"line-1": "2"}, {}))
+    monkeypatch.setattr(adapter, "_request", submit)
+    monkeypatch.setattr(adapter, "_wait_for_prompt", lambda *_args: {"outputs": {}})
+    monkeypatch.setattr(adapter, "_read_outputs", read_outputs)
+
+    audio, error, retryable = adapter._execute_prompt_batch([
+        {"line_id": "line-1", "segments": []},
+    ], None)
+
+    assert error is None
+    assert retryable is True
+    assert numpy.array_equal(audio["line-1"], expected_audio)
+    assert len(prompt_attempts) == 2
+    assert len(output_attempts) == 2
+
+
+def test_w4a8_stops_after_second_missing_saved_audio_result(tmp_path, monkeypatch):
+    adapter = Drama3W4A8Adapter(tmp_path)
+    prompt_attempts = []
+
+    def submit(endpoint, payload=None, timeout=30):
+        if endpoint == "/prompt":
+            prompt_attempts.append(payload["prompt"])
+            return {"prompt_id": f"prompt-{len(prompt_attempts)}"}
+        return {}
+
+    monkeypatch.setattr(adapter, "_ensure_running", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_build_prompt", lambda *_args: ({"1": {}}, {"line-1": "2"}, {}))
+    monkeypatch.setattr(adapter, "_request", submit)
+    monkeypatch.setattr(adapter, "_wait_for_prompt", lambda *_args: {"outputs": {}})
+    monkeypatch.setattr(adapter, "_read_outputs", lambda *_args: (_ for _ in ()).throw(
+        RuntimeError("ComfyUI nie zapisał audio dla kwestii line-1."),
+    ))
+
+    audio, error, _retryable = adapter._execute_prompt_batch([
+        {"line_id": "line-1", "segments": []},
+    ], None)
+
+    assert audio is None
+    assert isinstance(error, RuntimeError)
+    assert "ComfyUI nie zapisał audio dla kwestii line-1." in str(error)
+    assert len(prompt_attempts) == 2
+
+
 def test_w4a8_parallel_prompt_falls_back_for_multispeaker_lines(tmp_path, monkeypatch):
     comfy = tmp_path / "ComfyUI"
     (comfy / "input").mkdir(parents=True)

@@ -1416,7 +1416,7 @@ def test_sigil_catalog_bulk_approval_updates_current_audio_and_skips_stale_text(
     items = [
         {"strref": 4110, "content_id": "pst-ee:aaaaaaaaaaaaaaaa:4110",
          "categories": ["item_description"], "project_language_game_text": "Opis.",
-         "sources": {"project_polish_line_ids": [], "en": [], "en2": []}},
+         "sources": {"project_polish_line_ids": ["project-linked-4110"], "en": [], "en2": []}},
         {"strref": 4111, "content_id": "pst-ee:aaaaaaaaaaaaaaaa:4111",
          "categories": ["item_description"], "project_language_game_text": "Inny opis.",
          "sources": {"project_polish_line_ids": [], "en": [], "en2": []}},
@@ -1434,7 +1434,7 @@ def test_sigil_catalog_bulk_approval_updates_current_audio_and_skips_stale_text(
     assert response.json()["skipped"] == 1
     assert response.json()["activated"] == 1
     assert response.json()["approved"] is True
-    assert response.json()["skipped_strrefs"] == [{"strref": 4111, "reason": "wpis katalogu nie jest dostępny do generowania"}]
+    assert response.json()["skipped_strrefs"] == [{"strref": 4111, "reason": "wpis katalogu zmienił się od wygenerowania próbki"}]
     assert [sample["approved"] for sample in state["voice_samples"]["narrator"]] == [True, False]
     assert state["sigil_active_catalog_samples"] == {"pst-ee:aaaaaaaaaaaaaaaa:4110": current_id}
     audioIndex = server.sigil_catalog_audio_index(state, {"items": items})
@@ -1505,6 +1505,7 @@ def test_sigil_catalog_bulk_generation_runs_as_trackable_background_job(monkeypa
 
 
 def test_sigil_catalog_bulk_generation_accepts_polish_game_text_without_english_audio(monkeypatch):
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
     state = {
         "sigil_categories": {}, "sigil_text_overrides": {},
         "sigil_voice_routes": {"4124": "narrator"}, "voice_samples": {},
@@ -1537,7 +1538,45 @@ def test_sigil_catalog_bulk_generation_accepts_polish_game_text_without_english_
     assert generated == [("narrator", {"text": "Polski opis z plików gry.", "catalog_strref": 4124})]
 
 
+def test_sigil_catalog_bulk_generation_accepts_polish_spell_text_without_english_source(monkeypatch):
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    state = {
+        "sigil_categories": {}, "sigil_text_overrides": {},
+        "sigil_voice_routes": {"51333": "narrator"}, "voice_samples": {},
+    }
+    item = {
+        "strref": 51333,
+        "categories": ["spell"],
+        "english_game_text": "REMOVE CURSE",
+        "project_language_game_text": "ZDJĘCIE KLĄTWY. Po rzuceniu tego zaklęcia przeklęte przedmioty można zdjąć.",
+        "contexts": {},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+    }
+    generated = []
+    monkeypatch.setattr(
+        server, "generate_voice_sample",
+        lambda speaker, payload: generated.append((speaker, payload)) or {"id": "f" * 32},
+    )
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch)
+    client = _client(monkeypatch, state, [item])
+
+    response = client.post("/api/sigil/catalog/polish-audio/bulk", json={"strrefs": [51333]})
+
+    assert response.status_code == 200
+    assert captured.wait(1)
+    worker(*worker_arguments[0])
+    job = client.get(f"/api/generation/{response.json()['job_id']}").json()
+    assert job["state"] == "completed"
+    assert job["generated"] == [{"strref": 51333, "sample_id": "f" * 32, "speaker_id": "narrator"}]
+    assert job["skipped"] == []
+    assert generated == [("narrator", {
+        "text": "ZDJĘCIE KLĄTWY. Po rzuceniu tego zaklęcia przeklęte przedmioty można zdjąć.",
+        "catalog_strref": 51333,
+    })]
+
+
 def test_sigil_catalog_hides_and_skips_unvoiced_standalone_spell_names(monkeypatch):
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
     state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}, "voice_samples": {}}
     item = {
         "strref": 8612,
@@ -1567,6 +1606,60 @@ def test_sigil_catalog_hides_and_skips_unvoiced_standalone_spell_names(monkeypat
         "reason": "Samodzielna nazwa bez angielskiego audio nie jest kwestią do generowania.",
     }]
     assert generated == []
+
+
+def test_sigil_catalog_hides_unvoiced_spell_name_with_sentence_case_polish(monkeypatch):
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
+    state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}, "voice_samples": {}}
+    item = {
+        "strref": 8623,
+        "categories": ["spell"],
+        "english_game_text": "Missile of Patience",
+        "project_language_game_text": "Pocisk cierpliwości",
+        "contexts": {"spell_descriptions": [{"resref": "SPWI113", "kind": "spell_name"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+    }
+    generated = []
+    monkeypatch.setattr(server, "generate_voice_sample", lambda *_args: generated.append(True) or {"id": "e" * 32})
+    worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch)
+    client = _client(monkeypatch, state, [item])
+
+    catalog = client.get("/api/sigil/catalog?category=spell&polish_audio=all")
+    response = client.post("/api/sigil/catalog/polish-audio/bulk", json={"strrefs": [8623]})
+
+    assert catalog.status_code == 200
+    assert catalog.json()["items"] == []
+    assert response.status_code == 200
+    assert captured.wait(1)
+    worker(*worker_arguments[0])
+    job = client.get(f"/api/generation/{response.json()['job_id']}").json()
+    assert job["generated"] == []
+    assert [row["strref"] for row in job["skipped"]] == [8623]
+    assert generated == []
+
+
+def test_sigil_catalog_excludes_no_text_items_from_ui_and_counts():
+    item = {
+        "strref": 0,
+        "categories": ["spell", "character_help"],
+        "english_game_text": "<NO TEXT>",
+        "project_language_game_text": "<NO TEXT>",
+        "contexts": {},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+        "_sigil_audited": True,
+    }
+    audio = {0: [{"id": "a" * 32, "text_current": True, "approved_current": True}]}
+
+    matches = server._matchesSigilCatalogFilters(
+        item, "all", "", "", "all", "all", "all", state={},
+    )
+    group_counts = server._sigilGroupCounts([item])
+    status_counts = server._sigilStatusCounts([item], set(), set(), sigilAudioByStrref=audio)
+
+    assert matches is False
+    assert group_counts["spell_strrefs"] == 0
+    assert status_counts["spell_generated_strrefs"] == 0
+    assert status_counts["spell_approved_strrefs"] == 0
 
 
 def test_sigil_catalog_bulk_generation_uses_visible_text_and_voice_overrides(monkeypatch):

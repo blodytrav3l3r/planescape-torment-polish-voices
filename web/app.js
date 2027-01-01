@@ -3474,6 +3474,28 @@ async function refreshPackageReadiness(onProgress) {
   byId("protectedOriginals").textContent = formatNumber(data.protected_originals);
   const blockerText = data.blockers.map((blocker) => blocker.message + " (" + formatNumber(blocker.count) + ")").join(" · ");
   const readAloudTotal = (data.revoiced_read_aloud || 0) + (data.sigil_catalog_read_aloud || 0);
+  const readAloudCandidates = Number(data.sigil_catalog_read_aloud_candidates || 0);
+  const readAloudProgress = readAloudCandidates > 0
+    ? Math.min(100, Math.round((readAloudTotal / readAloudCandidates) * 100)) : 0;
+  const progressBar = byId("packageRuntimeProgress");
+  const progressValue = Math.min(readAloudTotal, readAloudCandidates);
+  if (readAloudCandidates > 0) {
+    progressBar.setAttribute("role", "progressbar");
+    progressBar.removeAttribute("aria-hidden");
+    progressBar.setAttribute("aria-valuemin", "0");
+    progressBar.setAttribute("aria-valuemax", String(readAloudCandidates));
+    progressBar.setAttribute("aria-valuenow", String(progressValue));
+    progressBar.setAttribute("aria-valuetext", `${formatNumber(readAloudTotal)} z ${formatNumber(readAloudCandidates)} gotowych · ${readAloudProgress}%`);
+  } else {
+    progressBar.removeAttribute("role");
+    progressBar.setAttribute("aria-hidden", "true");
+    progressBar.removeAttribute("aria-valuemin");
+    progressBar.removeAttribute("aria-valuemax");
+    progressBar.removeAttribute("aria-valuenow");
+    progressBar.removeAttribute("aria-valuetext");
+  }
+  progressBar.querySelector("span").style.width = `${readAloudProgress}%`;
+  byId("packageRuntimeProgressText").textContent = `${formatNumber(readAloudTotal)} / ${formatNumber(readAloudCandidates)} · ${readAloudProgress}%`;
   const readAloudCategoryLabels = {
     journal: "Dziennik", quest: "Zadania", examine: "Oględziny", biography: "Biografie",
     bestiary: "Bestiariusz", character_help: "Umiejętności i cechy", item: "Opisy przedmiotów", spell: "Zaklęcia",
@@ -3485,7 +3507,11 @@ async function refreshPackageReadiness(onProgress) {
     const candidates = Number(category.candidates || 0);
     const state = candidates === 0 ? "empty" : ready === candidates ? "ready" : ready > 0 ? "partial" : "missing";
     const label = localizedText(rawLabel);
-    return `<div class="package-runtime-category" data-state="${state}"><span>${escapeHtml(label)}</span><strong>${formatNumber(ready)} / ${formatNumber(candidates)}</strong><small>gotowe / kandydaci</small></div>`;
+    const percent = candidates > 0 ? Math.min(100, Math.round((ready / candidates) * 100)) : 0;
+    const progressSemantics = candidates > 0
+      ? `role="progressbar" aria-label="${escapeHtml(label)}" aria-valuemin="0" aria-valuemax="${candidates}" aria-valuenow="${Math.min(ready, candidates)}" aria-valuetext="${formatNumber(ready)} z ${formatNumber(candidates)} gotowych · ${percent}%"`
+      : 'aria-hidden="true"';
+    return `<div class="package-runtime-category" data-state="${state}"><span>${escapeHtml(label)}</span><strong>${formatNumber(ready)} / ${formatNumber(candidates)}</strong><small>gotowe / kandydaci · ${percent}%</small><div class="package-runtime-category-progress" ${progressSemantics}><span style="width:${percent}%"></span></div></div>`;
   }).join("");
   const runtimeStatus = byId("packageRuntimeStatus");
   const runtimeInstallHint = byId("packageRuntimeInstallHint");
@@ -9517,7 +9543,15 @@ function renderSigilCatalogItem(item) {
   return `<article class="sigil-catalog-row${isSelected ? " selected" : ""}"><header><label class="sigil-row-select"><input type="checkbox" data-sigil-select="${Number(item.strref)}"${isSelected ? " checked" : ""} aria-label="Wybierz kwestię STRREF ${Number(item.strref)}"><strong>STRREF ${Number(item.strref)}</strong></label><div>${categories.map((category) => `<span class="sigil-catalog-tag">${escapeHtml(category)}</span>`).join("")}<span class="sigil-catalog-tag">PL audio ${polishCount ? polishCount : "brak"} · zatwierdzone ${approvedPolishCount}</span></div></header>${speakers ? `<div class="sigil-catalog-speakers" aria-label="Postacie źródeł modów">${speakers}</div>` : ""}${gameNpcOwners ? `<div class="sigil-catalog-speakers" aria-label="Kandydaci postaci z oryginalnych plików gry">${gameNpcOwners}</div>` : ""}<div class="sigil-catalog-texts"><section><span class="label">${escapeHtml(englishDisplayLabel)}</span><p>${escapeHtml(englishDisplayText)}</p></section><section><span class="label">TEKST GRY · ${escapeHtml(resultLanguage())}</span><p>${escapeHtml(item.project_language_game_text || "Brak tekstu")}</p></section></div>${renderSigilQuickActions(item)}<footer><span class="sigil-source-comparison">${escapeHtml(sourceMatchLabel)}</span>${sourceSummary}<small>${contexts.length} kontekstów gry · ${(item.managed_lines || []).length} kwestii projektu</small>${manageAction}</footer>${namelessManager}${classify}<details class="sigil-source-details"><summary>Porównaj źródła i konteksty</summary><div class="sigil-source-detail-grid">${sourceTexts}<section><span class="label">KONTEKST GRY</span><p>${escapeHtml(contexts.join(" · ") || "Brak odczytanego kontekstu zasobu gry")}</p></section></div></details><details class="sigil-manage-details"><summary>Zarządzaj tekstem i audio (${(item.managed_lines || []).length})</summary>${managedLines || `<p>${escapeHtml(noProjectLineMessage)}</p>`}</details></article>`;
 }
 
+function sigilPrefersPolskieAudio(item) {
+  const hasEnglishSource = (item.sources?.en || []).length > 0;
+  const hasEn2Source = (item.sources?.en2 || []).length > 0;
+  const polishText = item.revoiced_polish_text || item.project_language_game_text || "";
+  return !hasEnglishSource && hasEn2Source && Boolean(String(polishText).trim());
+}
+
 function renderSigilQuickActions(item) {
+  const prefersPolskieAudio = sigilPrefersPolskieAudio(item);
   const activeSourceNames = item.en2_audio_ignored ? ["en"] : ["en", "en2"];
   const sourceRows = activeSourceNames.flatMap((source) => (item.sources?.[source] || [])
     .filter((row) => row.audio_url)
@@ -9525,12 +9559,15 @@ function renderSigilQuickActions(item) {
   const managedLines = item.managed_lines || [];
   const projectRows = managedLines.map((line) => {
     const lineGenerating = ["queued", "generating"].includes(line.status);
-    const disabled = Boolean(ui.jobId) || line.polish_text_missing || line.excluded || line.silent_audio || lineGenerating;
+    const disabled = Boolean(ui.jobId) || line.polish_text_missing || line.excluded || line.silent_audio || lineGenerating || prefersPolskieAudio;
     const audio = line.generated_audio_url
       ? `<audio controls preload="none" src="${escapeHtml(line.generated_audio_url)}" aria-label="Polskie audio ${escapeHtml(line.speaker_name || "kwestii")}"></audio>`
       : `<span class="sigil-audio-empty">Brak polskiego audio</span>`;
-    const generateLabel = lineGenerating ? "Generowanie…" : line.generated_audio_url ? "Generuj ponownie" : "Generuj polskie audio";
-    const generateTitle = line.generated_audio_url && !lineGenerating ? ' title="Nowe audio zastąpi obecne po udanej syntezie."' : "";
+    const generateLabel = prefersPolskieAudio ? "Użyj sekcji Polskie audio"
+      : lineGenerating ? "Generowanie…" : line.generated_audio_url ? "Generuj ponownie" : "Generuj polskie audio";
+    const generateTitle = prefersPolskieAudio
+      ? ' title="Dla tego STRREF-u generuj z preferowanego panelu Polskie audio."'
+      : line.generated_audio_url && !lineGenerating ? ' title="Nowe audio zastąpi obecne po udanej syntezie."' : "";
     return `<section class="sigil-quick-line"><strong>PL · ${escapeHtml(line.speaker_name || "kwestia projektu")}</strong>${audio}<button type="button" class="button button-primary" data-sigil-generate-line="${escapeHtml(line.id)}"${disabled ? " disabled" : ""}${generateTitle}>${generateLabel}</button><button type="button" class="button button-quiet" data-sigil-edit-strref="${Number(item.strref)}">Edytuj tekst</button></section>`;
   }).join("");
   const projectActions = projectRows || `<section class="sigil-quick-line"><span class="sigil-audio-empty">${item.sigil_can_generate ? "Brak kwestii projektu. Polski tekst i audio możesz zarządzać w panelu katalogowym poniżej." : "Brak przypisanej kwestii projektu — generowanie kwestii dialogowej jest niedostępne."}</span></section>`;
@@ -10005,7 +10042,8 @@ byId("sigilCatalogList").addEventListener("change", (event) => {
   const selected = new Set(ui.sigilCatalogSelectedRefs);
   const selectedLineIds = new Set(ui.sigilCatalogSelectedLineIds);
   const item = ui.sigilCatalogItems.find((row) => Number(row.strref) === strref);
-  const eligibleLineIds = item?.eligible_line_ids || [];
+  const prefersPolskieAudio = item && sigilPrefersPolskieAudio(item);
+  const eligibleLineIds = prefersPolskieAudio ? [] : item?.eligible_line_ids || [];
   const selectedNamelessRefs = new Set(ui.sigilCatalogSelectedNamelessRefs);
   if (checkbox.checked) selected.add(strref);
   else selected.delete(strref);

@@ -384,25 +384,35 @@ def test_package_readiness_shows_sigil_catalog_audio_counts():
         assert "kandydaci do odczytu Sigil: 5" in text
         assert "zatwierdzone nagrania odczytu EN2 + Sigil: 3" in text
         assert "W katalogu Sigil nie ma zaakceptowanego odczytu dla 3 wpisów." in text
+        assert page.locator("#packageRuntimeProgressText").inner_text() == "3 / 5 · 60%"
+        assert page.locator("#packageRuntimeProgress").get_attribute("aria-valuenow") == "3"
+        assert page.locator("#packageRuntimeProgress").get_attribute("aria-valuemax") == "5"
         categories = page.locator("#packageRuntimeCategories").inner_text()
         assert "Dziennik" in categories and "1 / 2" in categories
         assert "Zadania" in categories and "0 / 1" in categories
         assert "Oględziny" in categories and "1 / 1" in categories
         assert "Zaklęcia" in categories and "0 / 0" in categories
+        journalProgress = page.locator("#packageRuntimeCategories .package-runtime-category").first.locator("[role=progressbar]")
+        assert journalProgress.get_attribute("aria-valuenow") == "1"
+        assert journalProgress.get_attribute("aria-valuemax") == "2"
+        emptyProgress = page.locator("#packageRuntimeCategories .package-runtime-category").last.locator(".package-runtime-category-progress")
+        assert emptyProgress.get_attribute("aria-hidden") == "true"
+        assert emptyProgress.get_attribute("role") is None
         page.evaluate("""async () => {
             api = async () => ({ready:false,included:12,silent:1,excluded:2,
               dialogue_unique_strrefs:12,dialogue_project_lines:15,nameless_total:5,
-              nameless_included:5,nameless_missing_audio:0,revoiced_included:4,
-              revoiced_read_aloud:1,sigil_catalog_included:3,sigil_catalog_read_aloud:2,
-              sigil_catalog_read_aloud_candidates:5,sigil_catalog_read_aloud_missing:3,
-              missing_audio:0,missing_audio_strrefs:[],blockers:[
-                {code:'sigil_catalog_read_aloud_missing',count:3,message:'Brak zatwierdzonego odczytu Sigil.'}
-              ]});
+                  nameless_included:5,nameless_missing_audio:0,revoiced_included:0,
+                  revoiced_read_aloud:0,sigil_catalog_included:0,sigil_catalog_read_aloud:0,
+                  sigil_catalog_read_aloud_candidates:0,sigil_catalog_read_aloud_missing:0,
+                  missing_audio:0,missing_audio_strrefs:[],blockers:[]});
             await refreshPackageReadiness();
         }""")
         failureText = page.locator("#packageReadiness").inner_text()
         assert "brak audio: 0 dialogów + 0 Bezimiennego" in failureText
         assert "brak audio: 3 dialogów" not in failureText
+        assert page.locator("#packageRuntimeProgressText").inner_text() == "0 / 0 · 0%"
+        assert page.locator("#packageRuntimeProgress").get_attribute("aria-hidden") == "true"
+        assert page.locator("#packageRuntimeProgress").get_attribute("role") is None
         browser.close()
 
 
@@ -442,7 +452,7 @@ def test_mod_build_uses_scope_and_sigil_category_tiles():
         page.evaluate("byId('modBuildView').hidden = false")
         for width in (1341, 390):
             page.set_viewport_size({"width": width, "height": 900})
-            dimensions = page.evaluate("""() => [...document.querySelectorAll('.package-scope-tiles,.package-readiness-tiles,.package-runtime-categories')]
+            dimensions = page.evaluate("""() => [...document.querySelectorAll('.package-scope-tiles,.package-readiness-tiles,.package-runtime-progress-summary,.package-runtime-categories')]
               .map((grid) => [grid.className,grid.scrollWidth,grid.clientWidth])""")
             assert all(scroll <= client for _, scroll, client in dimensions), dimensions
         browser.close()
@@ -2959,4 +2969,33 @@ def test_sigil_polish_audio_preview_is_visible_for_shared_en_and_en2_source():
         assert "POLSKIE AUDIO" in preview
         assert "POLSKIE EN2" not in preview
         assert "Generuj polskie audio" not in preview
+        browser.close()
+
+
+def test_sigil_duplicate_polish_generation_prefers_polskie_audio_panel():
+    with playwright.sync_playwright() as runtime:
+        browser, page = open_studio(runtime)
+        result = page.evaluate("""() => {
+            const item = {
+                strref:4148,
+                sources:{en:[],en2:[{text:'EN2 source'}],project_polish_line_ids:['project-4148']},
+                project_language_game_text:'Tekst projektu',
+                revoiced_polish_text:'Tekst z Polskie audio',
+                revoiced_voice_route:'narrator',
+                revoiced_polish_audio:[],
+                managed_lines:[{
+                    id:'project-4148',speaker_name:'Narrator',status:'missing',
+                    polish_text_missing:false,excluded:false,silent_audio:false,
+                }],
+            };
+            const html = renderSigilQuickActions(item);
+            const host = document.createElement('div');
+            host.innerHTML = html;
+            return {
+                revoicedEnabled:!host.querySelector('[data-sigil-revoiced-generate="4148"]').disabled,
+                projectDisabled:host.querySelector('[data-sigil-generate-line="project-4148"]').disabled,
+                hasPolskieAudio:host.querySelector('[data-sigil-revoiced]').textContent.includes('Polskie audio'),
+            };
+        }""")
+        assert result == {"revoicedEnabled": True, "projectDisabled": True, "hasPolskieAudio": True}
         browser.close()

@@ -377,6 +377,42 @@ def test_game_catalog_keeps_standalone_spell_name_when_english_audio_exists():
     assert catalog_inventory._gameCatalogSummary([item])["npc_dialogue_strrefs"] == 1
 
 
+def test_game_catalog_excludes_unvoiced_standalone_spell_name_without_spell_context():
+    item = {
+        "strref": 106796,
+        "english_game_text": "Help",
+        "project_language_game_text": "Pomoc",
+        "categories": ["spell"],
+        "contexts": {},
+        "sources": {"en": [], "en2": []},
+        "project_polish_audio_line_ids": [],
+    }
+
+    summary = catalog_inventory._gameCatalogSummary([item])
+
+    assert catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(item)
+    assert summary["spell_strrefs"] == 0
+    assert summary["total_strrefs"] == 0
+
+
+def test_game_catalog_excludes_unvoiced_spell_name_with_polish_sentence_case():
+    item = {
+        "strref": 8623,
+        "english_game_text": "Missile of Patience",
+        "project_language_game_text": "Pocisk cierpliwości",
+        "categories": ["spell"],
+        "contexts": {"spell_descriptions": [{"resref": "SPWI113", "kind": "spell_name"}]},
+        "sources": {"en": [], "en2": []},
+        "project_polish_audio_line_ids": [],
+    }
+
+    summary = catalog_inventory._gameCatalogSummary([item])
+
+    assert catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(item)
+    assert summary["spell_strrefs"] == 0
+    assert summary["total_strrefs"] == 0
+
+
 def test_game_catalog_excludes_standalone_bestiary_names_without_english_audio():
     item = {
         "strref": 263,

@@ -1083,13 +1083,18 @@ def _looksLikeBestiaryEntry(englishText: str, projectText: str) -> bool:
 
 
 def _looksLikeNonSpeechName(englishText: str, projectText: str) -> bool:
-    text = " ".join((englishText.strip() or projectText.strip()).split())
-    if not text or len(text) > 48 or re.search(r"[.!?;:,\"\\/()\[\]{}<>\d]", text):
+    texts = [" ".join(value.strip().split()) for value in (englishText, projectText) if value.strip()]
+    if not texts:
         return False
-    words = re.findall(r"[A-Za-z]+(?:['-][A-Za-z]+)*", text)
-    if not 1 <= len(words) <= 5 or text.casefold() in _NON_SPEECH_NAME_EXCLUSIONS:
-        return False
-    return all(word.isupper() or word[0].isupper() or word.casefold() in {"a", "an", "the", "of", "and", "in", "on", "to", "for", "from", "with", "at", "by"} for word in words)
+    for text in texts:
+        if len(text) > 48 or re.search(r"[.!?;:,\"\\/()\[\]{}<>\d]", text):
+            return False
+        words = re.findall(r"[A-Za-z]+(?:['-][A-Za-z]+)*", text)
+        if not 1 <= len(words) <= 5 or text.casefold() in _NON_SPEECH_NAME_EXCLUSIONS:
+            return False
+        if not all(word.isupper() or word[0].isupper() or word.casefold() in {"a", "an", "the", "of", "and", "in", "on", "to", "for", "from", "with", "at", "by"} for word in words):
+            return False
+    return True
 
 
 def _looksLikeVocalization(englishText: str, projectText: str) -> bool:
@@ -1151,8 +1156,6 @@ def _gameCatalogItemIsUnvoicedStandaloneName(item: dict[str, Any]) -> bool:
     if not categories.intersection({"spell", "item", "item_description", "character_name"}):
         return False
     contexts = item.get("contexts") if isinstance(item.get("contexts"), dict) else {}
-    if "spell" in categories and not contexts.get("spell_descriptions"):
-        return False
     speechContexts = (
         "npc_dialogues", "player_responses", "journal_entries", "runtime_quests",
         "examine_regions", "biographies", "character_help",
@@ -1169,10 +1172,21 @@ def _gameCatalogItemIsUnvoicedStandaloneName(item: dict[str, Any]) -> bool:
     )
     if hasEnglishAudio:
         return False
-    return _looksLikeNonSpeechName(
-        str(item.get("english_game_text") or ""),
-        str(item.get("project_language_game_text") or ""),
-    )
+    englishText = str(item.get("english_game_text") or "")
+    projectText = str(item.get("project_language_game_text") or "")
+    spellRows = contexts.get("spell_descriptions") if isinstance(contexts.get("spell_descriptions"), list) else []
+    if "spell" in categories and spellRows and all(
+        isinstance(row, dict) and row.get("kind") == "spell_name" for row in spellRows
+    ):
+        return True
+    if (
+        "spell" in categories
+        and not contexts.get("spell_descriptions")
+        and len(englishText.strip().split()) == 1
+        and len(projectText.strip().split()) == 1
+    ):
+        return True
+    return _looksLikeNonSpeechName(englishText, projectText)
 
 
 def _gameCatalogItemHasUsableText(

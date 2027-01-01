@@ -725,6 +725,7 @@ class Drama3W4A8Adapter:
                               ) -> tuple[dict[str, numpy.ndarray] | None, Exception | None, bool]:
         retriedWithoutPinnedMemory = False
         restartedAfterCrash = False
+        retriedMissingAudioOutput = False
         outputPrefixes: dict[str, str] = {}
         prompt_terminal = False
         while True:
@@ -743,6 +744,15 @@ class Drama3W4A8Adapter:
                 self.cleanupOutputs(outputPrefixes.values())
                 if cancel_event is not None and cancel_event.is_set():
                     raise
+                if (not retriedMissingAudioOutput and isinstance(error, RuntimeError)
+                        and str(error).startswith("ComfyUI nie zapisał audio dla kwestii ")):
+                    LOGGER.warning(
+                        "Drama 3 W4A8 completed a prompt without returning a SaveAudio file; "
+                        "retrying the prompt once.",
+                        exc_info=True,
+                    )
+                    retriedMissingAudioOutput = True
+                    continue
                 if not retriedWithoutPinnedMemory and self._pinExperts and _isPinnedMemoryMappingError(error):
                     LOGGER.warning(
                         "Drama 3 W4A8 encountered a CUDA pinned-memory mapping failure; "

@@ -1,5 +1,14 @@
 # Project UI rules
 
+## Katalog projektu
+
+- Domyślnym i kanonicznym katalogiem roboczym projektu jest `E:\Github\Planescape Torment AI Voices`.
+- Wprowadzaj wszystkie zmiany w tym katalogu.
+
+## Raportowanie lokalizacji zmian
+
+- W każdym raporcie końcowym podaj dokładny dysk i katalog, w którym zmieniono pliki.
+
 ## Visual identity and consistency
 
 - Every new or changed UI element must visibly belong to the existing Planescape: Torment Voice Studio design system. Reuse shared colors, typography, surfaces, borders, radii, spacing, focus states, and button treatments from `web/styles.css` and the nearest component stylesheet; do not ship browser-default controls or one-off visual styles.
