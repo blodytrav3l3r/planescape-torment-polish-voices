@@ -320,17 +320,27 @@ fn selected_game_dir(state: &LauncherState) -> Result<PathBuf, String> {
 
 #[tauri::command]
 fn read_voice_settings(
+    app: AppHandle,
     state: State<'_, LauncherState>,
 ) -> Result<voice_settings::VoiceSettings, String> {
-    voice_settings::read_managed(&selected_game_dir(&state)?)
+    let documents = app
+        .path()
+        .document_dir()
+        .map_err(|error| error.to_string())?;
+    voice_settings::read_managed(&selected_game_dir(&state)?, &documents)
 }
 
 #[tauri::command]
 fn write_voice_settings(
+    app: AppHandle,
     state: State<'_, LauncherState>,
     settings: voice_settings::VoiceSettings,
 ) -> Result<(), String> {
-    voice_settings::write_managed(&selected_game_dir(&state)?, &settings)
+    let documents = app
+        .path()
+        .document_dir()
+        .map_err(|error| error.to_string())?;
+    voice_settings::write_managed(&selected_game_dir(&state)?, &documents, &settings)
 }
 
 #[tauri::command]

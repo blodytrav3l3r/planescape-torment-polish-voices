@@ -138,14 +138,14 @@ Makieta pokazuje układ. Statusy są przykładowe. Zachować obecne ciemne powie
 
 ## 5. Jeden plan wydania, różne sposoby odtworzenia
 
-**Najpilniejsza niespójność** dotyczy „Zbadaj”. `REVOICED_READ_ALOUD_CATEGORIES` zalicza `examine` do grupy, której `write_revoiced_component_group` zapisuje VT bez przypisania dźwięku w TLK. [Kod punktów mapy](https://github.com/b5635/pst-ee-forever/blob/aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e/src/modules/voice/examine_voice.cpp) wymaga dźwięku we wpisie TLK. W odczytanych 322 punktach lokalnego PL nie znalazłem ustawionej flagi dźwięku. Samo dołączenie VT nie zapewni odczytu. Przykład kontrolny to 5045 w AR0202.
+**Naprawione: „Zbadaj”** wymaga dźwięku przypisanego we wpisie TLK. Eksport kategorii `examine` tworzy teraz `STRING_SET` z polskim tekstem i ResRef `VT<STRREF>`, którego oczekuje hook Forever. Zwykłe kategorie read-aloud nadal korzystają z bezpośredniego odczytu `VT` w Lua i nie tworzą zbędnych przypisań TLK. Kod źródłowy Forever jest przypięty do [commita e540cfc](https://github.com/b5635/pst-ee-forever/tree/e540cfc54b4a62ce65e7140ebf430500e7c4a8a8). Nadal trzeba potwierdzić kliknięcie punktu „Zbadaj” w grze po instalacji paczki.
 
 | Kontekst | Docelowy sposób wydania | Kontrola |
 |---|---|---|
 | NPC oraz potwierdzony dodatkowy dialog | Tekst z ResRef w TLK przez WeiDU, plik w override | Jeden wynik dla jednego wpisu TLK. Zachować aliasy długich nazw i ochronę oryginału |
 | Odpowiedź Bezimiennego | Zasób PN + sześć cyfr szesnastkowych, mapowanie do rzeczywistej odpowiedzi | Nie nadpisywać dźwięku NPC pustym wpisem. Potwierdzić znaczenie markera, kliknięcia i skróty w grze |
-| Punkt „Zbadaj” | Powiązanie dźwięku w TLK, zgodny plik i obsługa examine | Potwierdzić obszar, kliknięcie, przerwanie przy dialogu i działanie bez pozostałych tekstów ekranowych |
-| Dziennik, zadanie, biografia, bestiariusz, przedmiot, czar | VT + dziesiętny STRREF zgodnie z [obsługą ekranów](https://github.com/b5635/pst-ee-forever/blob/aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e/src/modules/voice/text_voice_lua.cpp) | To samo VT może wystąpić w kilku kontekstach. Potwierdzić indeks, wariant tekstu i dostępność odtwarzania na danym ekranie |
+| Punkt „Zbadaj” | `STRING_SET` przypisuje TLK dźwięk `VT<STRREF>` i polski tekst | Potwierdzić obszar, kliknięcie, przerwanie przy dialogu i działanie bez pozostałych tekstów ekranowych |
+| Dziennik, zadanie, biografia, bestiariusz, przedmiot, czar | VT + dziesiętny STRREF zgodnie z [obsługą ekranów](https://github.com/b5635/pst-ee-forever/blob/e540cfc54b4a62ce65e7140ebf430500e7c4a8a8/src/modules/voice/text_voice_lua.cpp) | To samo VT może wystąpić w kilku kontekstach. Potwierdzić indeks, wariant tekstu i dostępność odtwarzania na danym ekranie |
 | Nieznany, testowy lub przywrócony bez zasobu | Widoczny w raporcie i ewentualnie w odsłuchu roboczym | Wydanie dopiero po ustaleniu właściwego kontekstu i wymaganych dodatków |
 
 **Przykład ryzyka** — 27608 jest równocześnie odpowiedzią gracza „Mam kilka innych pytań…” i numerem przekazanym w `createEntry(60565, 27608, …)`. Istnieje też VT27608. Wymaga sprawdzenia treści w grze. Obecne wyłączenie wszystkich numerów gracza z eksportu EN2 pomija takie sytuacje. Różne mechanizmy PN i VT mogą współistnieć, lecz samo istnienie plików nie rozstrzyga poprawności użycia.

@@ -25,12 +25,25 @@ function pstNamelessSoundForStrref(strref)
   if type(strref) ~= "number" then return nil end
   return pstNamelessSounds[strref]
 end
-function pstNamelessPlayStrref(strref)
+function pstNamelessPlayStrref(strref, manualPreview)
+  if not manualPreview and not pstNamelessRepliesEnabled() then return nil end
   local sound = pstNamelessSoundForStrref(strref)
   if sound and type(Infinity_PlaySound) == "function" then
     Infinity_PlaySound(sound)
   end
   return sound
+end
+function pstNamelessRepliesEnabled()
+  return tonumber(Infinity_GetINIValue('PST Forever', 'Nameless Replies', 1)) ~= 0
+end
+function pstNamelessRepliesToggleText()
+  if pstNamelessRepliesEnabled() then return 'Odpowiedzi: dźwięk wł.' end
+  return 'Odpowiedzi: dźwięk wył.'
+end
+function pstNamelessRepliesToggle()
+  local enabled = not pstNamelessRepliesEnabled()
+  Infinity_SetINIValue('PST Forever', 'Nameless Replies', enabled and 1 or 0)
+  return pstNamelessRepliesToggleText()
 end
 function pstNamelessReplyClick(marker)
   if pstfDlgReplyClick then
@@ -54,7 +67,7 @@ end
 function pstNamelessPreviewPlay(row)
   local index = tonumber(row)
   if not index or not dialogTable or not dialogTable[index] then return end
-  pstNamelessPlayStrref(dialogTable[index].marker)
+  pstNamelessPlayStrref(dialogTable[index].marker, true)
 end
 """
 
@@ -95,6 +108,9 @@ def menu_patch(*, audio_map: bool = False, click_playback: bool = False, preview
             "    PATCH_IF (pst_base_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad funkcji dialogu.~ END",
             "    REPLACE_TEXTUALLY EXACT_MATCH ~function buildResponsesList()%WNL%%TAB%%TAB%dialogResponses = {}~ ~function buildResponsesList()%WNL%%TAB%%TAB%if not pstNamelessSoundForStrref then Infinity_DoFile('M_PNCLK') end%WNL%%TAB%%TAB%dialogResponses = {}~",
             "  END",
+            '  REPLACE_TEXTUALLY EXACT_MATCH ~name "worldPlayerDialogChoicesList"%WNL%%TAB%%TAB%area 226 24 580 204~ ~button%WNL%%TAB%{%WNL%%TAB%%TAB%area 306 242 145 21%WNL%%TAB%%TAB%bam%TAB%widebutt%WNL%%TAB%%TAB%text lua "pstNamelessRepliesToggleText()"%WNL%%TAB%%TAB%text style "button"%WNL%%TAB%%TAB%text point 10%WNL%%TAB%%TAB%action "pstNamelessRepliesToggle()"%WNL%%TAB%}%WNL%%TAB%name "worldPlayerDialogChoicesList"%WNL%%TAB%%TAB%area 226 24 580 204~',
+            '  COUNT_REGEXP_INSTANCES EXACT_MATCH ~pstNamelessRepliesToggleText()~ pst_toggle_count',
+            '  PATCH_IF (pst_toggle_count != 1) BEGIN PATCH_FAIL ~Nieznany uklad okna odpowiedzi Bezimiennego; pominieto przelacznik audio.~ END',
         ])
     if preview:
         old = """\t\t\ttext

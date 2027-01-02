@@ -25,7 +25,7 @@ Sekcja **Eksport do moda** pobiera szybki ZIP WeiDU z aktualnymi, zatwierdzonymi
 
 ## Odtwarzanie odpowiedzi w grze
 
-Komponent **Odpowiedzi Bezimiennego** instaluje `M_PNCLK.lua` i kieruje kliknięcia odpowiedzi przez wrapper `UI.MENU`. Każde nagranie `PN<szesnastkowy STRREF>.WAV` jest dobierane po dokładnym `dialogTable[row].marker`. Wrapper najpierw przekazuje wybór do gry, a potem odtwarza odpowiadający mu ResRef przez `Infinity_PlaySound`. Audio odpowiedzi gracza nie jest przypisywane do TLK, żeby silnik nie uruchomił go drugi raz; dźwięki NPC pozostają przypisane do TLK przez komponenty WeiDU. Przycisk `>` używa tej samej mapy STRREF → ResRef do podglądu przed wyborem. Zmiana trafia do pełnego wydania, osobnego moda Bezimiennego i szybkiego eksportu odpowiedzi.
+Komponent **Odpowiedzi Bezimiennego** instaluje `M_PNCLK.lua` i kieruje kliknięcia odpowiedzi przez wrapper `UI.MENU`. Każde nagranie `PN<szesnastkowy STRREF>.WAV` jest dobierane po dokładnym `dialogTable[row].marker`. Wrapper najpierw przekazuje wybór do gry, a potem odtwarza odpowiadający mu ResRef przez `Infinity_PlaySound`. Odtwarzanie jest domyślnie włączone. Przycisk **Odpowiedzi: dźwięk wł./wył.** w oknie dialogu zapisuje ustawienie w `Baldur.lua`; taki sam przełącznik w launcherze odczytuje i zmienia ten sam wpis. Audio odpowiedzi gracza nie jest przypisywane do TLK, żeby silnik nie uruchomił go drugi raz; dźwięki NPC pozostają przypisane do TLK przez komponenty WeiDU. Przycisk `>` używa tej samej mapy STRREF → ResRef do ręcznego odsłuchu przed wyborem, także gdy automatyczne odtwarzanie odpowiedzi jest wyłączone. Zmiana trafia do pełnego wydania, osobnego moda Bezimiennego i szybkiego eksportu odpowiedzi.
 
 ## Opcjonalne głośniczki w grze
 
@@ -33,7 +33,7 @@ Głośniczki `>` są domyślnie dołączane do nowych pełnych wydań i modów B
 
 Osobny komponent **Przełącznik STRREF w dialogach** dodaje przyciski **STRREF +** i **STRREF −** do okna dialogu. Wywołują silnikowe `C:StrrefOn()`/`C:StrrefOff()`, więc natychmiast przełączają numery kwestii NPC i odpowiedzi Bezimiennego. `SetPrivateProfileString` zachowuje wybór po zamknięciu gry. Działa to w trakcie gry, gdy okno dialogu jest otwarte; nie jest to globalny skrót dostępny na każdym ekranie. Komponent można dołączyć do paczek samych postaci, samego Bezimiennego albo pełnego wydania.
 
-Sprawdziłem lokalną instalację PST:EE. `M_PNCLK.lua` zawiera dokładną mapę 43 056 STRREF-ów do plików audio, a pliki istnieją i są zgodne z wpisami TLK. Zainstalowany wrapper kliknięcia przekazuje wybór do gry, ale nie odtwarza wskazanego ResRef-u; zainstalowany `UI.MENU` nie zawiera też przycisku `>` podglądu. Zmiany wymagają zbudowania nowego ZIP-a i ponownej instalacji; nie nadpisuję plików w folderze gry.
+W aktualnie sprawdzonej instalacji `L:\GRY\steamapps\common\Project P` komponent Bezimiennego ma 8 862 wpisy mapy i 8 862 odpowiadające im pliki WAV; wszystkie odwołania w `M_PNCLK.lua` mają istniejący plik. `UI.MENU` zawiera 20 podpiętych wywołań kliknięcia odpowiedzi. To potwierdza obecność zasobów i hooków, ale nie zastępuje testu odsłuchu po kliknięciu rzeczywistej odpowiedzi w dialogu gry. Osobny przycisk `>` należy do dodatkowego komponentu głośniczków i nie jest wymagany do automatycznego odtwarzania po wyborze.
 
 ## API
 

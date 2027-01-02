@@ -1,5 +1,6 @@
 (() => {
   const booleanKeys = [
+    "namelessResponses",
     "examine",
     "cut",
     "quests",
@@ -14,6 +15,7 @@
     "narrationBestiary",
   ];
   const defaults = Object.freeze({
+    namelessResponses: true,
     examine: true,
     cut: false,
     quests: true,

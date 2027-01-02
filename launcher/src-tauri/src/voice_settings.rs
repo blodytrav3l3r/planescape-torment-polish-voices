@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VoiceSettings {
+    pub(crate) nameless_responses: bool,
     pub(crate) examine: bool,
     pub(crate) cut: bool,
     pub(crate) quests: bool,
@@ -23,6 +24,7 @@ pub(crate) struct VoiceSettings {
 impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
+            nameless_responses: true,
             examine: true,
             cut: false,
             quests: true,
@@ -202,16 +204,137 @@ fn append_missing(
     }
 }
 
-pub(crate) fn read_managed(game_dir: &Path) -> Result<VoiceSettings, String> {
+pub(crate) fn read_managed(game_dir: &Path, documents_dir: &Path) -> Result<VoiceSettings, String> {
     let path = managed_config_path(game_dir)?;
-    let contents = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    Ok(VoiceSettings::from_ini(&contents))
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut settings = VoiceSettings::from_ini(&contents);
+    settings.nameless_responses = read_baldur_setting(documents_dir, settings.nameless_responses)?;
+    Ok(settings)
 }
 
-pub(crate) fn write_managed(game_dir: &Path, settings: &VoiceSettings) -> Result<(), String> {
+pub(crate) fn write_managed(
+    game_dir: &Path,
+    documents_dir: &Path,
+    settings: &VoiceSettings,
+) -> Result<(), String> {
     let path = managed_config_path(game_dir)?;
-    let contents = fs::read_to_string(&path).map_err(|error| error.to_string())?;
-    fs::write(&path, update_ini(&contents, settings)).map_err(|error| error.to_string())
+    let contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            "[runtime]\nvoice_only=1\n\n".to_owned()
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::write(&path, update_ini(&contents, settings)).map_err(|error| error.to_string())?;
+    write_baldur_setting(documents_dir, settings.nameless_responses)
+}
+
+fn read_baldur_setting(documents_dir: &Path, fallback: bool) -> Result<bool, String> {
+    let path = documents_dir
+        .join("Planescape Torment - Enhanced Edition")
+        .join("Baldur.lua");
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(fallback),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut in_section = false;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = trimmed[1..trimmed.len() - 1].eq_ignore_ascii_case("PST Forever");
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("Nameless Replies") {
+                return parse_bool(value).ok_or_else(|| {
+                    "Nieprawidłowa wartość ustawienia odpowiedzi Bezimiennego w Baldur.lua."
+                        .to_owned()
+                });
+            }
+        }
+    }
+    Ok(fallback)
+}
+
+fn write_baldur_setting(documents_dir: &Path, enabled: bool) -> Result<(), String> {
+    let directory = documents_dir.join("Planescape Torment - Enhanced Edition");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let path = directory.join("Baldur.lua");
+    let contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    fs::write(path, update_baldur_setting(&contents, enabled)).map_err(|error| error.to_string())
+}
+
+fn update_baldur_setting(contents: &str, enabled: bool) -> String {
+    let newline = if contents.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let value = if enabled { "1" } else { "0" };
+    let mut output = String::with_capacity(contents.len() + 64);
+    let mut in_section = false;
+    let mut has_section = false;
+    let mut found = false;
+    for line in contents.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_section && !found {
+                output.push_str("Nameless Replies=");
+                output.push_str(value);
+                output.push_str(newline);
+                found = true;
+            }
+            in_section = trimmed[1..trimmed.len() - 1].eq_ignore_ascii_case("PST Forever");
+            has_section |= in_section;
+            output.push_str(line);
+            continue;
+        }
+        if in_section {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("Nameless Replies") {
+                    if !found {
+                        output.push_str("Nameless Replies=");
+                        output.push_str(value);
+                        output.push_str(newline);
+                        found = true;
+                    }
+                    continue;
+                }
+            }
+        }
+        output.push_str(line);
+    }
+    if in_section && !found {
+        output.push_str("Nameless Replies=");
+        output.push_str(value);
+        output.push_str(newline);
+    }
+    if !has_section {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push_str(newline);
+        }
+        output.push_str("[PST Forever]");
+        output.push_str(newline);
+        output.push_str("Nameless Replies=");
+        output.push_str(value);
+        output.push_str(newline);
+    }
+    output
 }
 
 fn managed_config_path(game_dir: &Path) -> Result<PathBuf, String> {
@@ -239,11 +362,38 @@ fn managed_config_path(game_dir: &Path) -> Result<PathBuf, String> {
     }
 
     let path = root.join("pst_forever/pst_forever.ini");
-    let resolved = fs::canonicalize(&path).map_err(|error| error.to_string())?;
-    if !resolved.starts_with(&root) || !resolved.is_file() {
-        return Err("Plik ustawień głosu znajduje się poza folderem gry.".into());
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err("Plik ustawień głosu nie może być dowiązaniem symbolicznym.".into());
+            }
+            let resolved = fs::canonicalize(&path).map_err(|error| error.to_string())?;
+            if !resolved.starts_with(&root) || !resolved.is_file() {
+                return Err("Plik ustawień głosu znajduje się poza folderem gry.".into());
+            }
+            return Ok(resolved);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
     }
-    Ok(resolved)
+
+    if let Some(parent) = path.parent() {
+        match fs::symlink_metadata(parent) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err("Folder ustawień głosu nie może być dowiązaniem symbolicznym.".into());
+            }
+            Ok(_) => {
+                let resolved_parent =
+                    fs::canonicalize(parent).map_err(|error| error.to_string())?;
+                if !resolved_parent.starts_with(&root) {
+                    return Err("Plik ustawień głosu znajduje się poza folderem gry.".into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -311,6 +461,17 @@ mod tests {
     }
 
     #[test]
+    fn baldurlua_setting_is_updated_without_touching_other_values() {
+        let original =
+            "[Other]\r\nKeep=1\r\n\r\n[PST Forever]\r\nNameless Replies=0\r\nChat Right=120\r\n";
+        let updated = update_baldur_setting(original, true);
+
+        assert!(updated.contains("[Other]\r\nKeep=1\r\n"));
+        assert!(updated.contains("[PST Forever]\r\nNameless Replies=1\r\nChat Right=120\r\n"));
+        assert_eq!(updated.matches("Nameless Replies=").count(), 1);
+    }
+
+    #[test]
     fn managed_write_updates_installed_runtime_config_and_preserves_backup_scope() {
         let root = std::env::temp_dir().join(format!(
             "sigil-voice-settings-{}",
@@ -330,15 +491,114 @@ mod tests {
         )
         .unwrap();
         let settings = VoiceSettings {
+            nameless_responses: false,
             journal: false,
             ..VoiceSettings::default()
         };
 
-        write_managed(&root, &settings).expect("managed voice config should be writable");
+        write_managed(&root, &root.join("documents"), &settings)
+            .expect("managed voice config should be writable");
         let saved = fs::read_to_string(&config).unwrap();
         assert!(saved.contains("voice_only=1"));
         assert!(saved.contains("journal=0"));
-        assert!(read_managed(&root).unwrap().eq(&settings));
+        assert!(fs::read_to_string(
+            root.join("documents/Planescape Torment - Enhanced Edition/Baldur.lua")
+        )
+        .unwrap()
+        .contains("Nameless Replies=0"));
+        assert!(read_managed(&root, &root.join("documents"))
+            .unwrap()
+            .eq(&settings));
+        let baldur = fs::read_to_string(
+            root.join("documents/Planescape Torment - Enhanced Edition/Baldur.lua"),
+        )
+        .unwrap();
+        assert!(baldur.contains("[PST Forever]\nNameless Replies=0\n"));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn managed_read_uses_defaults_when_previous_install_left_config_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "sigil-voice-settings-missing-config-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock should be after Unix epoch")
+                .as_nanos()
+        ));
+        let state = root.join("PlanescapeVoiceStudio/runtime-backup/install-state.json");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(state.parent().expect("state parent should exist")).unwrap();
+        fs::write(
+            &state,
+            r#"{"schema_version":1,"files":[{"relative":"pst_forever/pst_forever.ini","existed":false}]}"#,
+        )
+        .unwrap();
+
+        let settings = read_managed(&root, &root.join("documents"))
+            .expect("missing config should use defaults for recovery");
+
+        assert_eq!(settings, VoiceSettings::default());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn managed_write_recreates_config_when_previous_install_left_it_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "sigil-voice-settings-recreate-config-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock should be after Unix epoch")
+                .as_nanos()
+        ));
+        let state = root.join("PlanescapeVoiceStudio/runtime-backup/install-state.json");
+        let config = root.join("pst_forever/pst_forever.ini");
+        fs::create_dir_all(state.parent().expect("state parent should exist")).unwrap();
+        fs::write(
+            &state,
+            r#"{"schema_version":1,"files":[{"relative":"pst_forever/pst_forever.ini","existed":false}]}"#,
+        )
+        .unwrap();
+        let settings = VoiceSettings {
+            journal: false,
+            ..VoiceSettings::default()
+        };
+
+        write_managed(&root, &root.join("documents"), &settings)
+            .expect("managed write should recreate missing config");
+
+        let saved = fs::read_to_string(&config).unwrap();
+        assert!(saved.contains("[runtime]\nvoice_only=1\n"));
+        assert!(saved.contains("[voice]"));
+        assert!(saved.contains("journal=0"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_config_rejects_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "sigil-voice-settings-dangling-symlink-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock should be after Unix epoch")
+                .as_nanos()
+        ));
+        let state = root.join("PlanescapeVoiceStudio/runtime-backup/install-state.json");
+        let config = root.join("pst_forever/pst_forever.ini");
+        fs::create_dir_all(state.parent().expect("state parent should exist")).unwrap();
+        fs::create_dir_all(config.parent().expect("config parent should exist")).unwrap();
+        fs::write(
+            &state,
+            r#"{"schema_version":1,"files":[{"relative":"pst_forever/pst_forever.ini","existed":false}]}"#,
+        )
+        .unwrap();
+        symlink(root.join("missing-target.ini"), &config).unwrap();
+
+        assert!(managed_config_path(&root).is_err());
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -356,7 +616,7 @@ mod tests {
         fs::create_dir_all(config.parent().expect("config parent should exist")).unwrap();
         fs::write(&config, "[voice]\njournal=1\n").unwrap();
 
-        let result = read_managed(&root);
+        let result = read_managed(&root, &root.join("documents"));
 
         assert!(result.is_err());
         fs::remove_dir_all(root).unwrap();

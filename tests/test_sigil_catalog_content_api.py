@@ -10,6 +10,8 @@ from app import server
 
 
 def _client(monkeypatch, state, items):
+    server.SIGIL_FILTER_CACHE.clear()
+    server.SIGIL_AUDITED_CACHE = None
     monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": items})
     monkeypatch.setattr(server, "state_snapshot", lambda: copy.deepcopy(state))
     monkeypatch.setattr(server, "dialogue_state_snapshot", lambda **_kwargs: state)
@@ -468,31 +470,65 @@ def test_sigil_catalog_polish_text_can_be_saved_for_classified_unlinked_item(mon
     assert state["sigil_text_overrides"] == {"4100": "Poprawiony opis."}
 
 
-def test_sigil_catalog_rejects_text_edit_for_unlinked_unclassified_item(monkeypatch):
+def test_sigil_catalog_allows_adding_polish_text_to_unlinked_game_entry(monkeypatch):
     state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}, "voice_samples": {}}
     item = {
         "strref": 4101,
         "categories": ["unclassified"],
-        "project_language_game_text": "Nieprzypisany wpis.",
+        "english_game_text": "An unlinked explanation from the game.",
+        "project_language_game_text": "",
         "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
     }
     client = _client(monkeypatch, state, [item])
 
-    response = client.put("/api/sigil/catalog/4101/polish-text", json={"text": "Tekst"})
+    response = client.put("/api/sigil/catalog/4101/polish-text", json={"text": "Wyjaśnienie z gry."})
 
-    assert response.status_code == 409
-    assert state["sigil_text_overrides"] == {}
+    assert response.status_code == 200
+    assert response.json()["text"] == "Wyjaśnienie z gry."
+    assert state["sigil_text_overrides"] == {"4101": "Wyjaśnienie z gry."}
 
 
-def test_ui_reference_only_catalog_items_are_excluded_from_all_voice_views():
+def test_ui_reference_with_game_text_is_visible_and_can_be_generated():
     item = {
         "strref": 4103,
         "categories": ["ui_reference"],
-        "english_game_text": "Party Member Slots",
+        "english_game_text": "ARMOR CLASS. This number represents your overall defense.",
+        "project_language_game_text": "KLASA PANCERZA. Ta liczba opisuje twoją obronę.",
         "sources": {"en": [], "en2": []},
     }
 
-    assert not server._matchesSigilCatalogFilters(item, "all", "", "", "all", "all", "all")
+    assert server._matchesSigilCatalogFilters(item, "all", "", "", "all", "all", "all")
+    assert server._sigilCatalogContentEligible(item, {})
+
+
+def test_sigil_catalog_accepts_ui_reference_content_filter(monkeypatch):
+    state = {"sigil_categories": {}, "sigil_text_overrides": {}, "voice_samples": {}}
+    item = {
+        "strref": 4103,
+        "categories": ["ui_reference"],
+        "english_game_text": "ARMOR CLASS",
+        "project_language_game_text": "KLASA PANCERZA",
+        "sources": {"en": [], "en2": []},
+    }
+    client = _client(monkeypatch, state, [item])
+
+    response = client.get("/api/sigil/catalog?content_type=ui_reference")
+
+    assert response.status_code == 200
+    assert [row["strref"] for row in response.json()["items"]] == [4103]
+
+
+def test_unlinked_english_entry_without_polish_is_visible_but_waits_for_translation():
+    item = {
+        "strref": 4109,
+        "categories": ["other", "missing_polish"],
+        "english_game_text": "A complete explanation from the English game TLK.",
+        "project_language_game_text": "",
+        "sources": {"en": [], "en2": []},
+    }
+
+    assert server._matchesSigilCatalogFilters(item, "all", "", "", "all", "all", "all")
+    assert not server._sigilCatalogContentEligible(item, {})
 
 
 def test_empty_catalog_items_are_excluded_from_all_voice_views():
@@ -507,7 +543,7 @@ def test_empty_catalog_items_are_excluded_from_all_voice_views():
     assert not server._matchesSigilCatalogFilters(item, "all", "", "", "all", "all", "all")
 
 
-def test_item_name_only_catalog_items_are_excluded_but_descriptions_remain():
+def test_item_name_only_catalog_items_are_visible_separately_from_descriptions():
     item_name = {
         "strref": 4106,
         "categories": ["item"],
@@ -521,11 +557,11 @@ def test_item_name_only_catalog_items_are_excluded_but_descriptions_remain():
         "sources": {"en": [], "en2": []},
     }
 
-    assert not server._matchesSigilCatalogFilters(item_name, "all", "", "", "all", "all", "all")
+    assert server._matchesSigilCatalogFilters(item_name, "all", "", "", "all", "all", "all")
     assert server._matchesSigilCatalogFilters(item_description, "all", "", "", "all", "all", "all")
 
 
-def test_character_name_only_catalog_items_are_excluded_from_voice_views():
+def test_character_name_only_catalog_items_are_visible_for_optional_audio():
     item = {
         "strref": 4108,
         "categories": ["character_name"],
@@ -533,7 +569,7 @@ def test_character_name_only_catalog_items_are_excluded_from_voice_views():
         "sources": {"en": [], "en2": []},
     }
 
-    assert not server._matchesSigilCatalogFilters(item, "all", "", "", "all", "all", "all")
+    assert server._matchesSigilCatalogFilters(item, "all", "", "", "all", "all", "all")
 
 
 def test_dialogue_item_with_ui_context_stays_visible():
@@ -686,7 +722,7 @@ def test_sigil_catalog_npc_dialogue_requires_confirmed_game_context():
         "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
     }
 
-    assert server._sigilCatalogContentEligible(item, {}) is False
+    assert server._sigilCatalogContentEligible(item, {}) is True
 
 
 def test_sigil_catalog_npc_dialogue_linked_to_project_is_not_catalog_eligible():
@@ -713,7 +749,7 @@ def test_sigil_catalog_generation_skip_reason_identifies_unconfirmed_game_contex
     }
 
     assert server._sigilCatalogGenerationSkipReason(item, {}) == (
-        "Brak potwierdzonego kontekstu tej kwestii w plikach gry/runtime."
+        "Wpis nie kwalifikuje się do generowania audio."
     )
 
 
@@ -1368,7 +1404,7 @@ def test_sigil_catalog_details_expose_corrected_text_and_only_allow_unlinked_cat
     assert details["sigil_polish_text"] == "Poprawiony tekst."
     assert details["sigil_can_generate"] is True
     assert linked_details["sigil_can_generate"] is False
-    assert en2_details["sigil_can_generate"] is False
+    assert en2_details["sigil_can_generate"] is True
 
 
 def test_sigil_catalog_details_prefer_versioned_content_state_over_legacy_strref_state():
@@ -1472,6 +1508,7 @@ def test_sigil_catalog_bulk_approval_reports_selected_entries_without_audio(monk
 
 
 def test_sigil_catalog_bulk_generation_runs_as_trackable_background_job(monkeypatch):
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
     state = {
         "sigil_categories": {},
         "sigil_text_overrides": {"4120": "Poprawiony tekst."},
@@ -1595,17 +1632,14 @@ def test_sigil_catalog_hides_and_skips_unvoiced_standalone_spell_names(monkeypat
     response = client.post("/api/sigil/catalog/polish-audio/bulk", json={"strrefs": [8612]})
 
     assert catalog.status_code == 200
-    assert catalog.json()["items"] == []
+    assert [row["strref"] for row in catalog.json()["items"]] == [8612]
     assert response.status_code == 200
     assert captured.wait(1)
     worker(*worker_arguments[0])
     job = client.get(f"/api/generation/{response.json()['job_id']}").json()
-    assert job["generated"] == []
-    assert job["skipped"] == [{
-        "strref": 8612,
-        "reason": "Samodzielna nazwa bez angielskiego audio nie jest kwestią do generowania.",
-    }]
-    assert generated == []
+    assert [row["strref"] for row in job["generated"]] == [8612]
+    assert job["skipped"] == []
+    assert generated == [True]
 
 
 def test_sigil_catalog_hides_unvoiced_spell_name_with_sentence_case_polish(monkeypatch):
@@ -1628,14 +1662,14 @@ def test_sigil_catalog_hides_unvoiced_spell_name_with_sentence_case_polish(monke
     response = client.post("/api/sigil/catalog/polish-audio/bulk", json={"strrefs": [8623]})
 
     assert catalog.status_code == 200
-    assert catalog.json()["items"] == []
+    assert [row["strref"] for row in catalog.json()["items"]] == [8623]
     assert response.status_code == 200
     assert captured.wait(1)
     worker(*worker_arguments[0])
     job = client.get(f"/api/generation/{response.json()['job_id']}").json()
-    assert job["generated"] == []
-    assert [row["strref"] for row in job["skipped"]] == [8623]
-    assert generated == []
+    assert [row["strref"] for row in job["generated"]] == [8623]
+    assert job["skipped"] == []
+    assert generated == [True]
 
 
 def test_sigil_catalog_excludes_no_text_items_from_ui_and_counts():
@@ -1663,6 +1697,7 @@ def test_sigil_catalog_excludes_no_text_items_from_ui_and_counts():
 
 
 def test_sigil_catalog_bulk_generation_uses_visible_text_and_voice_overrides(monkeypatch):
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
     state = {
         "sigil_categories": {}, "sigil_text_overrides": {},
         "sigil_voice_routes": {"4120": server.NAMELESS_PROFILE_ID, "4121": server.NAMELESS_PROFILE_ID}, "voice_samples": {},
@@ -1702,6 +1737,7 @@ def test_sigil_catalog_bulk_generation_uses_visible_text_and_voice_overrides(mon
 
 
 def test_sigil_catalog_bulk_generation_keeps_unfinished_entries_retryable_after_cancel(monkeypatch):
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
     state = {
         "sigil_categories": {}, "sigil_text_overrides": {},
         "sigil_voice_routes": {"4120": "narrator", "4121": "narrator"}, "voice_samples": {},
@@ -1736,9 +1772,14 @@ def test_sigil_catalog_bulk_generation_keeps_unfinished_entries_retryable_after_
 
 
 def test_sigil_catalog_bulk_generation_reports_catalog_read_failure_per_entry(monkeypatch):
+    monkeypatch.setattr(server, "project_jobs_active", lambda: False)
     state = {"sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {}, "voice_samples": {}}
     worker, worker_arguments, captured = _capture_sigil_worker(monkeypatch)
-    client = _client(monkeypatch, state, [])
+    items = [
+        {"strref": value, "categories": ["other"], "english_game_text": "Game text.", "project_language_game_text": "Tekst gry."}
+        for value in (4122, 4123)
+    ]
+    client = _client(monkeypatch, state, items)
     response = client.post("/api/sigil/catalog/polish-audio/bulk", json={"strrefs": [4122, 4123]})
     job_id = response.json()["job_id"]
     assert captured.wait(1)
@@ -1816,6 +1857,36 @@ def test_sigil_catalog_audio_history_filters_and_paginates_samples(monkeypatch, 
     assert response.json()["items"][0]["approved_current"] is True
 
 
+def test_sigil_audio_history_keeps_generated_standalone_spell_name(monkeypatch, tmp_path):
+    sample_id = "6" * 32
+    audio_dir = tmp_path / "narrator"
+    audio_dir.mkdir()
+    (audio_dir / f"{sample_id}.wav").write_bytes(b"audio")
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path)
+    text = "Zbroja"
+    state = {
+        "sigil_categories": {}, "sigil_text_overrides": {}, "sigil_voice_routes": {},
+        "sigil_active_catalog_samples": {"8612": sample_id},
+        "voice_samples": {"narrator": [{
+            "id": sample_id, "purpose": "sigil-catalog-polish", "sigil_catalog_strref": 8612,
+            "text_sha256": server.text_hash(text), "approved": True,
+        }]},
+    }
+    item = {
+        "strref": 8612, "categories": ["spell"], "english_game_text": "Armor",
+        "project_language_game_text": text,
+        "contexts": {"spell_descriptions": [{"resref": "SPWI112", "kind": "spell_name"}]},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+    }
+    client = _client(monkeypatch, state, [item])
+
+    response = client.get("/api/sigil/catalog/audio-history?source=catalog")
+
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
+    assert response.json()["items"][0]["strref"] == 8612
+
+
 def test_sigil_catalog_audio_index_uses_content_id_for_text_and_active_sample(monkeypatch, tmp_path):
     current_id = "pst-ee:aaaaaaaaaaaaaaaa:4122"
     old_id = "pst-ee:bbbbbbbbbbbbbbbb:4122"
@@ -1850,6 +1921,28 @@ def test_sigil_catalog_audio_index_uses_content_id_for_text_and_active_sample(mo
     details = server._sigilCatalogContentDetails(item, state, None, audio)
     assert details["sigil_polish_text"] == text
     assert details["sigil_catalog_audio"][0]["active"] is True
+
+
+def test_saved_sigil_generation_sample_rejects_old_content_id():
+    state = {"voice_samples": {"narrator": [{
+        "id": "1" * 32,
+        "purpose": "sigil-catalog-polish",
+        "sigil_catalog_strref": 1903,
+        "sigil_catalog_content_id": "pst-ee:f879961e267c9c74:1903",
+        "text": "CHARYZMA. Tekst do wygenerowania.",
+        "text_sha256": server.text_hash("CHARYZMA. Tekst do wygenerowania."),
+    }]}}
+
+    sample = server._saved_sigil_generation_sample(
+        state,
+        "sigil-catalog-polish",
+        1903,
+        "narrator",
+        "CHARYZMA. Tekst do wygenerowania.",
+        "pst-ee:14d014d33f02a8be:1903",
+    )
+
+    assert sample is None
 
 
 def test_sigil_catalog_audio_history_includes_project_dialogue_and_filters_sources(monkeypatch):

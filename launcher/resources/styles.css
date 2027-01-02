@@ -44,7 +44,19 @@ button, input { font: inherit; }
 button { color: inherit; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-.app-shell { display: flex; height: 100vh; flex-direction: column; background: #11100f; }
+.app-shell { position: relative; display: flex; height: 100vh; flex-direction: column; background: #11100f; }
+.window-resize-handle { position: absolute; z-index: 20; }
+.resize-n, .resize-s { right: 12px; left: 12px; height: 6px; cursor: ns-resize; }
+.resize-n { top: 0; }
+.resize-s { bottom: 0; }
+.resize-e, .resize-w { top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; }
+.resize-e { right: 0; }
+.resize-w { left: 0; }
+.resize-ne, .resize-sw, .resize-se, .resize-nw { width: 14px; height: 14px; }
+.resize-ne { top: 0; right: 0; cursor: nesw-resize; }
+.resize-sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.resize-se { right: 0; bottom: 0; cursor: nwse-resize; }
+.resize-nw { top: 0; left: 0; cursor: nwse-resize; }
 
 .titlebar {
   display: flex;

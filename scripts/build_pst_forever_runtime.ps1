@@ -17,7 +17,7 @@ if (-not $cmakePath) {
 if (-not $cmakePath) { throw 'CMake nie jest zainstalowany. Zainstaluj CMake z Visual Studio Build Tools.' }
 if (-not (Test-Path -LiteralPath (Join-Path $source 'COPYING'))) { throw 'Brak źródeł PST:EE Forever. Uzupełnij vendor/pst-ee-forever z przypiętego commita.' }
 $actualCommit = (git -C $source rev-parse HEAD).Trim()
-if ($actualCommit -ne 'aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e') { throw "Źródło PST:EE Forever ma nieobsługiwany commit: $actualCommit" }
+if ($actualCommit -ne 'e540cfc54b4a62ce65e7140ebf430500e7c4a8a8') { throw "Źródło PST:EE Forever ma nieobsługiwany commit: $actualCommit" }
 & $cmakePath -S $source -B $build -G 'Visual Studio 17 2022' -A x64 -DPSTF_NO_PDB=ON -DCMAKE_TRY_COMPILE_CONFIGURATION=Release
 if ($LASTEXITCODE -ne 0) { throw "Nie udało się skonfigurować kompilacji runtime’u głosowego Sigil." }
 
@@ -29,8 +29,10 @@ foreach ($name in @('version.dll', 'pst_forever.dll')) {
   if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Brak wyniku kompilacji: $file" }
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'pst_forever\lang') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $stage 'override') | Out-Null
 Copy-Item -LiteralPath (Join-Path $release 'version.dll') -Destination (Join-Path $stage 'version.dll')
 Copy-Item -LiteralPath (Join-Path $release 'pst_forever.dll') -Destination (Join-Path $stage 'pst_forever.dll')
+Copy-Item -LiteralPath (Join-Path $source 'data\override\PFVOICE.BAM') -Destination (Join-Path $stage 'override\PFVOICE.BAM')
 foreach ($language in @('en_US', 'pl_PL')) {
   Copy-Item -LiteralPath (Join-Path $source "data\lang\$language") -Destination (Join-Path $stage 'pst_forever\lang') -Recurse -Force
 }
@@ -62,7 +64,7 @@ python (Join-Path $PSScriptRoot 'archive_pst_forever_source.py') $source $actual
 if ($LASTEXITCODE -ne 0) { throw 'Nie udało się dołączyć źródeł PST:EE Forever do paczki.' }
 @'
 PST:EE Forever source corresponding to the runtime DLLs in this package:
-https://github.com/b5635/pst-ee-forever/tree/aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e
+https://github.com/b5635/pst-ee-forever/tree/e540cfc54b4a62ce65e7140ebf430500e7c4a8a8
 
 The upstream project is licensed under GPL-2.0-or-later. This runtime is built from that commit with the Sigil voice-only changes in the included corresponding source archive. The runtime configuration enables only voice playback and skips the other PST:EE Forever modules.
 '@ | Set-Content -LiteralPath (Join-Path $notices 'PST-EE-Forever-SOURCE.txt') -Encoding utf8

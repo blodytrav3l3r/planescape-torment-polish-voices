@@ -368,10 +368,11 @@ def test_package_readiness_shows_sigil_catalog_audio_counts():
                     {category:'biography',candidates:0,ready:0},
                     {category:'bestiary',candidates:0,ready:0},
                     {category:'character_help',candidates:0,ready:0},
-                    {category:'item',candidates:1,ready:0},
+                    {category:'item',candidates:2,ready:0},
                     {category:'spell',candidates:0,ready:0},
                 ],
                 missing_audio:0,missing_audio_strrefs:[],blockers:[],
+                warnings:[{code:'missing_text',message:'Wpisy bez tekstu będą pominięte',count:31,strrefs:Array.from({length:31},(_,index)=>index+1)}],
             });
             await refreshPackageReadiness();
         }""")
@@ -384,13 +385,18 @@ def test_package_readiness_shows_sigil_catalog_audio_counts():
         assert "kandydaci do odczytu Sigil: 5" in text
         assert "zatwierdzone nagrania odczytu EN2 + Sigil: 3" in text
         assert "W katalogu Sigil nie ma zaakceptowanego odczytu dla 3 wpisów." in text
-        assert page.locator("#packageRuntimeProgressText").inner_text() == "3 / 5 · 60%"
+        warning = page.locator("#packageReadinessWarnings")
+        assert warning.evaluate("element => element.hidden") is False
+        assert "Pokaż wszystkie STRREF-y (31)" in warning.inner_text()
+        assert "31" in warning.locator("details p").inner_text()
+        assert page.locator("#packageRuntimeProgressText").inner_text() == "3 / 6 · 50%"
         assert page.locator("#packageRuntimeProgress").get_attribute("aria-valuenow") == "3"
-        assert page.locator("#packageRuntimeProgress").get_attribute("aria-valuemax") == "5"
+        assert page.locator("#packageRuntimeProgress").get_attribute("aria-valuemax") == "6"
         categories = page.locator("#packageRuntimeCategories").inner_text()
         assert "Dziennik" in categories and "1 / 2" in categories
         assert "Zadania" in categories and "0 / 1" in categories
         assert "Oględziny" in categories and "1 / 1" in categories
+        assert "Opisy przedmiotów" in categories and "0 / 2" in categories
         assert "Zaklęcia" in categories and "0 / 0" in categories
         journalProgress = page.locator("#packageRuntimeCategories .package-runtime-category").first.locator("[role=progressbar]")
         assert journalProgress.get_attribute("aria-valuenow") == "1"
@@ -398,6 +404,17 @@ def test_package_readiness_shows_sigil_catalog_audio_counts():
         emptyProgress = page.locator("#packageRuntimeCategories .package-runtime-category").last.locator(".package-runtime-category-progress")
         assert emptyProgress.get_attribute("aria-hidden") == "true"
         assert emptyProgress.get_attribute("role") is None
+        page.evaluate("""async () => {
+            api = async () => ({ready:true,included:0,silent:0,excluded:0,protected_originals:0,
+              dialogue_unique_strrefs:0,dialogue_project_lines:0,nameless_total:0,nameless_included:0,
+              revoiced_included:0,revoiced_read_aloud:0,sigil_catalog_included:2870,
+              sigil_catalog_read_aloud:2870,sigil_catalog_read_aloud_candidates:2873,
+              sigil_catalog_read_aloud_missing:3,
+              read_aloud_categories:[{category:'journal',candidates:2873,ready:2870}],
+              missing_audio:0,missing_audio_strrefs:[],blockers:[],warnings:[]});
+            await refreshPackageReadiness();
+        }""")
+        assert page.locator("#packageRuntimeProgressText").inner_text() == "2870 / 2873 · 99.9%"
         page.evaluate("""async () => {
             api = async () => ({ready:false,included:12,silent:1,excluded:2,
               dialogue_unique_strrefs:12,dialogue_project_lines:15,nameless_total:5,
@@ -416,11 +433,37 @@ def test_package_readiness_shows_sigil_catalog_audio_counts():
         browser.close()
 
 
+def test_sigil_character_rows_use_category_audio_colors():
+    with playwright.sync_playwright() as runtime:
+        browser, page = open_studio(runtime)
+        states = page.evaluate("""() => {
+            const characters = [
+                {speaker_id:'approved',speaker_name:'Approved',total:4,generated:4,approved:4},
+                {speaker_id:'complete',speaker_name:'Complete',total:4,generated:4,approved:2},
+                {speaker_id:'partial',speaker_name:'Partial',total:4,generated:2,approved:0},
+                {speaker_id:'missing',speaker_name:'Missing',total:4,generated:0,approved:0},
+            ];
+            byId('sigilCharacterList').innerHTML = characters.map(renderSigilCharacterRow).join('');
+            return [...byId('sigilCharacterList').querySelectorAll('.sigil-character-row')].map((row) => ({
+                state:row.dataset.audioState,
+                borderLeftColor:getComputedStyle(row).borderLeftColor,
+            }));
+        }""")
+        assert states == [
+            {"state":"approved","borderLeftColor":"rgb(121, 189, 131)"},
+            {"state":"generated_complete","borderLeftColor":"rgb(164, 138, 188)"},
+            {"state":"generated_partial","borderLeftColor":"rgb(84, 181, 165)"},
+            {"state":"missing","borderLeftColor":"rgb(83, 98, 87)"},
+        ]
+        browser.close()
+
+
 def test_sigil_v2_package_scope_hides_dialogue_only_choices():
     with playwright.sync_playwright() as runtime:
         browser, page = open_studio(runtime)
         page.evaluate("""() => {
             byId('packageScope').value = 'sigil';
+            setPackageSectionsForScope('sigil');
             updatePackageReleaseControls(true);
         }""")
         assert page.locator('#packageScope option[value="sigil"]').count() == 1
@@ -429,6 +472,40 @@ def test_sigil_v2_package_scope_hides_dialogue_only_choices():
         assert page.locator("#packageGameStrrefToggle").is_disabled()
         assert "Buduj mod Sigil V2" in page.locator("#buildPackageButton").inner_text()
         assert "Osobny mod zawiera" in page.locator("#packageReleaseTypeHint").inner_text()
+        browser.close()
+
+
+def test_custom_package_scope_tracks_selected_sections_and_nameless_readiness():
+    with playwright.sync_playwright() as runtime:
+        browser, page = open_studio(runtime)
+        result = page.evaluate("""async () => {
+            byId('packageScope').value = 'custom';
+            byId('packageSections').querySelectorAll('[data-package-section]').forEach((input) => {
+                input.checked = ['characters', 'nameless'].includes(input.dataset.packageSection);
+            });
+            let readinessPath = '';
+            api = async (path) => {
+                readinessPath = path;
+                return {
+                    ready:true,included:5,silent:0,excluded:0,protected_originals:0,
+                    dialogue_unique_strrefs:2,dialogue_project_lines:2,
+                    nameless_total:3,nameless_included:3,nameless_missing_audio:0,
+                    revoiced_included:0,revoiced_read_aloud:0,
+                    sigil_catalog_included:0,sigil_catalog_read_aloud:0,
+                    sigil_catalog_read_aloud_candidates:0,sigil_catalog_read_aloud_missing:0,
+                    read_aloud_categories:[],missing_audio:0,missing_audio_strrefs:[],blockers:[],warnings:[],
+                };
+            };
+            await refreshPackageReadiness();
+            updatePackageReleaseControls(true);
+            return {readinessPath, sections:selectedPackageSections(), previewDisabled:byId('packageNamelessPreview').disabled};
+        }""")
+        assert result["sections"] == ["characters", "nameless"]
+        assert "package_scope=custom" in result["readinessPath"]
+        assert "package_sections=characters%2Cnameless" in result["readinessPath"]
+        assert result["previewDisabled"] is False
+        assert "Odpowiedzi Bezimiennego" in page.locator("#packageReadinessTiles").inner_text()
+        assert "Paczka zawiera wybrane sekcje: dialogi postaci, odpowiedzi Bezimiennego" in page.locator("#packageReleaseTypeHint").inner_text()
         browser.close()
 
 

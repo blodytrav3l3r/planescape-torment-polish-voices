@@ -43,7 +43,21 @@
     },
     window: {
       minimize: () => tauri.window.getCurrentWindow().minimize(),
-      setDraggableRegion: async () => {},
+      toggleMaximize: () => tauri.window.getCurrentWindow().toggleMaximize(),
+      startResizeDragging: (direction) => tauri.window.getCurrentWindow().startResizeDragging(direction),
+      setDraggableRegion: async (selector, options = {}) => {
+        const region = document.getElementById(selector) || document.querySelector(selector);
+        if (!region) return;
+        const excluded = Array.isArray(options.exclude) ? options.exclude : [];
+        region.addEventListener("mousedown", (event) => {
+          if (event.button !== 0) return;
+          const target = event.target;
+          if (target?.closest?.("button, a, input, select, textarea, [role=button]")) return;
+          if (excluded.some((element) => element === target || element?.contains?.(target))) return;
+          const dragging = tauri.window.getCurrentWindow().startDragging();
+          dragging?.catch?.(() => {});
+        });
+      },
       onCloseRequested: (handler) => tauri.window.getCurrentWindow().onCloseRequested(handler),
     },
     app: {

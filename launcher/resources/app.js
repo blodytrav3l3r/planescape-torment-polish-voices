@@ -2,6 +2,7 @@ const I18N = {
   pl: {
     languageLabel: "Wybór języka",
     minimizeLabel: "Minimalizuj",
+    toggleMaximizeLabel: "Przywróć lub maksymalizuj",
     closeLabel: "Zamknij",
     eyebrow: "NIEKOŃCZĄCA SIĘ OPOWIEŚĆ · POLSKI PROJEKT FANOWSKI",
     heroTitle: "Każdy głos<br>ma <em>swoją historię.</em>",
@@ -40,12 +41,14 @@ const I18N = {
     voiceSettingsInstalled: "RUNTIME GOTOWY",
     voiceSettingsNotInstalled: "BRAK RUNTIME’U",
     voiceSettingsTitle: "Zarządzanie głosami w grze",
-    voiceSettingsCopy: "Dialogi i odpowiedzi instaluje się z wybranych komponentów. Te przełączniki sterują dodatkowymi głosami tekstu w grze.",
-    voiceSettingsMissing: "Zainstaluj komponent „Odczyt tekstów Sigil V2 / EN2”, aby włączyć te ustawienia.",
+    voiceSettingsCopy: "Dialogi i odpowiedzi instaluje się z wybranych komponentów. Odtwarzanie odpowiedzi Bezimiennego możesz wyłączyć tutaj lub w oknie dialogu gry.",
+    voiceSettingsMissing: "Zainstaluj komponent „Odczyt tekstów w grze · Katalog Sigil V2”, aby włączyć te ustawienia.",
     voiceSettingsReady: "Ustawienia zapisują się w konfiguracji runtime’u głosowego.",
     voiceSettingsSave: "Zapisz ustawienia głosu",
     voiceSettingsSaved: "Zapisano ustawienia głosu.",
     voiceSettingExamine: "Czytaj punkty informacji",
+  voiceSettingNamelessResponses: "Odtwarzaj odpowiedzi Bezimiennego",
+  voiceSettingNamelessResponsesDesc: "Po kliknięciu odpowiedzi w dialogu odtwórz zatwierdzone polskie nagranie. Przełącznik jest też dostępny w oknie dialogu gry.",
     voiceSettingExamineDesc: "Odtwarzaj opis po kliknięciu punktu informacji w świecie.",
     voiceSettingCut: "Przerywaj poprzednią kwestię",
     voiceSettingCutDesc: "Nowy dialog lub głos tekstu zatrzymuje poprzednie nagranie.",
@@ -142,18 +145,20 @@ const I18N = {
     componentNamelessPreviewDesc: "Dodatkowy przycisk `>` odsłuchu w menu wyboru PST:EE. Korzysta z mapy audio odpowiedzi. Wymaga zgodnego UI.MENU.",
     componentStrrefToggle: "Przełącznik STRREF",
     componentStrrefToggleDesc: "Przyciski STRREF + / − w oknie dialogu. Wymaga zgodnego UI.MENU.",
-    componentRevoicedDialogue: "Dodatkowe dialogi EN2",
-    componentRevoicedDialogueDesc: "Zatwierdzone polskie nagrania EN2 dla kwestii z potwierdzonym DLG i zgodnym tekstem angielskim.",
-    componentReadAloud: "Odczyt tekstów Sigil V2 / EN2",
-    componentReadAloudDesc: "Dołącza zaakceptowane nagrania kategorii Sigil V2 i runtime PST Forever: oględziny, dziennik, zadania, bestiariusz, biografie, opisy, zaklęcia oraz pomoc postaci.",
+    componentRevoicedDialogue: "Dialogi NPC · EN2",
+    componentRevoicedDialogueDesc: "Zatwierdzone polskie nagrania EN2 dopasowane do kwestii dialogowych NPC w Katalogu Sigil V2.",
+    componentReadAloud: "Odczyt tekstów w grze · Katalog Sigil V2",
+    componentReadAloudDesc: "Instaluje runtime i zatwierdzone nagrania z kategorii Dziennik, Zadania, Oględziny, Bestiariusz, Biografie, Opisy przedmiotów, Zaklęcia oraz Umiejętności i cechy.",
     componentGeneric: "Komponent moda",
     componentGenericDesc: "Dodatkowy komponent instalatora WeiDU.",
     tagExperimental: "EKSPERYMENTALNE",
     unknownError: "nieznany błąd",
+    runtimeFileInUse: "Plik runtime'u jest używany przez grę lub inny proces. Zamknij Planescape: Torment EE i ponów instalację.",
   },
   en: {
     languageLabel: "Language selection",
     minimizeLabel: "Minimize",
+    toggleMaximizeLabel: "Restore or maximize",
     closeLabel: "Close",
     eyebrow: "THE ENDLESS STORY · POLISH FAN PROJECT",
     heroTitle: "Every voice<br>has <em>its own story.</em>",
@@ -192,12 +197,14 @@ const I18N = {
     voiceSettingsInstalled: "RUNTIME READY",
     voiceSettingsNotInstalled: "RUNTIME MISSING",
     voiceSettingsTitle: "In-game voice controls",
-    voiceSettingsCopy: "Dialogue and Nameless One response recordings are installed through the selected components. These switches control additional in-game text voices.",
-    voiceSettingsMissing: "Install the “Sigil V2 / EN2 text read-aloud” component to enable these settings.",
+    voiceSettingsCopy: "Dialogue and Nameless One response recordings are installed through the selected components. Turn Nameless One reply playback off here or in the game's dialogue window.",
+    voiceSettingsMissing: "Install the “In-game text read-aloud · Sigil V2 Catalog” component to enable these settings.",
     voiceSettingsReady: "Settings are saved to the voice runtime configuration.",
     voiceSettingsSave: "Save voice settings",
     voiceSettingsSaved: "Voice settings saved.",
     voiceSettingExamine: "Read examine points",
+  voiceSettingNamelessResponses: "Play the Nameless One's replies",
+  voiceSettingNamelessResponsesDesc: "Play the approved Polish recording after clicking a dialogue reply. The same switch is available in the game's dialogue window.",
     voiceSettingExamineDesc: "Play the description when an in-world examine point is clicked.",
     voiceSettingCut: "Stop the previous line",
     voiceSettingCutDesc: "A new dialogue or text voice stops the previous recording.",
@@ -294,14 +301,15 @@ const I18N = {
     componentNamelessPreviewDesc: "Extra `>` preview button in the PST:EE choice menu. Uses the response audio map. Requires a compatible UI.MENU.",
     componentStrrefToggle: "STRREF switch",
     componentStrrefToggleDesc: "STRREF + / − buttons in the dialogue window. Requires a compatible UI.MENU.",
-    componentRevoicedDialogue: "Additional EN2 dialogue",
-    componentRevoicedDialogueDesc: "Approved Polish EN2 recordings for entries with a confirmed DLG and matching English text.",
-    componentReadAloud: "Sigil V2 / EN2 text read-aloud",
-    componentReadAloudDesc: "Includes approved Sigil V2 category recordings and the PST Forever runtime: examine, journal, quests, bestiary, biographies, descriptions, spells and character help.",
+    componentRevoicedDialogue: "NPC dialogue · EN2",
+    componentRevoicedDialogueDesc: "Approved Polish EN2 recordings matched to NPC dialogue entries in the Sigil V2 Catalog.",
+    componentReadAloud: "In-game text read-aloud · Sigil V2 Catalog",
+    componentReadAloudDesc: "Installs the runtime and approved recordings for Journal, Quests, Examine, Bestiary, Biographies, Item Descriptions, Spells, and Skills and Traits.",
     componentGeneric: "Mod component",
     componentGenericDesc: "Additional WeiDU installer component.",
     tagExperimental: "EXPERIMENTAL",
     unknownError: "unknown error",
+    runtimeFileInUse: "A runtime file is still in use by the game or another process. Close Planescape: Torment EE and try again.",
   },
 };
 
@@ -383,6 +391,13 @@ async function exists(path) {
 function setText(id, text) {
   const node = byId(id);
   if (node) node.textContent = text;
+}
+
+function operationErrorMessage(error) {
+  const message = String(error?.message || error || t("unknownError"));
+  return /os error 32|sharing violation|used by another process|używany przez inny proces/i.test(message)
+    ? t("runtimeFileInUse")
+    : message;
 }
 
 function formatNumber(value) {
@@ -651,9 +666,9 @@ async function validateGameDir(rawDir, options = {}) {
 }
 
 async function refreshRuntimeState() {
-  const sourceRoot = joinPath(LAUNCHER_DIR, "PST_Voice_Runtime/sigil-voice-runtime");
-  const required = ["version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini"];
-  state.runtimeAvailable = (await Promise.all(required.map((path) => exists(joinPath(sourceRoot, path))))).every(Boolean);
+  const sourceRoot = nativeRuntimeSourceRoot();
+  const required = ["version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini", "override/PFVOICE.BAM"];
+  state.runtimeAvailable = Boolean(sourceRoot) && (await Promise.all(required.map((path) => exists(joinPath(sourceRoot, path))))).every(Boolean);
   state.runtimeBackupAvailable = Boolean(state.gameDir) && await exists(joinPath(state.gameDir, "PlanescapeVoiceStudio/runtime-backup/install-state.json"));
   state.voiceSettingsError = "";
   state.voiceSettingsNotice = "";
@@ -667,6 +682,12 @@ async function refreshRuntimeState() {
     state.voiceSettings = { ...window.SigilVoiceSettings.defaults };
   }
   updateActionState();
+}
+
+function nativeRuntimeSourceRoot() {
+  const relative = state.manifest?.native_runtime?.source_dir;
+  const base = state.validation.payloadSource || LAUNCHER_DIR;
+  return relative && base ? joinPath(base, relative) : "";
 }
 
 function renderVoiceSettings() {
@@ -876,10 +897,7 @@ async function copyPayloadToGame(gameDir) {
 }
 
 async function installNativeRuntime(gameDir, sourceRootOverride = "") {
-  const runtime = state.manifest?.native_runtime;
-  const sourceRoot = sourceRootOverride || (runtime && state.validation.payloadSource
-    ? joinPath(state.validation.payloadSource, runtime.source_dir)
-    : "");
+  const sourceRoot = sourceRootOverride || nativeRuntimeSourceRoot();
   if (!sourceRoot) throw new Error("Nie znaleziono źródeł runtime’u odczytu obok launchera.");
   appendLog("Instaluję wbudowany runtime PST:EE…");
   await window.SigilVoiceSettings.installPreservingSettings(
@@ -907,13 +925,13 @@ async function runRuntimeAction(mode) {
       setProgress({ indeterminate: false, percent: 100, title: t("runtimeRestoreSuccess"), status: t("progressDone"), mode: "complete" });
       appendLog(t("runtimeRestoreSuccess"), "ok");
     } else {
-      await installNativeRuntime(state.gameDir, joinPath(LAUNCHER_DIR, "PST_Voice_Runtime/sigil-voice-runtime"));
+      await installNativeRuntime(state.gameDir, nativeRuntimeSourceRoot());
       state.runtimeBackupAvailable = true;
       setProgress({ indeterminate: false, percent: 100, title: t("runtimeInstallSuccess"), status: t("progressDone"), mode: "complete" });
       appendLog(t("runtimeInstallSuccess"), "ok");
     }
   } catch (error) {
-    const message = String(error?.message || error || t("unknownError"));
+    const message = operationErrorMessage(error);
     appendLog(message, "error");
     setProgress({ indeterminate: false, percent: 0, title: t("installFailed", { message }), status: t("progressError"), mode: "error" });
   } finally {
@@ -1056,6 +1074,12 @@ async function runAction(mode) {
       setProgress({ indeterminate: false, percent: 100, title: t("uninstallSuccess"), status: t("progressDone"), mode: "complete" });
       appendLog(t("uninstallSuccess"), "ok");
     } else {
+      const needsNativeRuntime = selectedKeys.includes(state.manifest?.native_runtime?.component);
+      if (needsNativeRuntime) {
+        await installNativeRuntime(gameDir);
+      } else if (state.validation.installed && state.runtimeBackupAvailable) {
+        await restoreNativeRuntime(gameDir);
+      }
       if (state.validation.installed) {
         appendLog(t("startingWeiDU"));
         setText("progressTitle", t("progressUninstalling"));
@@ -1065,10 +1089,7 @@ async function runAction(mode) {
           const detail = (removed.stdErr || removed.stdOut || `WeiDU exit code ${removed.exitCode}`).trim().split(/\r?\r\n/).slice(-3).join(" ");
           throw new Error(detail || `WeiDU exit code ${removed.exitCode}`);
         }
-        if (!selectedKeys.includes(state.manifest?.native_runtime?.component)) await restoreNativeRuntime(gameDir);
       }
-      const needsNativeRuntime = selectedKeys.includes(state.manifest?.native_runtime?.component);
-      if (needsNativeRuntime) await installNativeRuntime(gameDir);
       appendLog(t("startingWeiDU"));
       setText("progressTitle", t("progressInstalling"));
       try {
@@ -1093,7 +1114,7 @@ async function runAction(mode) {
     }
   } catch (error) {
     failed = true;
-    const message = String(error?.message || error || t("unknownError"));
+    const message = operationErrorMessage(error);
     appendLog(message, "error");
     const percent = Number(byId("progressTrack").getAttribute("aria-valuenow")) || 0;
     setProgress({ indeterminate: false, percent, title: t(mode === "uninstall" ? "uninstallFailed" : "installFailed", { message }), status: t("progressError"), mode: "error" });
@@ -1119,6 +1140,14 @@ function bindEvents() {
     button.addEventListener("click", () => switchLanguage(button.dataset.language));
   });
   byId("minimizeButton").addEventListener("click", () => { LauncherNative.window.minimize().catch(() => {}); });
+  byId("toggleMaximizeButton").addEventListener("click", () => { LauncherNative.window.toggleMaximize().catch(() => {}); });
+  for (const handle of document.querySelectorAll("[data-resize-direction]")) {
+    handle.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      LauncherNative.window.startResizeDragging(handle.dataset.resizeDirection).catch(() => {});
+    });
+  }
   byId("closeButton").addEventListener("click", () => { void closeApp(); });
   byId("browseButton").addEventListener("click", () => { void browseFolder(); });
   byId("gamePath").addEventListener("input", debounceValidation);
@@ -1197,7 +1226,7 @@ async function start() {
     applyLanguage();
     try {
       await LauncherNative.window.setDraggableRegion("titlebar", {
-        exclude: [byId("minimizeButton"), byId("closeButton"), document.querySelector(".language-switch")],
+        exclude: [byId("minimizeButton"), byId("toggleMaximizeButton"), byId("closeButton"), document.querySelector(".language-switch")],
       });
     } catch {}
     const initial = await detectInitialGameDir();

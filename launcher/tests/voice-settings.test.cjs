@@ -19,13 +19,18 @@ function controlsFrom(settings) {
 }
 
 test("reads voice switches and clamps the read-aloud delay", () => {
-  const controls = controlsFrom({ cut: true, journal: true, quests: false, narrationDelayMs: 12500 });
+  const controls = controlsFrom({ namelessResponses: false, cut: true, journal: true, quests: false, narrationDelayMs: 12500 });
   const settings = context.window.SigilVoiceSettings.read({ querySelectorAll: () => controls });
 
   assert.equal(settings.journal, true);
   assert.equal(settings.cut, true);
   assert.equal(settings.quests, false);
+  assert.equal(settings.namelessResponses, false);
   assert.equal(settings.narrationDelayMs, 10000);
+});
+
+test("Nameless One reply playback is enabled by default", () => {
+  assert.equal(context.window.SigilVoiceSettings.defaults.namelessResponses, true);
 });
 
 test("renders saved voice switches and disables every control when runtime is absent", () => {

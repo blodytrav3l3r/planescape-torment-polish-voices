@@ -45,9 +45,14 @@ def test_playback_lua_maps_reply_audio_by_strref_not_duplicate_text():
     assert 'C:Eval(\'PlaySoundThroughVoice("' not in lua
     assert "function pstNamelessReplyClick(marker)" in lua
     assert "worldScreen:OnDialogReplyClick(marker)" in lua
-    assert lua.index("worldScreen:OnDialogReplyClick(marker)") < lua.index("pstNamelessPlayStrref(marker)")
+    click_handler = lua.split("function pstNamelessReplyClick(marker)", 1)[1].split("\nend", 1)[0]
+    assert click_handler.index("worldScreen:OnDialogReplyClick(marker)") < click_handler.rindex("pstNamelessPlayStrref(marker)")
     assert "return pstNamelessSounds[strref]" in lua
     assert "function pstNamelessPreviewPlay(row)" in lua
+    assert "Infinity_GetINIValue('PST Forever', 'Nameless Replies', 1)" in lua
+    assert "Infinity_SetINIValue('PST Forever', 'Nameless Replies', enabled and 1 or 0)" in lua
+    assert "if not manualPreview and not pstNamelessRepliesEnabled() then return nil end" in lua
+    assert "pstNamelessPlayStrref(dialogTable[index].marker, true)" in lua
 
 
 def test_large_playback_map_is_split_into_small_lua_functions():
@@ -83,6 +88,8 @@ def test_click_patch_wraps_all_reply_calls_and_loads_playback_lua():
     assert "if not pstNamelessSoundForStrref then" in patch
     assert "pstNamelessSoundForText" not in patch
     assert "PATCH_FAIL" in patch
+    assert 'pstNamelessRepliesToggleText()' in patch
+    assert 'area 306 242 145 21' in patch
     lines = "\n".join(click_playback_patch_lines("PST_Nameless"))
     assert "COPY ~PST_Nameless/M_PNCLK.lua~ ~override/M_PNCLK.lua~" in lines
 
@@ -142,7 +149,8 @@ def test_dialog_menu_has_one_global_strref_switch_for_npc_and_player_lines():
     assert "area 226 265 70 21" in toggle_component
     assert "WORLD_DIALOG_LEFT" not in toggle_component
     assert "M_PNCLK.lua" not in toggle_component
-    assert toggle_component.count("Infinity_GetListHeight('worldPlayerDialogChoicesList')") == 2
+    assert toggle_component.count('action "C:StrrefOn(); SetPrivateProfileString') == 2
+    assert toggle_component.count('action "C:StrrefOff(); SetPrivateProfileString') == 2
     assert "pstStrrefDisplay" not in toggle_component
 
 
@@ -158,7 +166,15 @@ def test_installer_success_message_requires_game_restart_for_ui_menu_changes():
     assert 'installSuccess: "The mod has been installed. Restart the game' in launcher
 
 
-def test_character_release_keeps_strref_toggle_enabled_without_nameless_preview(monkeypatch, tmp_path):
+def test_launcher_exposes_nameless_reply_playback_switch():
+    root = server.Path(__file__).resolve().parents[1]
+    html = (root / "launcher" / "resources" / "index.html").read_text(encoding="utf-8")
+    settings = (root / "launcher" / "resources" / "voice-settings.js").read_text(encoding="utf-8")
+    assert 'data-voice-setting="namelessResponses"' in html
+    assert 'namelessResponses: true' in settings
+
+
+def test_character_only_release_excludes_strref_toggle_without_nameless_component(monkeypatch, tmp_path):
     (tmp_path / "weidu.exe").write_bytes(b"stub")
     (tmp_path / "launcher.exe").write_bytes(b"stub")
     monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "weidu.exe")
@@ -167,7 +183,7 @@ def test_character_release_keeps_strref_toggle_enabled_without_nameless_preview(
         "version": "1.0.0", "package_scope": "characters", "nameless_preview": False,
         "game_strref_toggle": True,
     })
-    assert release["game_strref_toggle"] is True
+    assert release["game_strref_toggle"] is False
     assert release["nameless_preview"] is False
 
 

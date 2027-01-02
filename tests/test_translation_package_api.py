@@ -28,6 +28,29 @@ def reset_state(monkeypatch, tmp_path):
     return state_path
 
 
+def test_source_placeholder_nodes_are_not_project_dialogue_or_package_lines():
+    placeholder_strrefs = {63485, 59631, 59632, 59633, 59634, 40231, 40234, 40266}
+    assert server.NON_DIALOGUE_PLACEHOLDER_STRREFS == placeholder_strrefs
+
+    manifest = {
+        "lines": [
+            {"strref": strref, "speaker_id": "test", "group_id": "companions", "resref": f"R{strref}", "has_original_audio": True, "polish_text_missing": True, "original_audio_missing": False}
+            for strref in placeholder_strrefs
+        ] + [
+            {"strref": 777, "speaker_id": "test", "group_id": "companions", "resref": "REAL", "has_original_audio": True, "polish_text_missing": False, "original_audio_missing": False}
+        ],
+        "characters": [{"speaker_id": "test", "total": 9}],
+        "summary": {"total_lines": 9, "groups": {"companions": 9}},
+    }
+
+    filtered = server.manifest_without_non_dialogue_placeholders(manifest)
+
+    assert [line["strref"] for line in filtered["lines"]] == [777]
+    assert filtered["summary"]["total_lines"] == 1
+    assert filtered["summary"]["groups"] == {"companions": 1}
+    assert filtered["characters"][0]["total"] == 1
+
+
 def test_corrupt_persisted_state_fails_closed_without_overwriting_it(monkeypatch, tmp_path):
     state_path = tmp_path / "studio-state.json"
     corrupt_state = "{invalid json"
@@ -782,7 +805,7 @@ def test_placeholder_strref_can_be_excluded_from_package(monkeypatch, tmp_path):
 
     assert response["excluded"] is True
     assert 2844 in json.loads((tmp_path / "studio-state.json").read_text(encoding="utf-8"))["excluded_strrefs"]
-    assert readiness["ready"] is False
+    assert readiness["ready"] is True
 
 
 def test_ready_package_build_creates_downloadable_weidu_zip(monkeypatch, tmp_path):
@@ -945,6 +968,68 @@ def test_package_build_scope_is_validated():
         server.validate_package_release({"version": "1.0.0", "package_scope": "unknown"})
 
 
+def test_custom_package_sections_can_include_nameless_without_sigil(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
+    release = server.validate_package_release({
+        "version": "1.0.0", "package_scope": "custom",
+        "package_sections": ["characters", "nameless"], "include_weidu_exe": False,
+    })
+
+    assert release["package_sections"] == ["characters", "nameless"]
+    assert server.package_component_keys(release, [42]) == [
+        "companions", "key_npcs", "side_npcs", "minor_npcs", "nameless", "nameless_preview", "game_strref_toggle",
+    ]
+
+
+def test_custom_package_writer_emits_selected_nameless_component(monkeypatch, tmp_path):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    written = []
+    monkeypatch.setattr(server, "write_package_component", lambda group, component, rows, state, roots, job_id, mod_root: written.append((group, mod_root)))
+    monkeypatch.setattr(server, "write_nameless_component", lambda roots, state, **_kwargs: written.append(("nameless", "PST_PL_Voices")))
+
+    server.write_package_sources(
+        work_dir, [], {"package_game_strref_toggle": True}, "a" * 32,
+        "1.0.0", False, package_scope="custom", package_sections=("characters", "nameless"),
+    )
+
+    assert written == [
+        ("companions", "PST_PL_Voices"), ("key_npcs", "PST_PL_Voices"),
+        ("side_npcs", "PST_PL_Voices"), ("minor_npcs", "PST_PL_Voices"),
+        ("nameless", "PST_PL_Voices"),
+    ]
+    tp2 = (work_dir / "setup-PST_PL_Voices.tp2").read_text(encoding="utf-8")
+    assert "SetPrivateProfileString('Program Options','Strref On',1)" in tp2
+
+
+def test_custom_package_nameless_preview_uses_actual_component_index(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "nameless_rows", lambda: {42: {"polish": "Odpowiedź."}})
+    monkeypatch.setattr(server, "selected_nameless_audio", lambda *_args: [(42, tmp_path / "42.wav")])
+    monkeypatch.setattr(server, "write_nameless_assets", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(server, "record_package_job_event", lambda *_args, **_kwargs: None)
+
+    for sections, expected_index in ((("nameless",), 0), (("characters", "nameless"), 4)):
+        work_dir = tmp_path / ("work-" + str(expected_index))
+        work_dir.mkdir()
+        server.write_package_sources(
+            work_dir, [], {"nameless_responses": True, "package_nameless_preview": True},
+            "b" * 32, "1.0.0", False, package_scope="custom",
+            package_sections=sections,
+        )
+        tp2 = (work_dir / "setup-PST_PL_Voices.tp2").read_text(encoding="utf-8")
+        assert f"REQUIRE_COMPONENT ~setup-PST_PL_Voices.tp2~ {expected_index} " in tp2
+
+
+def test_custom_package_sections_reject_unknown_or_empty_values(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "PACKAGE_DIR", tmp_path / "packages")
+    for package_sections in ([], ["unknown"], "characters"):
+        with pytest.raises(HTTPException, match="Wybierz"):
+            server.validate_package_release({
+                "version": "1.0.0", "package_scope": "custom",
+                "package_sections": package_sections, "include_weidu_exe": False,
+            })
+
+
 def test_package_installer_blockers_require_built_launcher_and_weidu(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "WEIDU_EXE", tmp_path / "missing-weidu.exe")
     monkeypatch.setattr(server, "MOD_LAUNCHER_EXE", tmp_path / "missing-launcher.exe")
@@ -965,7 +1050,7 @@ def test_package_installer_blockers_require_built_launcher_and_weidu(monkeypatch
 def test_launcher_manifest_uses_component_order_for_each_package_scope():
     releases = [
         ({"version": "1.0.0", "package_scope": "full", "game_strref_toggle": True}, [42], "PST_PL_Voices", ["companions", "key_npcs", "side_npcs", "minor_npcs", "nameless", "game_strref_toggle"]),
-        ({"version": "1.0.0", "package_scope": "characters", "game_strref_toggle": True}, None, "PST_PL_Characters", ["companions", "key_npcs", "side_npcs", "minor_npcs", "game_strref_toggle"]),
+        ({"version": "1.0.0", "package_scope": "characters", "game_strref_toggle": True}, None, "PST_PL_Characters", ["companions", "key_npcs", "side_npcs", "minor_npcs"]),
         ({"version": "1.0.0", "package_scope": "nameless", "game_strref_toggle": True}, [42], "PST_Nameless", ["nameless", "game_strref_toggle"]),
     ]
     for release, nameless_refs, mod_root, components in releases:
@@ -1017,6 +1102,8 @@ def test_sigil_v2_release_archives_use_their_own_root_and_history_validation(mon
 
     assert archive_path.name.startswith("PST_Sigil_V2_")
     assert server.package_release_archive_check(release)["status"] == "ok"
+    release["package_sections"] = ["characters"]
+    assert server.package_release_archive_check(release)["status"] == "invalid"
 
 
 def test_character_only_scope_has_its_own_release_version_and_excludes_nameless_preview(monkeypatch, tmp_path):
@@ -1034,7 +1121,7 @@ def test_character_only_scope_has_its_own_release_version_and_excludes_nameless_
 
     assert release["package_scope"] == "characters"
     assert release["nameless_preview"] is False
-    assert release["game_strref_toggle"] is True
+    assert release["game_strref_toggle"] is False
 
     with pytest.raises(HTTPException, match="przełącznika STRREF"):
         server.validate_package_release({"version": "1.0.1", "package_scope": "characters", "game_strref_toggle": 1})
@@ -1068,10 +1155,49 @@ def test_character_only_sources_use_separate_weidu_mod_files(monkeypatch, tmp_pa
 
     assert roots_seen == ["PST_PL_Characters"] * 4
     tp2 = (work_dir / "setup-PST_PL_Characters.tp2").read_text(encoding="utf-8")
-    assert "SetPrivateProfileString('Program Options','Strref On',1)" in tp2
-    assert "SetPrivateProfileString('Program Options','Strref On',0)" in tp2
-    assert "BEGIN ~Przełącznik STRREF w dialogach (eksperymentalne)~" in tp2
+    assert "SetPrivateProfileString('Program Options','Strref On',1)" not in tp2
+    assert "SetPrivateProfileString('Program Options','Strref On',0)" not in tp2
+    assert "BEGIN ~Przełącznik STRREF w dialogach (eksperymentalne)~" not in tp2
     assert not (work_dir / "setup-PST_PL_Voices.tp2").exists()
+
+
+def test_partial_package_component_omits_lines_without_text_or_ready_audio(monkeypatch, tmp_path):
+    rows = [
+        {"id": "ready", "strref": 1, "group_id": "companions", "speaker_name": "Annah", "resref": "ANN001", "polish_text": "Gotowa kwestia."},
+        {"id": "no-text", "strref": 2, "group_id": "companions", "speaker_name": "Annah", "resref": "ANN002", "polish_text": ""},
+        {"id": "no-audio", "strref": 3, "group_id": "companions", "speaker_name": "Annah", "resref": "ANN003", "polish_text": "Brak nagrania."},
+    ]
+    audio_root = tmp_path / "audio"
+    tra_root = tmp_path / "tra"
+    work_dir = tmp_path / "work"
+    tra_root.mkdir()
+    job_id = "partial-package"
+    monkeypatch.setattr(server, "PACKAGE_JOBS", {job_id: {"completed": 0, "total": len(rows)}})
+    monkeypatch.setattr(server, "record_package_job_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(server, "check_package_build_cancelled", lambda _job_id: None)
+    monkeypatch.setattr(server, "audio_ready_for_package", lambda line, _state: line["id"] != "no-audio")
+    monkeypatch.setattr(server, "package_source_audio_path", lambda *_args: tmp_path / "source.ogg")
+
+    def convert_tasks(tasks, _executor, _job_id):
+        for _strref, _source, destination in tasks:
+            destination.write_bytes(b"audio")
+        return []
+
+    monkeypatch.setattr(server, "_convert_package_audio_tasks", convert_tasks)
+    roots = (audio_root, tra_root, work_dir, [])
+
+    server.write_package_component("companions", 1, rows, {"polish_text_overrides": {}}, roots, job_id)
+
+    tra_text = (tra_root / "companions.tra").read_text(encoding="utf-8")
+    assert "@1 = ~Gotowa kwestia.~ [ANN001]" in tra_text
+    assert "@2" not in tra_text
+    assert "@3" not in tra_text
+    assert (audio_root / "companions" / "ANN001.WAV").is_file()
+    assert not (audio_root / "companions" / "ANN002.WAV").exists()
+    assert not (audio_root / "companions" / "ANN003.WAV").exists()
+    manifest = server.package_release_manifest(work_dir, {"package_scope": "full"}, rows, {"polish_text_overrides": {}})
+    assert manifest["line_count"] == 1
+    assert [line["strref"] for line in manifest["lines"]] == [1]
 
 
 def test_nameless_package_readiness_uses_only_approved_nameless_audio(monkeypatch, tmp_path):
@@ -1104,7 +1230,11 @@ def test_nameless_package_readiness_reports_each_eligible_response_without_audio
     assert readiness["included"] == 1
     assert readiness["missing_audio"] == 1
     assert readiness["missing_audio_strrefs"] == [243]
-    assert readiness["ready"] is False
+    assert readiness["ready"] is True
+    assert readiness["warnings"] == [{
+        "code": "missing_nameless_audio", "count": 1,
+        "message": "Brakujące odpowiedzi Bezimiennego zostaną pominięte w paczce.", "strrefs": [243],
+    }]
 
 
 def test_nameless_package_readiness_allows_empty_eligible_scope(monkeypatch):
@@ -1147,7 +1277,7 @@ def test_full_package_readiness_includes_nameless_and_project_line_counts(monkey
     assert readiness["nameless_total"] == 2
     assert readiness["nameless_included"] == 1
     assert readiness["nameless_missing_audio"] == 1
-    assert readiness["ready"] is False
+    assert readiness["ready"] is True
 
 
 def test_open_package_folder_opens_only_the_managed_packages_directory(monkeypatch, tmp_path):

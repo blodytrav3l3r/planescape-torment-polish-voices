@@ -255,11 +255,11 @@ def test_nameless_shared_or_variable_text_cannot_generate(monkeypatch):
 def test_reviewable_response_requires_explicit_attribution_before_selection(monkeypatch, tmp_path):
     state = {"voice_profiles": {}, "nameless_response_overrides": {}}
     rows = {
-        42: {"strref": 42, "shared_with_npc": False, "has_tokens": False, "uncertain_context": True,
+        42: {"strref": 42, "polish": "Wypowiedz odpowiedź.", "shared_with_npc": False, "has_tokens": False, "uncertain_context": True,
              "dialogue_context_speakers": ["Athug"]},
-        43: {"strref": 43, "shared_with_npc": True, "has_tokens": False, "uncertain_context": False,
+        43: {"strref": 43, "polish": "Wspólna odpowiedź.", "shared_with_npc": True, "has_tokens": False, "uncertain_context": False,
              "dialogue_context_speakers": ["Athug"]},
-        44: {"strref": 44, "shared_with_npc": False, "has_tokens": True, "uncertain_context": True,
+        44: {"strref": 44, "polish": "<GENDER> odpowiedź.", "shared_with_npc": False, "has_tokens": True, "uncertain_context": True,
              "dialogue_context_speakers": ["Athug"]},
     }
     monkeypatch.setattr(server, "STATE", state)

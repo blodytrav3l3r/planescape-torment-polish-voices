@@ -69,6 +69,22 @@ def test_sigil_status_counts_use_manual_content_classification(monkeypatch):
     assert counts["companions_project_lines"] == 1
 
 
+def test_sigil_status_counts_skip_incomplete_project_line_without_crashing(monkeypatch):
+    line = {"id": "incomplete-line", "group_id": "companions"}
+    monkeypatch.setattr(server, "LINE_BY_ID", {line["id"]: line})
+    item = {
+        "strref": 4100,
+        "categories": ["quest"],
+        "sources": {"project_polish_line_ids": [line["id"]]},
+    }
+
+    counts = server._sigilStatusCounts([item], {line["id"]}, {line["id"]})
+
+    assert counts["quest_generated_strrefs"] == 0
+    assert counts["quest_approved_strrefs"] == 0
+    assert counts["quest_project_lines"] == 0
+
+
 def test_sigil_all_counts_union_bezimienny_strrefs_without_double_counting(monkeypatch):
     line = {"id": "player-line", "group_id": "player_response", "speaker_id": server.NAMELESS_PROFILE_ID}
     monkeypatch.setattr(server, "LINE_BY_ID", {line["id"]: line})

@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root 'vendor\pst-ee-forever'
 $sourceParent = Split-Path -Parent $source
-$commit = 'aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e'
+$commit = 'e540cfc54b4a62ce65e7140ebf430500e7c4a8a8'
 if (-not (Test-Path -LiteralPath (Join-Path $source '.git'))) {
   if ((Test-Path -LiteralPath $source) -and (Get-ChildItem -LiteralPath $source -Force | Select-Object -First 1)) {
     throw "Katalog źródeł PST:EE Forever istnieje, ale nie jest repozytorium Git: $source"

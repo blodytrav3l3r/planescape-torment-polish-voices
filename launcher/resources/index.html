@@ -14,6 +14,14 @@
   </head>
   <body>
     <div class="app-shell">
+      <div class="window-resize-handle resize-n" data-resize-direction="North" aria-hidden="true"></div>
+      <div class="window-resize-handle resize-ne" data-resize-direction="NorthEast" aria-hidden="true"></div>
+      <div class="window-resize-handle resize-e" data-resize-direction="East" aria-hidden="true"></div>
+      <div class="window-resize-handle resize-se" data-resize-direction="SouthEast" aria-hidden="true"></div>
+      <div class="window-resize-handle resize-s" data-resize-direction="South" aria-hidden="true"></div>
+      <div class="window-resize-handle resize-sw" data-resize-direction="SouthWest" aria-hidden="true"></div>
+      <div class="window-resize-handle resize-w" data-resize-direction="West" aria-hidden="true"></div>
+      <div class="window-resize-handle resize-nw" data-resize-direction="NorthWest" aria-hidden="true"></div>
       <header class="titlebar" id="titlebar" data-tauri-drag-region>
         <div class="titlebar-brand">
           <img src="./assets/sigil-voices-mark.svg" alt="" width="24" height="24">
@@ -25,6 +33,7 @@
             <button type="button" data-language="en" aria-pressed="false">EN</button>
           </div>
           <button type="button" class="window-button" id="minimizeButton" aria-label="Minimalizuj" data-i18n-aria-label="minimizeLabel">—</button>
+          <button type="button" class="window-button" id="toggleMaximizeButton" aria-label="Przywróć lub maksymalizuj" data-i18n-aria-label="toggleMaximizeLabel">□</button>
           <button type="button" class="window-button window-close" id="closeButton" aria-label="Zamknij" data-i18n-aria-label="closeLabel">×</button>
         </div>
       </header>
@@ -164,6 +173,11 @@
             <p class="panel-copy" data-i18n="voiceSettingsCopy">Dialogi i odpowiedzi instaluje się z wybranych komponentów. Te przełączniki sterują dodatkowymi głosami tekstu w grze.</p>
             <p class="field-note" id="voiceSettingsNote" role="status"></p>
             <div class="component-grid voice-settings-grid">
+              <label class="component-card">
+                <input type="checkbox" data-voice-setting="namelessResponses">
+                <span class="component-check" aria-hidden="true">✓</span>
+                <span class="component-copy"><strong data-i18n="voiceSettingNamelessResponses">Odtwarzaj odpowiedzi Bezimiennego</strong><small data-i18n="voiceSettingNamelessResponsesDesc">Po kliknięciu odpowiedzi w dialogu odtwórz zatwierdzone polskie nagranie. Przełącznik jest też dostępny w oknie dialogu gry.</small></span>
+              </label>
               <label class="component-card">
                 <input type="checkbox" data-voice-setting="examine">
                 <span class="component-check" aria-hidden="true">✓</span>

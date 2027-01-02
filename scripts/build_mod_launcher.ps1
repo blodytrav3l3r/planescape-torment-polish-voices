@@ -42,6 +42,9 @@ if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 Copy-Item -LiteralPath $builtExe -Destination $outputExe -Force
 if (Test-Path -LiteralPath $runtimeSource -PathType Container) {
+    if (Test-Path -LiteralPath $runtimeTarget) {
+        Remove-Item -LiteralPath $runtimeTarget -Recurse -Force
+    }
     Copy-Item -LiteralPath $runtimeSource -Destination $runtimeTarget -Recurse -Force
 }
 Write-Host "Launcher zapisany: $outputExe"

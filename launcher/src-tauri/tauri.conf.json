@@ -12,11 +12,12 @@
       {
         "label": "main",
         "title": "Instalator polskiego audio — Planescape: Torment EE",
-        "width": 1080,
-        "height": 760,
+        "width": 1920,
+        "height": 1080,
         "minWidth": 920,
         "minHeight": 640,
         "center": true,
+        "maximized": true,
         "decorations": false,
         "resizable": true,
         "dragDropEnabled": false

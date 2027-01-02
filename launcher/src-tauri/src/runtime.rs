@@ -49,7 +49,12 @@ fn safe_relative(value: &str) -> Result<PathBuf, String> {
 }
 
 fn contained(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    let root = fs::canonicalize(root).map_err(io_error)?;
+    let root = fs::canonicalize(root).map_err(|error| {
+        format!(
+            "Nie można odnaleźć katalogu runtime’u {}: {error}",
+            root.display()
+        )
+    })?;
     let target = root.join(safe_relative(relative)?);
     let mut existing = target.clone();
     let mut missing = Vec::new();
@@ -77,8 +82,19 @@ fn contained(root: &Path, relative: &str) -> Result<PathBuf, String> {
 
 fn list_files(root: &Path) -> Result<Vec<RuntimeFile>, String> {
     fn walk(root: &Path, directory: &Path, found: &mut Vec<RuntimeFile>) -> Result<(), String> {
-        for entry in fs::read_dir(directory).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
+        let entries = fs::read_dir(directory).map_err(|error| {
+            format!(
+                "Nie można odczytać folderu runtime’u {}: {error}",
+                directory.display()
+            )
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                format!(
+                    "Nie można odczytać wpisu w folderze runtime’u {}: {error}",
+                    directory.display()
+                )
+            })?;
             let path = entry.path();
             let metadata = fs::symlink_metadata(&path).map_err(io_error)?;
             if metadata.file_type().is_symlink() {
@@ -110,8 +126,20 @@ fn list_files(root: &Path) -> Result<Vec<RuntimeFile>, String> {
         Ok(())
     }
 
+    let root = fs::canonicalize(root).map_err(|error| {
+        format!(
+            "Nie można odnaleźć folderu źródłowego runtime’u {}: {error}",
+            root.display()
+        )
+    })?;
     let mut files = Vec::new();
-    walk(root, root, &mut files)?;
+    walk(&root, &root, &mut files)?;
+    if files.is_empty() {
+        return Err(format!(
+            "Folder źródłowy runtime’u {} nie zawiera plików.",
+            root.display()
+        ));
+    }
     Ok(files)
 }
 
@@ -129,12 +157,22 @@ fn read_state(path: &Path) -> Result<InstallState, String> {
 
 fn save_state(path: &Path, state: &InstallState) -> Result<(), String> {
     let parent = path.parent().ok_or("Brak katalogu kopii runtime'u.")?;
-    fs::create_dir_all(parent).map_err(io_error)?;
+    fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "Nie można przygotować folderu stanu runtime’u {}: {error}",
+            parent.display()
+        )
+    })?;
     fs::write(
         path,
         serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?,
     )
-    .map_err(io_error)
+    .map_err(|error| {
+        format!(
+            "Nie można zapisać stanu runtime’u {}: {error}",
+            path.display()
+        )
+    })
 }
 
 fn backup_original(
@@ -150,8 +188,19 @@ fn backup_original(
     let parent = destination
         .parent()
         .ok_or("Brak folderu kopii runtime'u.")?;
-    fs::create_dir_all(parent).map_err(io_error)?;
-    fs::copy(source, destination).map_err(io_error)?;
+    fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "Nie można przygotować kopii runtime’u {}: {error}",
+            parent.display()
+        )
+    })?;
+    fs::copy(&source, &destination).map_err(|error| {
+        format!(
+            "Nie można skopiować istniejącego pliku {} do kopii {}: {error}",
+            source.display(),
+            destination.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -305,7 +354,13 @@ pub fn install(app: &AppHandle, game_dir: &Path, source_root: &Path) -> Result<(
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(io_error)?;
             }
-            fs::copy(&file.source, target).map_err(io_error)?;
+            fs::copy(&file.source, &target).map_err(|error| {
+                format!(
+                    "Nie można skopiować pliku runtime’u {} do {}: {error}",
+                    file.source.display(),
+                    target.display()
+                )
+            })?;
             let _ = app.emit(
                 "launcher-progress",
                 serde_json::json!({

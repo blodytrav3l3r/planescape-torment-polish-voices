@@ -13,6 +13,16 @@ def test_ui_reference_only_text_is_not_classified_as_voice_content():
     assert categories == ["ui_reference"]
 
 
+def test_unlinked_bilingual_game_text_gets_a_generatable_fallback_category():
+    categories = catalog_inventory._gameTextCategories(
+        [], [], [], [], [], [], [], [], [], [], [], [],
+        "ARMOR CLASS\n\nThis number represents your overall defense.",
+        "KLASA PANCERZA\n\nTa liczba opisuje twoją całkowitą zdolność obrony.",
+    )
+
+    assert categories == ["other"]
+
+
 def test_dialogue_category_takes_precedence_over_ui_reference():
     categories = catalog_inventory._gameTextCategories(
         ["NPCDLG"], [], [], [], [], [], [], [], [], [], [],
@@ -23,16 +33,16 @@ def test_dialogue_category_takes_precedence_over_ui_reference():
     assert categories == ["npc_dialogue"]
 
 
-def test_catalog_summary_excludes_ui_references_from_visible_total():
+def test_catalog_summary_includes_ui_references_and_names_in_visible_total():
     summary = catalog_inventory._gameCatalogSummary([
-        {"categories": ["npc_dialogue"], "project_polish_audio_line_ids": []},
-        {"categories": ["ui_reference"], "project_polish_audio_line_ids": []},
+        {"categories": ["npc_dialogue"], "english_game_text": "A line.", "project_polish_audio_line_ids": []},
+        {"categories": ["ui_reference"], "english_game_text": "A label.", "project_polish_audio_line_ids": []},
         {"categories": ["empty"], "project_polish_audio_line_ids": []},
-        {"categories": ["item"], "project_polish_audio_line_ids": []},
-        {"categories": ["character_name"], "project_polish_audio_line_ids": []},
+        {"categories": ["item"], "english_game_text": "Lockpicks", "project_polish_audio_line_ids": []},
+        {"categories": ["character_name"], "english_game_text": "Fhjull", "project_polish_audio_line_ids": []},
     ])
 
-    assert summary["total_strrefs"] == 1
+    assert summary["total_strrefs"] == 4
     assert summary["source_total_strrefs"] == 5
     assert summary["ui_reference_strrefs"] == 1
     assert summary["empty_strrefs"] == 1
@@ -150,7 +160,7 @@ def test_game_catalog_does_not_duplicate_en2_refs_already_in_game_tlk(monkeypatc
 
     assert catalog["summary"]["total_strrefs"] == 1
     assert catalog["summary"]["en2_only_strrefs"] == 0
-    assert catalog["items"][0]["categories"] == ["unclassified"]
+    assert catalog["items"][0]["categories"] == ["other"]
 
 
 def test_game_catalog_links_cre_owners_by_exact_dialogue_resource_and_keeps_ambiguity(monkeypatch, tmp_path):
@@ -392,7 +402,7 @@ def test_game_catalog_excludes_unvoiced_standalone_spell_name_without_spell_cont
 
     assert catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(item)
     assert summary["spell_strrefs"] == 0
-    assert summary["total_strrefs"] == 0
+    assert summary["total_strrefs"] == 1
 
 
 def test_game_catalog_excludes_unvoiced_spell_name_with_polish_sentence_case():
@@ -410,7 +420,7 @@ def test_game_catalog_excludes_unvoiced_spell_name_with_polish_sentence_case():
 
     assert catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(item)
     assert summary["spell_strrefs"] == 0
-    assert summary["total_strrefs"] == 0
+    assert summary["total_strrefs"] == 1
 
 
 def test_game_catalog_excludes_standalone_bestiary_names_without_english_audio():
@@ -430,7 +440,7 @@ def test_game_catalog_excludes_standalone_bestiary_names_without_english_audio()
     }
 
     assert catalog_inventory._gameCatalogItemIsUnvoicedStandaloneName(item)
-    assert catalog_inventory._gameCatalogSummary([item])["total_strrefs"] == 0
+    assert catalog_inventory._gameCatalogSummary([item])["total_strrefs"] == 1
 
 
 def test_game_catalog_classifies_runtime_character_help_strrefs(monkeypatch, tmp_path):

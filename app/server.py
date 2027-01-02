@@ -223,7 +223,7 @@ WEIDU_EXE = ROOT / ".tools" / "weidu-v250" / "WeiDU-Windows" / "weidu.exe"
 MOD_LAUNCHER_EXE = ROOT / ".tools" / "mod-launcher" / "PST_Voices_Launcher.exe"
 MOD_LAUNCHER_NAME = "PST_Voices_Launcher.exe"
 PST_FOREVER_RUNTIME_DIR = ROOT / ".tools" / "pst-ee-forever" / "sigil-voice-runtime"
-PST_FOREVER_RUNTIME_SOURCE = "https://github.com/b5635/pst-ee-forever/tree/aa8c23988a1d93a314ab1ba0b7380cb2e1e50d4e"
+PST_FOREVER_RUNTIME_SOURCE = "https://github.com/b5635/pst-ee-forever/tree/e540cfc54b4a62ce65e7140ebf430500e7c4a8a8"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_LOCAL_VOICE_IMPORT_BYTES = 500 * 1024 * 1024
 ALLOWED_VOICE_SUFFIXES = {".wav", ".ogg", ".flac"}
@@ -240,7 +240,7 @@ MAX_PREVIEW_TEXT = 240
 MAX_ACTING_INSTRUCTION = 240
 ACTING_INTENTS = {"neutral", "happy", "sad", "angry", "afraid", "ironic", "tender", "curious", "reluctant", "disgusted", "determined"}
 ACTING_DELIVERIES = {"neutral", "whisper", "hiss", "raised", "calm", "firm", "trembling", "breathy", "crying", "laughing", "slow", "quick"}
-REVOICED_READ_ALOUD_CATEGORIES = frozenset({"examine", "journal", "quest", "biography", "bestiary", "character_help", "item", "spell"})
+REVOICED_READ_ALOUD_CATEGORIES = frozenset({"examine", "journal", "quest", "biography", "bestiary", "character_help", "item", "spell", "other"})
 REVOICED_DIALOGUE_CATEGORIES = frozenset({"dialogue", "restored_dialogue"})
 SIGIL_TEST_AUDIO_TEXT_PATTERN = re.compile(
     r"^\s*[\"'“‘]?\s*this is a test\.\s*had this been a real journal entry\b",
@@ -370,6 +370,32 @@ def load_manifest() -> dict[str, Any]:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
+NON_DIALOGUE_PLACEHOLDER_STRREFS = frozenset({63485, 59631, 59632, 59633, 59634, 40231, 40234, 40266})
+
+
+def manifest_without_non_dialogue_placeholders(
+    manifest: dict[str, Any], excluded_strrefs: Collection[int] = NON_DIALOGUE_PLACEHOLDER_STRREFS,
+) -> dict[str, Any]:
+    excluded = {int(value) for value in excluded_strrefs}
+    lines = [line for line in manifest.get("lines", []) if int(line.get("strref", -1)) not in excluded]
+    totals_by_speaker = Counter(line["speaker_id"] for line in lines)
+    totals_by_group = Counter(line["group_id"] for line in lines)
+    characters = [
+        {**character, "total": totals_by_speaker.get(character["speaker_id"], 0)}
+        for character in manifest.get("characters", [])
+    ]
+    summary = {
+        **manifest.get("summary", {}),
+        "total_lines": len(lines),
+        "with_original_audio": sum(bool(line.get("has_original_audio")) for line in lines),
+        "without_resref": sum(not line.get("resref") for line in lines),
+        "missing_original_audio": sum(bool(line.get("original_audio_missing")) for line in lines),
+        "missing_polish_text": sum(bool(line.get("polish_text_missing")) for line in lines),
+        "groups": dict(totals_by_group),
+    }
+    return {**manifest, "lines": lines, "characters": characters, "summary": summary}
+
+
 def load_project_translations() -> dict[str, Any]:
     if not PROJECT_TRANSLATIONS_PATH.is_file():
         return {"translations": {}, "excluded_strrefs": [], "silent_strrefs": []}
@@ -441,10 +467,10 @@ class UnicodeJsonResponse(JSONResponse):
         return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
 
 
-MANIFEST = load_manifest()
+MANIFEST = manifest_without_non_dialogue_placeholders(load_manifest())
 PROJECT_TRANSLATIONS = load_project_translations()
 PROJECT_POLISH_TEXT_OVERRIDES = PROJECT_TRANSLATIONS["translations"]
-PROJECT_EXCLUDED_STRREFS = set(PROJECT_TRANSLATIONS["excluded_strrefs"])
+PROJECT_EXCLUDED_STRREFS = set(PROJECT_TRANSLATIONS["excluded_strrefs"]) | set(NON_DIALOGUE_PLACEHOLDER_STRREFS)
 PROJECT_SILENT_STRREFS = set(PROJECT_TRANSLATIONS["silent_strrefs"])
 try:
     ORIGINAL_SOUNDS = original_sounds(GAME_ROOT_AT_START)
@@ -3280,8 +3306,15 @@ def _project_audio_status_index_impl(
 
 
 def effective_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
-    strref_key = str(line["strref"])
-    return state["polish_text_overrides"].get(strref_key, PROJECT_POLISH_TEXT_OVERRIDES.get(strref_key, line["polish_text"]))
+    strref = line.get("strref")
+    base_text = line.get("polish_text")
+    if strref is None or not isinstance(base_text, str):
+        return ""
+    overrides = state.get("polish_text_overrides")
+    if not isinstance(overrides, dict):
+        overrides = {}
+    strref_key = str(strref)
+    return str(overrides.get(strref_key, PROJECT_POLISH_TEXT_OVERRIDES.get(strref_key, base_text)) or "")
 
 
 def package_polish_text(line: dict[str, Any], state: dict[str, Any]) -> str:
@@ -3307,6 +3340,12 @@ def audio_ready_for_package(line: dict[str, Any], state: dict[str, Any]) -> bool
     if current_generated_audio(line, state):
         return True
     return line["id"] in state["approved_ids"] and has_saved_generated_audio(line, state)
+
+
+def package_line_can_export(line: dict[str, Any], state: dict[str, Any]) -> bool:
+    return is_silent_strref(line, state) or (
+        has_polish_text(package_polish_text(line, state)) and audio_ready_for_package(line, state)
+    )
 
 
 def line_is_selectable_for_package(line: dict[str, Any], state: dict[str, Any], excluded: set[int] | None = None) -> bool:
@@ -3627,8 +3666,15 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Opis wydania może mieć maksymalnie 4000 znaków.")
     if not isinstance(release_type, str) or release_type not in {"full", "update"}:
         raise HTTPException(status_code=400, detail="Nieobsługiwany typ wydania.")
-    if not isinstance(package_scope, str) or package_scope not in {"full", "characters", "nameless", "sigil"}:
+    if not isinstance(package_scope, str) or package_scope not in {"full", "characters", "nameless", "sigil", "custom"}:
         raise HTTPException(status_code=400, detail="Nieobsługiwany zakres paczki.")
+    if package_scope == "custom" and "package_sections" not in payload:
+        raise HTTPException(status_code=400, detail="Dla własnego zakresu przekaż wybrane sekcje moda.")
+    sections = package_sections_for_scope(package_scope) if "package_sections" not in payload else validate_package_sections(payload["package_sections"])
+    if package_scope != "custom" and sections != package_sections_for_scope(package_scope):
+        raise HTTPException(status_code=400, detail="Wybrane sekcje nie pasują do gotowego zakresu paczki.")
+    if package_scope == "custom" and sections == package_sections_for_scope("full"):
+        package_scope = "full"
     with PACKAGE_RELEASE_LOCK, package_release_process_lock():
         releases = package_release_history()
     if any(item.get("version") == version and item.get("package_scope", "full") == package_scope for item in releases):
@@ -3640,7 +3686,8 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
         base_release = next((item for item in releases if item.get("id") == base_release_id), None)
         if base_release is None:
             raise HTTPException(status_code=404, detail="Nie znaleziono wydania bazowego.")
-        if base_release.get("package_scope", "full") != package_scope:
+        base_sections = base_release.get("package_sections", package_sections_for_scope(str(base_release.get("package_scope", "full"))))
+        if tuple(base_sections) != sections:
             raise HTTPException(status_code=400, detail="Wydanie bazowe musi należeć do tego samego zakresu moda.")
         base_version = base_release.get("version")
         if not isinstance(base_version, str) or not re.fullmatch(semver_pattern, base_version):
@@ -3654,7 +3701,28 @@ def validate_package_release(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="Nie znaleziono lokalnego WeiDU w .tools/weidu-v250. Pobierz WeiDU albo wybierz paczkę bez instalatora.")
     if include_weidu_exe and not MOD_LAUNCHER_EXE.is_file():
         raise HTTPException(status_code=409, detail="Nie znaleziono zbudowanego launchera w .tools/mod-launcher. Uruchom scripts/build_mod_launcher.ps1 albo wybierz paczkę bez instalatora.")
-    return {"version": version, "notes": notes.strip(), "release_type": release_type, "package_scope": package_scope, "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None, "audio_source": package_audio_source(payload.get("audio_source", "active")), "nameless_preview": payload.get("nameless_preview", True) if package_scope not in {"characters", "sigil"} else False, "game_strref_toggle": payload.get("game_strref_toggle", True) if package_scope != "sigil" else False, "include_weidu_exe": include_weidu_exe, "installer_type": "launcher" if include_weidu_exe else "none"}
+    return {"version": version, "notes": notes.strip(), "release_type": release_type, "package_scope": package_scope, "package_sections": list(sections), "base_release_id": base_release_id, "base_version": base_release.get("version") if base_release else None, "audio_source": package_audio_source(payload.get("audio_source", "active")), "nameless_preview": payload.get("nameless_preview", True) if "nameless" in sections else False, "game_strref_toggle": payload.get("game_strref_toggle", True) if "nameless" in sections else False, "include_weidu_exe": include_weidu_exe, "installer_type": "launcher" if include_weidu_exe else "none"}
+
+
+PACKAGE_SECTION_ORDER = ("characters", "nameless", "sigil", "en2")
+PACKAGE_SCOPE_SECTIONS = {
+    "full": PACKAGE_SECTION_ORDER,
+    "characters": ("characters",),
+    "nameless": ("nameless",),
+    "sigil": ("sigil",),
+}
+
+
+def package_sections_for_scope(package_scope: str) -> tuple[str, ...]:
+    return PACKAGE_SCOPE_SECTIONS.get(package_scope, ())
+
+
+def validate_package_sections(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or not value or any(not isinstance(item, str) for item in value):
+        raise HTTPException(status_code=400, detail="Wybierz co najmniej jedną prawidłową sekcję moda.")
+    if len(value) != len(set(value)) or any(item not in PACKAGE_SECTION_ORDER for item in value):
+        raise HTTPException(status_code=400, detail="Wybierz prawidłowe, niepowtarzające się sekcje moda.")
+    return tuple(section for section in PACKAGE_SECTION_ORDER if section in value)
 
 
 def package_mod_root(package_scope: str) -> str:
@@ -3667,18 +3735,36 @@ def package_mod_root(package_scope: str) -> str:
 
 def package_component_keys(release: dict[str, Any], nameless_refs: list[int] | None = None) -> list[str]:
     scope = release.get("package_scope")
-    if scope == "sigil":
-        return ["revoiced_read_aloud"] if release.get("revoiced_read_aloud_count", 0) else []
-    has_nameless_component = scope == "nameless" or bool(nameless_refs)
-    core = ["nameless"] if scope == "nameless" else ["companions", "key_npcs", "side_npcs", "minor_npcs"] + (["nameless"] if nameless_refs else [])
+    sections = set(release.get("package_sections", package_sections_for_scope(str(scope))))
+    core = (["companions", "key_npcs", "side_npcs", "minor_npcs"] if "characters" in sections else [])
+    has_nameless_component = "nameless" in sections and bool(nameless_refs)
+    if has_nameless_component:
+        core.append("nameless")
     components = core + (["nameless_preview"] if release.get("nameless_preview") and has_nameless_component else [])
-    if release.get("game_strref_toggle", True):
+    if "nameless" in sections and release.get("game_strref_toggle", True):
         components.append("game_strref_toggle")
-    if release.get("revoiced_dialogue_count", 0):
+    if "en2" in sections and release.get("revoiced_dialogue_count", 0):
         components.append("revoiced_dialogue")
-    if release.get("revoiced_read_aloud_count", 0):
+    if "sigil" in sections and release.get("revoiced_read_aloud_count", 0):
         components.append("revoiced_read_aloud")
     return components
+
+
+def selected_package_revoiced_audio(
+    state: dict[str, Any], package_sections: Collection[str],
+) -> list[dict[str, Any]]:
+    sections = set(package_sections)
+    selected: list[dict[str, Any]] = []
+    all_rows = canonical_package_lines()
+    if "en2" in sections:
+        en2, _missing = revoiced_package_audio_selection(state, all_rows)
+        selected.extend(item for item in en2 if item.get("category") in REVOICED_DIALOGUE_CATEGORIES)
+    if "sigil" in sections:
+        read_aloud = sigil_revoiced_read_aloud_package_selection(state, all_rows)
+        catalog = sigil_catalog_package_audio_selection(state, all_rows, read_aloud)
+        selected.extend(read_aloud)
+        selected.extend(catalog)
+    return selected
 
 
 def validate_nameless_package_payload(
@@ -3739,7 +3825,7 @@ def validate_nameless_package_payload(
 def stage_pst_forever_runtime(work_dir: Path) -> None:
     if not PST_FOREVER_RUNTIME_DIR.is_dir():
         raise HTTPException(status_code=409, detail="Brak zbudowanego runtime'u PST:EE Forever. Uruchom scripts/build_pst_forever_runtime.ps1.")
-    required = ("version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini")
+    required = ("version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini", "override/PFVOICE.BAM")
     missing = [name for name in required if not (PST_FOREVER_RUNTIME_DIR / name).is_file()]
     if missing:
         raise HTTPException(status_code=409, detail="Niekompletne pliki runtime'u PST:EE Forever: " + ", ".join(missing))
@@ -3756,7 +3842,7 @@ def pst_forever_runtime_ready() -> bool:
     return PST_FOREVER_RUNTIME_DIR.is_dir() and pst_forever_runtime_voice_only() and all(
         (PST_FOREVER_RUNTIME_DIR / name).is_file()
         for name in (
-            "version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini",
+            "version.dll", "pst_forever.dll", "pst_forever/pst_forever.ini", "override/PFVOICE.BAM",
             "THIRD_PARTY_LICENSES/PST-EE-Forever-GPL-2.0-or-later.txt",
             "THIRD_PARTY_LICENSES/PST-EE-Forever-SOURCE.txt",
             "THIRD_PARTY_LICENSES/PST-EE-Forever-source.tar.gz",
@@ -3801,6 +3887,7 @@ def launcher_manifest_payload(
         "version": release["version"],
         "release_type": release.get("release_type", "full"),
         "package_scope": scope,
+        "package_sections": list(release.get("package_sections", package_sections_for_scope(scope))),
         "line_count": line_count,
         "nameless_audio_count": int(release.get("nameless_audio_count", 0)),
         "nameless_component_included": "nameless" in components,
@@ -3833,28 +3920,21 @@ def package_release_manifest(work_dir: Path, release: dict[str, Any], rows: list
             for block in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(block)
         files.append({"path": path.relative_to(work_dir).as_posix(), "bytes": path.stat().st_size, "sha256": digest.hexdigest()})
-    lines = [] if release.get("package_scope") == "sigil" else [{
+    sections = set(release.get("package_sections", package_sections_for_scope(str(release.get("package_scope", "full")))))
+    lines = [] if "characters" not in sections else [{
         "strref": line["strref"],
         "resref": package_resref(line),
         "group_id": line["group_id"],
         "text_sha256": hashlib.sha256(package_polish_text(line, state).encode("utf-8")).hexdigest(),
-    } for line in rows]
-    if release.get("package_scope") == "nameless":
+    } for line in rows if package_line_can_export(line, state)]
+    if "nameless" in sections and nameless_refs:
         nameless = nameless_rows()
-        lines = [{
+        lines.extend([{
             "strref": ref,
             "resref": f"PN{ref:06X}",
             "group_id": "nameless",
             "text_sha256": hashlib.sha256(str(nameless[ref]["polish"]).encode("utf-8")).hexdigest(),
-        } for ref in sorted(nameless_refs or [])]
-    elif release.get("package_scope") == "full" and nameless_refs:
-        nameless = nameless_rows()
-        lines.extend({
-            "strref": ref,
-            "resref": f"PN{ref:06X}",
-            "group_id": "nameless",
-            "text_sha256": hashlib.sha256(str(nameless[ref]["polish"]).encode("utf-8")).hexdigest(),
-        } for ref in sorted(nameless_refs))
+        } for ref in sorted(nameless_refs or [])])
     lines.extend({
         "strref": int(item["strref"]),
         "resref": f"VT{int(item['strref'])}" if item.get("category") in REVOICED_READ_ALOUD_CATEGORIES else str(item["resref"]),
@@ -4093,9 +4173,10 @@ def package_readiness(
     progress_callback: Callable[[int, int], None] | None = None,
     include_weidu_exe: bool = True,
     include_revoiced: bool = False,
+    group_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
     state = state if state is not None else state_snapshot()
-    rows = canonical_package_lines()
+    rows = [line for line in canonical_package_lines() if group_ids is None or line["group_id"] in group_ids]
     total = len(rows)
     progress_total = total * 2
     progress_batch = max(1, progress_total // 100)
@@ -4144,10 +4225,15 @@ def package_readiness(
     conflicting_resrefs = sum(len(texts) > 1 for texts in resref_texts.values())
     colliding_resrefs = sum(len(names) > 1 for names in resref_sources.values())
     blockers = []
+    warnings = []
     if missing_text:
-        blockers.append({"code": "missing_text", "count": len(missing_text), "message": "Uzupełnij lub wyklucz wszystkie brakujące teksty polskie."})
+        warnings.append({"code": "missing_text", "count": len(missing_text),
+                         "message": "Wpisy bez polskiego tekstu zostaną pominięte w paczce.",
+                         "strrefs": [int(line["strref"]) for line in missing_text]})
     if missing_audio:
-        blockers.append({"code": "missing_audio", "count": len(missing_audio), "message": "Wygeneruj brakujące nagrania albo odsłuchaj i zatwierdź zachowane pliki audio."})
+        warnings.append({"code": "missing_audio", "count": len(missing_audio),
+                         "message": "Wpisy bez aktualnego audio zostaną pominięte w paczce.",
+                         "strrefs": [int(line["strref"]) for line in missing_audio[:50]]})
     if conflicting_resrefs:
         blockers.append({"code": "conflicting_resref", "count": conflicting_resrefs, "message": "Ten sam ResRef ma różne polskie teksty; gra nie może odtworzyć dwóch plików pod tą samą nazwą."})
     if colliding_resrefs:
@@ -4160,12 +4246,17 @@ def package_readiness(
     sigilCatalogSelected = sigil_catalog_package_audio_selection(state, included, revoiced_selected) if include_revoiced else []
     sigilCatalogReadAloudCandidates = sigil_catalog_read_aloud_candidate_refs(state, included, revoiced_selected) if include_revoiced else set()
     if revoiced_missing_audio:
-        blockers.append({"code": "revoiced_missing_audio", "count": revoiced_missing_audio, "message": "Jedna lub więcej zatwierdzonych próbek EN2 zniknęła z dysku; odśwież próbki przed budową."})
+        warnings.append({"code": "revoiced_missing_audio", "count": revoiced_missing_audio,
+                         "message": "Brakujące próbki EN2 zostaną pominięte w paczce."})
     read_aloud_count = sum(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in revoiced_selected + sigilCatalogSelected)
     if read_aloud_count and not pst_forever_runtime_ready():
         blockers.append({"code": "missing_pst_forever_runtime", "count": 1, "message": "Zbuduj i przygotuj wbudowany runtime odczytu PST:EE. Uruchom scripts/build_pst_forever_runtime.ps1."})
     sigilCatalogReadAloudSelected = sum(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in sigilCatalogSelected)
     sigilCatalogReadAloudMissing = max(0, len(sigilCatalogReadAloudCandidates) - sigilCatalogReadAloudSelected)
+    sigilCatalogReadyRefs = {
+        int(item["strref"]) for item in sigilCatalogSelected
+        if isinstance(item.get("strref"), int) and item.get("category") in REVOICED_READ_ALOUD_CATEGORIES
+    }
     revoicedCandidateCategories = {
         int(item["strref"]): str(item["category"])
         for item in revoiced_selected
@@ -4184,13 +4275,26 @@ def package_readiness(
     readAloudCategorySummary = package_read_aloud_category_summary(
         {**revoicedCandidateCategories, **sigilCandidateCategories}, revoiced_selected + sigilCatalogSelected,
     )
+    genericReadAloudRefs = sorted(
+        strref for strref, category in sigilCandidateCategories.items() if category == "other"
+    )
+    if genericReadAloudRefs:
+        warnings.append({
+            "code": "sigil_catalog_generic_read_aloud_runtime",
+            "count": len(genericReadAloudRefs),
+            "message": "Audio dla pozostałych tekstów zostanie dołączone do paczki jako VT<STRREF>. PST Forever nie ma dla tej grupy osobnego hooka automatycznego odczytu.",
+            "strrefs": genericReadAloudRefs[:100],
+            "strref_total": len(genericReadAloudRefs),
+            "automatic_playback": False,
+        })
     if sigilCatalogReadAloudMissing:
-        blockers.append({
+        warnings.append({
             "code": "sigil_catalog_read_aloud_missing",
             "count": sigilCatalogReadAloudMissing,
-            "message": "Wygeneruj lub zatwierdź aktualne polskie audio dla kwalifikujących się tekstów odczytu Sigil.",
+            "message": "Wpisy Sigil bez zaakceptowanego odczytu zostaną pominięte w paczce.",
+            "strrefs": sorted(sigilCatalogReadAloudCandidates - sigilCatalogReadyRefs),
         })
-    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_audio": len(missing_audio), "missing_audio_strrefs": [line["strref"] for line in missing_audio[:50]], "revoiced_included": len(revoiced_selected), "revoiced_read_aloud": sum(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in revoiced_selected), "sigil_catalog_included": len(sigilCatalogSelected), "sigil_catalog_read_aloud": sigilCatalogReadAloudSelected, "sigil_catalog_read_aloud_candidates": len(sigilCatalogReadAloudCandidates), "sigil_catalog_read_aloud_missing": sigilCatalogReadAloudMissing, "read_aloud_categories": readAloudCategorySummary, "native_runtime_included": bool(read_aloud_count), "native_runtime_ready": pst_forever_runtime_ready(), "ready": not blockers, "blockers": blockers}
+    return {"total": total, "included": len(included), "excluded": total - len(included), "silent": silent_count, "protected_originals": protected_originals, "missing_text": len(missing_text), "missing_text_strrefs": [int(line["strref"]) for line in missing_text], "missing_audio": len(missing_audio), "missing_audio_strrefs": [line["strref"] for line in missing_audio[:50]], "revoiced_included": len(revoiced_selected), "revoiced_read_aloud": sum(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in revoiced_selected), "sigil_catalog_included": len(sigilCatalogSelected), "sigil_catalog_read_aloud": sigilCatalogReadAloudSelected, "sigil_catalog_read_aloud_candidates": len(sigilCatalogReadAloudCandidates), "sigil_catalog_read_aloud_missing": sigilCatalogReadAloudMissing, "sigil_catalog_read_aloud_missing_strrefs": sorted(sigilCatalogReadAloudCandidates - sigilCatalogReadyRefs), "read_aloud_categories": readAloudCategorySummary, "native_runtime_included": bool(read_aloud_count), "native_runtime_ready": pst_forever_runtime_ready(), "ready": not blockers, "blockers": blockers, "warnings": warnings}
 
 
 def write_package_scaffold(work_dir: Path, version: str = "0.1", include_weidu_exe: bool = True, mod_root: str = "PST_PL_Voices") -> tuple[Path, Path, Path, list[str]]:
@@ -4267,8 +4371,8 @@ def write_package_component(group_id: str, component: int, rows: list[dict[str, 
                 resref = package_resref(line)
                 text = package_polish_text(line, state).replace("~", "~~")
                 silent_audio = is_silent_strref(line, state)
-                if not silent_audio and not audio_ready_for_package(line, state):
-                    raise RuntimeError(f"Nagranie dla StrRef {strref} nie jest aktualne ani ręcznie zatwierdzone.")
+                if not package_line_can_export(line, state):
+                    continue
                 tra_lines.append(f"@{strref} = ~{text}~ [{resref}]")
                 tp2.append(f"STRING_SET {strref} @{strref}")
                 if resref in copied_resrefs:
@@ -4373,18 +4477,19 @@ def write_silent_game_audio(destination: Path) -> None:
     sf.write(destination, numpy.zeros(2205, dtype=numpy.float32), 22050, format="OGG", subtype="VORBIS")
 
 
-def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1", include_weidu_exe: bool = True, package_scope: str = "full", revoiced_selected: list[dict[str, Any]] | None = None) -> None:
+def write_package_sources(work_dir: Path, rows: list[dict[str, Any]], state: dict[str, Any], job_id: str, version: str = "0.1", include_weidu_exe: bool = True, package_scope: str = "full", revoiced_selected: list[dict[str, Any]] | None = None, package_sections: Collection[str] | None = None) -> None:
     mod_root = package_mod_root(package_scope)
+    sections = set(package_sections or package_sections_for_scope(package_scope))
     roots = write_package_scaffold(work_dir, version, include_weidu_exe, mod_root)
-    if package_scope != "sigil":
+    if "characters" in sections:
         for group_id, component in (("companions", 1), ("key_npcs", 2), ("side_npcs", 3), ("minor_npcs", 4)):
             write_package_component(group_id, component, rows, state, roots, job_id, mod_root)
     _, _, _, tp2 = roots
-    if package_scope == "full":
-        write_nameless_component(roots, state)
-    if package_scope != "sigil" and state.get("package_game_strref_toggle", True):
+    if "nameless" in sections:
+        write_nameless_component(roots, state, response_component_index=4 if "characters" in sections else 0)
+    if "nameless" in sections and state.get("package_game_strref_toggle", True):
         tp2.extend(nameless_preview.strref_toggle_component_lines())
-    if package_scope in {"full", "sigil"} and revoiced_selected:
+    if revoiced_selected:
         if any(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in revoiced_selected):
             stage_pst_forever_runtime(work_dir)
         write_revoiced_package_component(roots, revoiced_selected, job_id, mod_root)
@@ -4396,9 +4501,9 @@ def write_revoiced_package_component(roots: tuple, selected: list[dict[str, Any]
     dialogue = [item for item in selected if item.get("category") in REVOICED_DIALOGUE_CATEGORIES]
     read_aloud = [item for item in selected if item.get("category") in REVOICED_READ_ALOUD_CATEGORIES]
     if dialogue:
-        write_revoiced_component_group(audio_root, tra_root, tp2, dialogue, job_id, mod_root, "Dodatkowe dialogi po polsku", "revoiced-dialogue")
+        write_revoiced_component_group(audio_root, tra_root, tp2, dialogue, job_id, mod_root, "Dialogi NPC · EN2", "revoiced-dialogue")
     if read_aloud:
-        write_revoiced_component_group(audio_root, tra_root, tp2, read_aloud, job_id, mod_root, "Odczyt tekstów · Sigil V2", "read-aloud")
+        write_revoiced_component_group(audio_root, tra_root, tp2, read_aloud, job_id, mod_root, "Odczyt tekstów w grze · Katalog Sigil V2", "read-aloud")
         append_read_aloud_readme(work_dir)
 
 
@@ -4424,7 +4529,7 @@ def write_revoiced_component_group(
                 resref = f"VT{strref}" if read_aloud_item else str(item["resref"])
                 text = str(item["text"]).replace("~", "~~")
                 tra_lines.append(f"@{strref} = ~{text}~ [{resref}]")
-                if not read_aloud_item:
+                if not read_aloud_item or item.get("category") == "examine":
                     tp2.append(f"STRING_SET {strref} @{strref}")
                 source = prefer_current_ogg(Path(item["source"]))
                 audio_tasks.append((strref, source, component_audio / f"{resref}.WAV"))
@@ -4652,17 +4757,28 @@ def build_package_archive(job_id: str) -> None:
             state["package_nameless_preview"] = bool(job.get("nameless_preview", False))
             state["package_game_strref_toggle"] = bool(job.get("game_strref_toggle", True))
             state["package_job_id"] = job_id
-            rows = [line for line in canonical_package_lines() if line["strref"] not in excluded_strrefs(state)]
             package_scope = job.get("package_scope", "full")
-            nameless_data = package_nameless_selection(state) if package_scope == "nameless" else None
-            if package_scope == "sigil":
-                revoiced_selected = sigil_revoiced_read_aloud_package_selection(state, rows)
+            package_sections = set(job.get("package_sections", package_sections_for_scope(package_scope)))
+            rows = [
+                line for line in canonical_package_lines()
+                if line["strref"] not in excluded_strrefs(state)
+                and "characters" in package_sections
+            ]
+            nameless_data = package_nameless_selection(state) if "nameless" in package_sections else None
+            if package_scope == "custom":
+                revoiced_selected = selected_package_revoiced_audio(state, package_sections)
+                revoiced_missing_audio = 0
+            elif package_scope == "sigil":
+                revoiced_selected = sigil_revoiced_read_aloud_package_selection(state, canonical_package_lines())
                 revoiced_missing_audio = 0
             else:
                 revoiced_selected, revoiced_missing_audio = revoiced_package_audio_selection(state, rows) if package_scope == "full" else ([], 0)
             sigilCatalogSelected = sigil_catalog_package_audio_selection(state, rows, revoiced_selected) if package_scope in {"full", "sigil"} else []
-            additional_selected = revoiced_selected + sigilCatalogSelected
-            if package_scope == "nameless":
+            additional_selected = (revoiced_selected + sigilCatalogSelected) if package_scope != "custom" else revoiced_selected
+            if package_scope == "custom":
+                nameless_rows_data, nameless_selected = nameless_data or ({}, [])
+                readiness = selected_package_readiness(state, package_sections, bool(job.get("include_weidu_exe", True)))
+            elif package_scope == "nameless" and "nameless" in package_sections:
                 nameless_rows_data, nameless_selected = nameless_data
                 readiness = nameless_package_readiness(
                     state, nameless_selected, bool(job.get("include_weidu_exe", True)), nameless_rows_data,
@@ -4679,14 +4795,15 @@ def build_package_archive(job_id: str) -> None:
                 )
             if not readiness["ready"]:
                 raise RuntimeError("Paczka nie jest gotowa: " + "; ".join(blocker["message"] for blocker in readiness["blockers"]))
-            audio_snapshot = nameless_audio_snapshot(nameless_selected) if package_scope in {"full", "nameless"} else []
-            npc_audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)], state) if package_scope in {"full", "characters"} else []
+            audio_snapshot = nameless_audio_snapshot(nameless_selected) if "nameless" in package_sections else []
+            npc_audio_snapshot = package_audio_snapshot([line for line in rows if not is_silent_strref(line, state)], state) if "characters" in package_sections else []
             revoiced_snapshot = revoiced_audio_snapshot(additional_selected)
-            line_count = len(nameless_selected) if package_scope == "nameless" else len(additional_selected) if package_scope == "sigil" else len(rows) + (len(nameless_selected) if package_scope == "full" else 0) + len(additional_selected)
+            exportable_rows = [line for line in rows if package_line_can_export(line, state)]
+            line_count = len(exportable_rows) + (len(nameless_selected) if "nameless" in package_sections else 0) + len(additional_selected)
             read_aloud_count = sum(item.get("category") in REVOICED_READ_ALOUD_CATEGORIES for item in additional_selected)
             record_package_job_event(job_id, f"Dane gotowe: {line_count} kwestii; dodatkowe polskie audio: {len(revoiced_selected) + len(sigilCatalogSelected)} (odczyt poza dialogami: {read_aloud_count}); nagrania Bezimiennego: {len(audio_snapshot)}.", current={})
             work_dir.mkdir(parents=True, exist_ok=False)
-            release = {key: job[key] for key in ("version", "release_type", "package_scope", "base_release_id", "base_version", "notes") if key in job}
+            release = {key: job[key] for key in ("version", "release_type", "package_scope", "package_sections", "base_release_id", "base_version", "notes") if key in job}
             release["include_weidu_exe"] = bool(job.get("include_weidu_exe", True))
             release["installer_type"] = "launcher" if release["include_weidu_exe"] else "none"
             release["nameless_preview"] = state["package_nameless_preview"]
@@ -4700,37 +4817,39 @@ def build_package_archive(job_id: str) -> None:
             if package_scope == "nameless":
                 write_nameless_package(work_dir, release, nameless_rows_data, nameless_selected, job_id)
             else:
-                write_package_sources(work_dir, rows, state, job_id, release["version"], release["include_weidu_exe"], package_scope=package_scope, revoiced_selected=additional_selected)
+                write_package_sources(work_dir, rows, state, job_id, release["version"], release["include_weidu_exe"], package_scope=package_scope, revoiced_selected=additional_selected, package_sections=package_sections)
             if nameless_selected:
                 validate_nameless_package_payload(
                     work_dir,
-                    "PST_Nameless" if package_scope == "nameless" else "PST_PL_Voices",
+                    "PST_Nameless" if package_scope == "nameless" else package_mod_root(package_scope),
                     nameless_selected,
                     include_preview=bool(release.get("nameless_preview")),
                     include_strref_toggle=bool(release.get("game_strref_toggle")),
                 )
             current_state = state_snapshot()
-            current_nameless_selected = package_nameless_selection({**current_state, "package_audio_source": state["package_audio_source"]})[1] if package_scope in {"full", "nameless"} else []
-            if package_scope == "sigil":
-                current_en2_selected = sigil_revoiced_read_aloud_package_selection(current_state, rows)
+            current_nameless_selected = package_nameless_selection({**current_state, "package_audio_source": state["package_audio_source"]})[1] if "nameless" in package_sections else []
+            if package_scope == "custom":
+                current_revoiced_selected = selected_package_revoiced_audio(current_state, package_sections)
+            elif package_scope == "sigil":
+                current_revoiced_selected = sigil_revoiced_read_aloud_package_selection(current_state, canonical_package_lines())
             else:
                 current_en2_selected = revoiced_package_audio_selection(current_state, rows)[0] if package_scope == "full" else []
-            current_sigil_selected = sigil_catalog_package_audio_selection(current_state, rows, current_en2_selected) if package_scope in {"full", "sigil"} else []
-            current_revoiced_selected = current_en2_selected + current_sigil_selected
+                current_sigil_selected = sigil_catalog_package_audio_selection(current_state, rows, current_en2_selected) if package_scope in {"full", "sigil"} else []
+                current_revoiced_selected = current_en2_selected + current_sigil_selected
             audio_matches = (
-                (package_scope not in {"full", "characters"} or package_audio_snapshot_matches([line for line in rows if not is_silent_strref(line, state)], npc_audio_snapshot, state))
-                and (package_scope == "characters" or nameless_audio_snapshot(current_nameless_selected) == audio_snapshot)
-                and (package_scope not in {"full", "sigil"} or revoiced_audio_snapshot(current_revoiced_selected) == revoiced_snapshot)
+                ("characters" not in package_sections or package_audio_snapshot_matches([line for line in rows if not is_silent_strref(line, state)], npc_audio_snapshot, state))
+                and ("nameless" not in package_sections or nameless_audio_snapshot(current_nameless_selected) == audio_snapshot)
+                and (not ({"sigil", "en2"} & package_sections) or revoiced_audio_snapshot(current_revoiced_selected) == revoiced_snapshot)
             )
             if (package_scope == "full" and not package_text_state_matches(state)) or not audio_matches:
                 raise RuntimeError("Teksty, wykluczenia lub pliki audio zmieniły się podczas kompilacji. Uruchom ją ponownie.")
             check_package_build_cancelled(job_id)
             record_package_job_event(job_id, "Tworzę manifest wydania i weryfikuję sumy plików.", stage="manifest", current={})
-            nameless_refs = [ref for ref, _ in nameless_selected] if package_scope in {"full", "nameless"} else None
+            nameless_refs = [ref for ref, _ in nameless_selected] if "nameless" in package_sections else None
             if release["include_weidu_exe"]:
                 manifest_line_count = line_count
                 component_audio_counts = {
-                    group: len({package_resref(line) for line in rows if line["group_id"] == group})
+                    group: len({package_resref(line) for line in exportable_rows if line["group_id"] == group})
                     for group in ("companions", "key_npcs", "side_npcs", "minor_npcs")
                 }
                 component_audio_counts["nameless"] = len(nameless_selected)
@@ -4868,7 +4987,7 @@ def getSigilCatalog(
         raise HTTPException(status_code=400, detail="Nieznany filtr ResRef lub źródeł.")
     if voice_structure not in {"all", "mixed", "narrator", "character"} or dubbing not in {"all", "original", "protected", "override", "none"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr głosów lub dubbingu.")
-    if content_type not in {"all", "journal", "quest", "examine", "biography", "bestiary", "character_help", "character_name", "item", "spell", "other", "unclassified", "missing_polish"}:
+    if content_type not in {"all", "journal", "quest", "examine", "biography", "bestiary", "character_help", "character_name", "item", "spell", "ui_reference", "other", "unclassified", "missing_polish"}:
         raise HTTPException(status_code=400, detail="Nieznany typ tekstu katalogu.")
     if not SIGIL_CATALOG_PATH.is_file():
         return {"ready": False, "items": [], "total": 0, "summary": {}, "game_root": str(GAME_ROOT_AT_START)}
@@ -5269,7 +5388,7 @@ def getSigilCatalogStrrefs(
         raise HTTPException(status_code=400, detail="Nieznany filtr ResRef lub źródeł.")
     if voice_structure not in {"all", "mixed", "narrator", "character"} or dubbing not in {"all", "original", "protected", "override", "none"}:
         raise HTTPException(status_code=400, detail="Nieznany filtr głosów lub dubbingu.")
-    if content_type not in {"all", "journal", "quest", "examine", "biography", "bestiary", "character_help", "character_name", "item", "spell", "other", "unclassified", "missing_polish"}:
+    if content_type not in {"all", "journal", "quest", "examine", "biography", "bestiary", "character_help", "character_name", "item", "spell", "ui_reference", "other", "unclassified", "missing_polish"}:
         raise HTTPException(status_code=400, detail="Nieznany typ tekstu katalogu.")
     if not SIGIL_CATALOG_PATH.is_file():
         return {"ready": False, "strrefs": []}
@@ -5362,7 +5481,6 @@ def _matchesSigilCatalogFilters(
     if (
         _sigilCatalogIsTestContent(item)
         or not _sigilCatalogHasUsableText(item, state)
-        or _gameCatalogItemIsUnvoicedStandaloneName(item)
     ):
         return False
     isAudited = item.get("_sigil_audited") is True
@@ -5377,12 +5495,7 @@ def _matchesSigilCatalogFilters(
         )
         indexedEnglishAudio = _sigilCatalogHasIndexedEnglishAudio(item) and _sigilCatalogHasUsefulEnglishSourceText(item)
         hasConfirmedSource = _sigilCatalogHasConfirmedGameSource(item, customCategory, requirePolishText=False)
-        if not hasSavedAudio and not indexedEnglishAudio and (
-            not _sigilCatalogHasUsableText(item, state)
-            or not _sigilCatalogHasConfirmedGameSource(item, customCategory)
-        ):
-            return False
-        if not hasSavedAudio and not indexedEnglishAudio and not hasConfirmedSource:
+        if not (hasSavedAudio or indexedEnglishAudio or hasConfirmedSource or _gameCatalogItemHasUsableText(item)):
             return False
     else:
         hasSavedAudio = bool(item.get("_sigil_has_saved_audio"))
@@ -5704,11 +5817,12 @@ def setSigilCatalogCategory(payload: dict[str, Any] = Body(...)) -> dict[str, An
 
 SIGIL_GENERATABLE_CATEGORIES = frozenset({
     "npc_dialogue", "item_description", "journal", "quest", "examine", "biography", "bestiary", "character_help", "spell",
+    "item", "character_name", "ui_reference", "unclassified", "other",
 })
 
 
 def _sigilCatalogContentEligible(item: dict[str, Any], state: dict[str, Any]) -> bool:
-    if _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+    if _sigilCatalogIsTestContent(item):
         return False
     polishText = str(_sigilCatalogStateValue(
         state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
@@ -5796,8 +5910,6 @@ def _sigilCatalogResolvedVoiceRoute(item: dict[str, Any], state: dict[str, Any])
 def _sigilCatalogGenerationSkipReason(item: dict[str, Any] | None, state: dict[str, Any]) -> str:
     if item is None:
         return "Nie znaleziono wpisu w katalogu."
-    if _gameCatalogItemIsUnvoicedStandaloneName(item):
-        return "Samodzielna nazwa bez angielskiego audio nie jest kwestią do generowania."
     sources = item.get("sources") if isinstance(item.get("sources"), dict) else {}
     project_lines = sources.get("project_polish_line_ids") if isinstance(sources.get("project_polish_line_ids"), list) else []
     if project_lines:
@@ -5816,7 +5928,9 @@ def _sigilCatalogGenerationSkipReason(item: dict[str, Any] | None, state: dict[s
     return "Wpis nie kwalifikuje się do generowania audio."
 
 
-def _sigilCatalogGenerationItem(strref: int, state: dict[str, Any] | None = None) -> dict[str, Any]:
+def _sigilCatalogGenerationItem(
+    strref: int, state: dict[str, Any] | None = None, *, requirePolishText: bool = True,
+) -> dict[str, Any]:
     item = next((row for row in _readSigilCatalog().get("items", []) if row.get("strref") == strref), None)
     if item is None:
         raise HTTPException(status_code=404, detail="Nie znaleziono wpisu katalogu Sigil.")
@@ -5825,7 +5939,11 @@ def _sigilCatalogGenerationItem(strref: int, state: dict[str, Any] | None = None
     projectLines = sources.get("project_polish_line_ids") if isinstance(sources.get("project_polish_line_ids"), list) else []
     if projectLines:
         raise HTTPException(status_code=409, detail="Ten wpis ma kwestie projektu. Zarządzaj audio przy powiązanej kwestii.")
-    if not _sigilCatalogContentEligible(item, currentState):
+    if _sigilCatalogIsTestContent(item):
+        raise HTTPException(status_code=409, detail="Wpis testowy nie może trafić do generowania audio.")
+    if not _gameCatalogItemHasUsableText(item):
+        raise HTTPException(status_code=409, detail="Wpis nie zawiera tekstu EN ani PL z gry.")
+    if requirePolishText and not _sigilCatalogContentEligible(item, currentState):
         raise HTTPException(status_code=409, detail="Najpierw przypisz wpis do obsługiwanej kategorii treści.")
     return item
 
@@ -5834,7 +5952,7 @@ def _sigilCatalogGenerationItem(strref: int, state: dict[str, Any] | None = None
 def saveSigilCatalogPolishText(strref: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if strref < 0 or strref > 0xFFFFFF:
         raise HTTPException(status_code=400, detail="Nieprawidłowy STRREF.")
-    item = _sigilCatalogGenerationItem(strref)
+    item = _sigilCatalogGenerationItem(strref, requirePolishText=False)
     text = payload.get("text")
     if not isinstance(text, str):
         raise HTTPException(status_code=400, detail="Polski tekst ma nieprawidłowy format.")
@@ -6356,6 +6474,7 @@ def _persist_sigil_generation_job_locked(job_id: str) -> None:
 
 def _saved_sigil_generation_sample(
     state: dict[str, Any], purpose: str, strref: int, speaker_id: str, text: str,
+    catalog_content_id: str | None = None,
 ) -> dict[str, Any] | None:
     strref_key = "sigil_catalog_strref" if purpose == "sigil-catalog-polish" else "revoiced_strref"
     expected_hash = text_hash(text)
@@ -6366,14 +6485,21 @@ def _saved_sigil_generation_sample(
         and sample.get(strref_key) == strref
         and sample.get("text") == text
         and (purpose != "sigil-catalog-polish" or sample.get("text_sha256") == expected_hash)
+        and (purpose != "sigil-catalog-polish" or catalog_content_id is None
+             or sample.get("sigil_catalog_content_id") == catalog_content_id)
     ), None)
 
 
 def _generate_sigil_catalog_content_sample(
     strref: int, speaker_id: str, text: str, direction: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    item = next((candidate for candidate in _readSigilCatalog().get("items", [])
+                 if candidate.get("strref") == strref), None)
+    if item is None:
+        raise ValueError(f"STRREF {strref}: wpis katalogu nie jest dostępny do generowania.")
     saved_sample = _saved_sigil_generation_sample(
         state_snapshot(), "sigil-catalog-polish", strref, speaker_id, text,
+        _sigilCatalogStateKey(item),
     )
     if saved_sample:
         return {"id": saved_sample.get("id"), "speaker_id": speaker_id}
@@ -6541,6 +6667,7 @@ def run_sigil_catalog_content_generation(
             direction = sigil_catalog_acting_direction(generation_state, strref, speaker_id, text_value, item)
             saved_sample = _saved_sigil_generation_sample(
                 live_state, "sigil-catalog-polish", strref, speaker_id, text_value,
+                _sigilCatalogStateKey(item),
             )
             if saved_sample:
                 generated.append({"strref": strref, "sample_id": saved_sample.get("id"), "speaker_id": speaker_id})
@@ -7484,7 +7611,8 @@ def _sigilCatalogAuditedItems(
             _sigilCatalogReadAloudCategory(item, state) in REVOICED_READ_ALOUD_CATEGORIES
             and _sigilCatalogHasUsableText(item, state)
         )
-        if not (hasSavedAudio or hasConfirmedSource or hasUsefulEnglishAudio or hasReadablePolishText):
+        hasGameText = _gameCatalogItemHasUsableText(item)
+        if not (hasSavedAudio or hasConfirmedSource or hasUsefulEnglishAudio or hasReadablePolishText or hasGameText):
             continue
         audited.append(item | {
             "categories": _sigilCatalogDisplayCategories(item, customCategory, state),
@@ -7526,7 +7654,7 @@ def _sigilCatalogIsEn2OnlyOutsideGame(item: dict[str, Any]) -> bool:
 
 
 def _sigilHiddenReferenceCategories(categories: list[str]) -> bool:
-    return "ui_reference" in categories or categories in (["empty"], ["item"], ["character_name"])
+    return categories == ["empty"]
 
 
 def _sigilCatalogHasUsableText(item: dict[str, Any], state: dict[str, Any] | None = None) -> bool:
@@ -9133,7 +9261,7 @@ def sigil_catalog_audio_index(state: dict[str, Any], catalog: dict[str, Any]) ->
                     or not isinstance(sampleId, str) or not re.fullmatch(r"[a-f0-9]{32}", sampleId)):
                 continue
             item = items.get(strref)
-            if item is None or _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+            if item is None or _sigilCatalogIsTestContent(item):
                 continue
             path = VOICE_SAMPLE_DIR / speakerId / f"{sampleId}.wav"
             if path.is_symlink() or path.resolve().parent != sampleRoot or not path.is_file():
@@ -9190,7 +9318,7 @@ def _sigilCatalogAudioHistoryRows(
     if source in {"all", "catalog"}:
         for strref, samples in sigil_catalog_audio_index(state, catalog).items():
             item = items.get(strref)
-            if item is None or _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+            if item is None or _sigilCatalogIsTestContent(item):
                 continue
             for sample in samples:
                 rows.append({
@@ -9227,7 +9355,7 @@ def _sigilCatalogAudioHistoryRows(
         for strref, samples in revoiced_voice_audio_index(state).items():
             item = items.get(strref)
             sources = item.get("sources", {}) if item else {}
-            if (not item or _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item)
+            if (not item or _sigilCatalogIsTestContent(item)
                     or (sources.get("en") or []) or not (sources.get("en2") or [])):
                 continue
             current_text = item.get("polish_text", item.get("project_language_game_text", ""))
@@ -10238,16 +10366,16 @@ def sigil_catalog_read_aloud_candidate_refs(
 
 
 def _sigilCatalogReadAloudCategory(item: dict[str, Any], state: dict[str, Any]) -> str:
-    if _sigilCatalogIsTestContent(item) or _gameCatalogItemIsUnvoicedStandaloneName(item):
+    if _sigilCatalogIsTestContent(item):
         return ""
-    category_order = ("journal", "quest", "examine", "biography", "bestiary", "character_help", "item", "spell")
+    category_order = ("journal", "quest", "examine", "biography", "bestiary", "character_help", "item", "spell", "other")
     categoryOverride = _sigilCatalogCategoryOverride(item, state)
     categories = _sigilEffectiveCategories(
         item, categoryOverride if isinstance(categoryOverride, str) else None,
     )
     if "item_description" in categories:
         return "item"
-    return next((value for value in category_order if value in categories), "")
+    return next((value for value in category_order if value in categories), "other" if categories else "")
 
 
 def _sigilCatalogIsTestContent(item: dict[str, Any]) -> bool:
@@ -10301,20 +10429,23 @@ def nameless_package_readiness(
     included_refs = {ref for ref, _path in available if ref in eligible_refs}
     missing_refs = sorted(eligible_refs - included_refs)
     blockers = []
+    warnings = []
     if missing_refs:
-        blockers.append({
+        warnings.append({
             "code": "missing_nameless_audio", "count": len(missing_refs),
-            "message": "Brakuje aktualnych, zatwierdzonych nagrań Bezimiennego dla części odpowiedzi.",
+            "message": "Brakujące odpowiedzi Bezimiennego zostaną pominięte w paczce.",
+            "strrefs": missing_refs,
         })
     blockers.extend(package_installer_blockers(include_weidu_exe))
     return {
         "total": len(eligible_refs), "included": len(included_refs), "excluded": 0, "silent": 0,
         "protected_originals": 0, "missing_text": 0, "missing_audio": len(missing_refs),
         "missing_audio_strrefs": missing_refs[:50], "ready": not blockers, "blockers": blockers,
+        "warnings": warnings,
     }
 
 
-def package_scope_readiness(package_scope: str, audio_source: str, include_weidu_exe: bool) -> dict[str, Any]:
+def package_scope_readiness(package_scope: str, audio_source: str, include_weidu_exe: bool, package_sections: Collection[str] | None = None) -> dict[str, Any]:
     if package_scope == "characters":
         include_weidu_exe = True
     state = {**state_snapshot(), "package_audio_source": package_audio_source(audio_source)}
@@ -10324,6 +10455,8 @@ def package_scope_readiness(package_scope: str, audio_source: str, include_weidu
         return sigil_package_readiness(state, include_weidu_exe)
     if package_scope == "full":
         return full_package_readiness(state, include_weidu_exe)
+    if package_scope == "custom":
+        return selected_package_readiness(state, package_sections or (), include_weidu_exe)
     return package_readiness(state, include_weidu_exe=include_weidu_exe, include_revoiced=False)
 
 
@@ -10362,20 +10495,24 @@ def sigil_package_readiness(state: dict[str, Any], include_weidu_exe: bool) -> d
         if strref not in items_by_ref
     })
     missing = max(0, len(candidates) - len(selected))
+    ready_refs = {int(item["strref"]) for item in selected if isinstance(item.get("strref"), int)}
     blockers = package_installer_blockers(include_weidu_exe)
+    warnings = []
     if not selected:
         blockers.append({"code": "empty_sigil_package", "count": 1, "message": "Brak zatwierdzonych aktywnych nagrań Sigil V2 do zbudowania paczki."})
     if selected and not pst_forever_runtime_ready():
         blockers.append({"code": "missing_pst_forever_runtime", "count": 1, "message": "Zbuduj i przygotuj wbudowany runtime odczytu PST:EE. Uruchom scripts/build_pst_forever_runtime.ps1."})
     if missing:
-        blockers.append({"code": "sigil_catalog_read_aloud_missing", "count": missing, "message": "Wygeneruj lub zatwierdź aktualne polskie audio dla kwalifikujących się tekstów Sigil V2."})
+        warnings.append({"code": "sigil_catalog_read_aloud_missing", "count": missing,
+                         "message": "Wpisy bez zaakceptowanego odczytu zostaną pominięte w paczce.",
+                         "strrefs": sorted(candidates - ready_refs)})
     return {
         "total": len(candidates), "included": len(selected), "sigil_catalog_included": len(selected),
         "sigil_catalog_read_aloud": len(selected), "sigil_catalog_read_aloud_candidates": len(candidates),
         "sigil_catalog_read_aloud_missing": missing,
         "read_aloud_categories": package_read_aloud_category_summary(candidate_categories, selected),
         "native_runtime_included": bool(selected), "native_runtime_ready": pst_forever_runtime_ready(),
-        "ready": not blockers, "blockers": blockers,
+        "ready": not blockers, "blockers": blockers, "warnings": warnings,
     }
 
 
@@ -10389,6 +10526,7 @@ def full_package_readiness(
         state, nameless_selected, include_weidu_exe=False, rows_data=nameless_rows_data,
     )
     blockers = [*readiness["blockers"], *nameless["blockers"]]
+    warnings = [*readiness.get("warnings", []), *nameless.get("warnings", [])]
     excluded = excluded_strrefs(state)
     return readiness | {
         "dialogue_unique_strrefs": readiness["included"],
@@ -10399,24 +10537,75 @@ def full_package_readiness(
         "nameless_missing_audio_strrefs": nameless["missing_audio_strrefs"],
         "ready": readiness["ready"] and nameless["ready"],
         "blockers": blockers,
+        "warnings": warnings,
+    }
+
+
+def selected_package_readiness(
+    state: dict[str, Any], package_sections: Collection[str], include_weidu_exe: bool,
+) -> dict[str, Any]:
+    sections = set(package_sections)
+    if sections == set(PACKAGE_SECTION_ORDER):
+        return full_package_readiness(state, include_weidu_exe)
+    group_ids = {"companions", "key_npcs", "side_npcs", "minor_npcs"} if "characters" in sections else set()
+    dialogue = package_readiness(state, include_weidu_exe=include_weidu_exe, group_ids=group_ids)
+    nameless = nameless_package_readiness(state, include_weidu_exe=False) if "nameless" in sections else None
+    sigil = sigil_package_readiness(state, include_weidu_exe=False) if "sigil" in sections else None
+    en2_selected: list[dict[str, Any]] = []
+    en2_missing = 0
+    if "en2" in sections:
+        en2_selected, en2_missing = revoiced_package_audio_selection(state, canonical_package_lines())
+        en2_selected = [item for item in en2_selected if item.get("category") in REVOICED_DIALOGUE_CATEGORIES]
+    blockers = [*dialogue["blockers"], *(nameless or {}).get("blockers", []), *(sigil or {}).get("blockers", [])]
+    warnings = [*dialogue.get("warnings", []), *(nameless or {}).get("warnings", []), *(sigil or {}).get("warnings", [])]
+    if en2_missing:
+        warnings.append({"code": "en2_missing_audio", "count": en2_missing, "message": "Brakujące nagrania EN2 zostaną pominięte w paczce."})
+    included = int(dialogue["included"]) + int((nameless or {}).get("included", 0)) + int((sigil or {}).get("included", 0)) + len(en2_selected)
+    return {
+        **dialogue,
+        "total": int(dialogue["total"]) + int((nameless or {}).get("total", 0)) + int((sigil or {}).get("total", 0)) + len(en2_selected) + en2_missing,
+        "included": included,
+        "ready": not blockers,
+        "blockers": blockers,
+        "warnings": warnings,
+        "dialogue_unique_strrefs": dialogue.get("dialogue_unique_strrefs", dialogue["included"]),
+        "dialogue_project_lines": dialogue["included"],
+        "nameless_total": int((nameless or {}).get("total", 0)),
+        "nameless_included": int((nameless or {}).get("included", 0)),
+        "nameless_missing_audio": int((nameless or {}).get("missing_audio", 0)),
+        "nameless_missing_audio_strrefs": (nameless or {}).get("missing_audio_strrefs", []),
+        "revoiced_included": len(en2_selected),
+        "revoiced_read_aloud": 0,
+        "sigil_catalog_included": int((sigil or {}).get("sigil_catalog_included", 0)),
+        "sigil_catalog_read_aloud": int((sigil or {}).get("sigil_catalog_read_aloud", 0)),
+        "sigil_catalog_read_aloud_candidates": int((sigil or {}).get("sigil_catalog_read_aloud_candidates", 0)),
+        "sigil_catalog_read_aloud_missing": int((sigil or {}).get("sigil_catalog_read_aloud_missing", 0)),
+        "native_runtime_ready": bool((sigil or {}).get("native_runtime_ready", False)),
     }
 
 
 @app.get("/api/package/readiness")
-def get_package_readiness(audio_source: str = "active", include_weidu_exe: bool = True, package_scope: str = "full") -> dict[str, Any]:
-    if package_scope not in {"full", "characters", "nameless", "sigil"}:
+def get_package_readiness(audio_source: str = "active", include_weidu_exe: bool = True, package_scope: str = "full", package_sections: str | None = None) -> dict[str, Any]:
+    if package_scope not in {"full", "characters", "nameless", "sigil", "custom"}:
         raise HTTPException(400, "Nieobsługiwany zakres paczki.")
-    return package_scope_readiness(package_scope, audio_source, include_weidu_exe)
+    sections = validate_package_sections(package_sections.split(",")) if package_sections is not None else None
+    if package_scope == "custom" and sections is None:
+        raise HTTPException(400, "Dla własnego zakresu przekaż wybrane sekcje paczki.")
+    return package_scope_readiness(package_scope, audio_source, include_weidu_exe, sections)
 
 
 @app.get("/api/package/readiness/progress")
 async def package_readiness_with_progress(request: Request, include_weidu_exe: bool = True) -> StreamingResponse:
     package_scope = request.query_params.get("package_scope", "full")
-    if package_scope not in {"full", "characters", "nameless", "sigil"}:
+    if package_scope not in {"full", "characters", "nameless", "sigil", "custom"}:
         raise HTTPException(400, "Nieobsługiwany zakres paczki.")
+    sections_value = request.query_params.get("package_sections")
+    sections = validate_package_sections(sections_value.split(",")) if sections_value is not None else None
+    if package_scope == "custom" and sections is None:
+        raise HTTPException(400, "Dla własnego zakresu przekaż wybrane sekcje paczki.")
     return _stream_progress_response(
         request,
-            lambda progress: package_scope_readiness(package_scope, request.query_params.get("audio_source", "active"), include_weidu_exe),
+            lambda progress: package_scope_readiness(package_scope, request.query_params.get("audio_source", "active"), include_weidu_exe, sections),
         "startup-package-readiness",
     )
 
@@ -10431,7 +10620,7 @@ def get_package_releases() -> dict[str, Any]:
 
 def package_release_archive_check(release: dict[str, Any]) -> dict[str, Any]:
     package_scope = release.get("package_scope", "full")
-    archive_roots = {"full": "PST_PL_Voices", "characters": "PST_PL_Characters", "nameless": "PST_Nameless", "sigil": "PST_Sigil_V2"}
+    archive_roots = {"full": "PST_PL_Voices", "custom": "PST_PL_Voices", "characters": "PST_PL_Characters", "nameless": "PST_Nameless", "sigil": "PST_Sigil_V2"}
     root_name = archive_roots.get(package_scope)
     archive_name = release.get("archive")
     archive_pattern = rf"{re.escape(root_name)}_\d{{8}}_\d{{6}}_\d{{6}}\.zip" if root_name else None
@@ -10459,6 +10648,12 @@ def package_release_archive_check(release: dict[str, Any]) -> dict[str, Any]:
             manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
             if not isinstance(manifest, dict) or manifest.get("version") != release.get("version") or manifest.get("package_scope", "full") != package_scope or not isinstance(manifest.get("files"), list):
                 return {"status": "invalid", "archive_exists": True, "archive_size": archive_size, "missing_files": 0, "size_mismatches": 0, "message": "Manifest nie odpowiada danym wydania."}
+            expected_sections = release.get("package_sections", package_sections_for_scope(package_scope))
+            archived_sections = manifest.get("package_sections", package_sections_for_scope(package_scope))
+            if archived_sections != expected_sections:
+                return {"status": "invalid", "archive_exists": True, "archive_size": archive_size,
+                        "missing_files": 0, "size_mismatches": 0,
+                        "message": "Sekcje w manifeście nie odpowiadają wydaniu."}
             missing_files = 0
             size_mismatches = 0
             for entry in manifest["files"]:
@@ -10502,6 +10697,7 @@ def delete_package_release(release_id: str) -> dict[str, Any]:
                 archive_name = release.get("archive")
                 archive_pattern = {
                     "full": r"PST_PL_Voices_\d{8}_\d{6}_\d{6}\.zip",
+                    "custom": r"PST_PL_Voices_\d{8}_\d{6}_\d{6}\.zip",
                     "characters": r"PST_PL_Characters_\d{8}_\d{6}_\d{6}\.zip",
                     "nameless": r"PST_Nameless_\d{8}_\d{6}_\d{6}\.zip",
                     "sigil": r"PST_Sigil_V2_\d{8}_\d{6}_\d{6}\.zip",
@@ -10590,6 +10786,7 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
     excluded = excluded_strrefs(startup_state)
     included_total = sum(line["strref"] not in excluded for line in package_lines)
     package_scope = release["package_scope"]
+    package_sections = set(release["package_sections"])
     if package_scope == "full":
         build_rows = [line for line in package_lines if line["strref"] not in excluded]
         revoiced_selected, _ = revoiced_package_audio_selection(startup_state, build_rows)
@@ -10621,6 +10818,14 @@ def start_package_build(payload: dict[str, Any] = Body(default={})) -> dict[str,
                 blocker["message"] for blocker in sigil_readiness["blockers"]
             ))
         included_total = sigil_readiness["included"]
+    if package_scope == "custom":
+        scoped_state = {**startup_state, "package_audio_source": release["audio_source"]}
+        selected_readiness = selected_package_readiness(scoped_state, package_sections, release["include_weidu_exe"])
+        if not selected_readiness["ready"]:
+            raise HTTPException(409, detail="Paczka nie jest gotowa: " + "; ".join(
+                blocker["message"] for blocker in selected_readiness["blockers"]
+            ))
+        included_total = selected_readiness["included"]
     protected_total = sum(line["strref"] in ORIGINAL_SOUNDS and line["strref"] not in {int(value) for value in startup_state.get("replace_original_strrefs", [])} for line in package_lines)
     with JOB_LOCK:
         if project_jobs_active():
@@ -13414,7 +13619,7 @@ def write_nameless_assets(root: Path, rows: dict, selected: list, job_id: str | 
     )
 
 
-def write_nameless_component(roots: tuple, state: dict) -> None:
+def write_nameless_component(roots: tuple, state: dict, response_component_index: int = 4) -> None:
     job_id = state.get("package_job_id")
     if job_id:
         record_package_job_event(
@@ -13453,7 +13658,7 @@ def write_nameless_component(roots: tuple, state: dict) -> None:
                 *(f"STRING_SET {ref} @{ref}" for ref, _ in sorted(selected)),
                 *nameless_preview.click_playback_patch_lines("PST_PL_Voices/nameless"), ""])
     if state.get("package_nameless_preview"):
-        tp2.extend([*nameless_preview.preview_component_lines("setup-PST_PL_Voices.tp2", 4), ""])
+        tp2.extend([*nameless_preview.preview_component_lines("setup-PST_PL_Voices.tp2", response_component_index), ""])
 
 
 def pronunciation_preview(line_id: str) -> dict[str, Any]:

@@ -6,10 +6,12 @@ from app import server
 def test_pst_forever_runtime_readiness_requires_voice_only_mode(monkeypatch, tmp_path):
     runtime_root = tmp_path / "runtime"
     (runtime_root / "pst_forever").mkdir(parents=True)
+    (runtime_root / "override").mkdir()
     (runtime_root / "THIRD_PARTY_LICENSES").mkdir()
     for relative in (
         "version.dll",
         "pst_forever.dll",
+        "override/PFVOICE.BAM",
         "THIRD_PARTY_LICENSES/PST-EE-Forever-GPL-2.0-or-later.txt",
         "THIRD_PARTY_LICENSES/PST-EE-Forever-SOURCE.txt",
         "THIRD_PARTY_LICENSES/PST-EE-Forever-source.tar.gz",
@@ -68,6 +70,46 @@ def test_sigil_catalog_package_selection_includes_only_active_current_approved_r
         "source": audio_path,
         "source_kind": "sigil_catalog",
     }]
+
+
+def test_sigil_catalog_package_includes_approved_unlinked_tlk_text_audio(monkeypatch, tmp_path):
+    sample_id = "b" * 32
+    audio_root = tmp_path / "voices" / "narrator"
+    audio_root.mkdir(parents=True)
+    audio_path = audio_root / f"{sample_id}.wav"
+    audio_path.write_bytes(b"unlinked TLK audio")
+    text = "Ta liczba opisuje twoją całkowitą zdolność obrony."
+    content_id = "pst-ee:0123456789abcdef:18493"
+    item = {
+        "strref": 18493,
+        "content_id": content_id,
+        "english_game_text": "This number represents your overall defense.",
+        "project_language_game_text": text,
+        "categories": ["other"],
+        "contexts": {},
+        "sources": {"project_polish_line_ids": [], "en": [], "en2": []},
+    }
+    state = {
+        "voice_samples": {"narrator": [{
+            "id": sample_id,
+            "purpose": "sigil-catalog-polish",
+            "sigil_catalog_strref": 18493,
+            "sigil_catalog_content_id": content_id,
+            "text_sha256": server.text_hash(text),
+            "approved": True,
+        }]},
+        "sigil_active_catalog_samples": {content_id: sample_id},
+    }
+    monkeypatch.setattr(server, "VOICE_SAMPLE_DIR", tmp_path / "voices")
+    monkeypatch.setattr(server, "_readSigilCatalog", lambda: {"items": [item]})
+    monkeypatch.setattr(server, "nameless_rows", lambda: {})
+
+    selected = server.sigil_catalog_package_audio_selection(state, [], [])
+
+    assert len(selected) == 1
+    assert selected[0]["strref"] == 18493
+    assert selected[0]["resref"] == "VT18493"
+    assert selected[0]["source"] == audio_path
 
 
 def test_sigil_catalog_package_uses_latest_approved_current_sample_when_none_is_active(monkeypatch, tmp_path):
@@ -372,12 +414,13 @@ def test_package_readiness_reports_sigil_catalog_audio_for_mod_export(monkeypatc
     assert readiness["sigil_catalog_read_aloud_candidates"] == 3
     assert readiness["sigil_catalog_read_aloud_missing"] == 2
     assert readiness["native_runtime_included"] is True
-    assert readiness["ready"] is False
+    assert readiness["ready"] is True
     assert {
         "code": "sigil_catalog_read_aloud_missing",
         "count": 2,
-        "message": "Wygeneruj lub zatwierdź aktualne polskie audio dla kwalifikujących się tekstów odczytu Sigil.",
-    } in readiness["blockers"]
+        "message": "Wpisy Sigil bez zaakceptowanego odczytu zostaną pominięte w paczce.",
+        "strrefs": [7004, 7005],
+    } in readiness["warnings"]
 
 
 def test_package_read_aloud_category_summary_matches_sigil_ui_categories():
@@ -417,7 +460,7 @@ def test_sigil_catalog_package_sample_builds_read_aloud_component(monkeypatch, t
     selected = [{
         "strref": 7003,
         "resref": "VT7003",
-        "category": "item",
+        "category": "examine",
         "speaker_id": "narrator",
         "sample_id": "d" * 32,
         "text": "Opis do paczki.",
@@ -431,6 +474,8 @@ def test_sigil_catalog_package_sample_builds_read_aloud_component(monkeypatch, t
     tra_path = roots[1] / "read-aloud.tra"
     assert audio_path.read_bytes() == b"game audio"
     assert "@7003 = ~Opis do paczki.~ [VT7003]" in tra_path.read_text(encoding="utf-8")
+    tp2 = "\n".join(roots[3])
+    assert "STRING_SET 7003 @7003" in tp2
 
 
 def test_sigil_scope_writes_only_its_read_aloud_component(monkeypatch, tmp_path):
@@ -457,7 +502,8 @@ def test_sigil_scope_writes_only_its_read_aloud_component(monkeypatch, tmp_path)
 
     root = work / "PST_Sigil_V2"
     tp2 = (work / "setup-PST_Sigil_V2.tp2").read_text(encoding="utf-8")
-    assert "BEGIN ~Odczyt tekstów · Sigil V2~" in tp2
+    assert "BEGIN ~Odczyt tekstów w grze · Katalog Sigil V2~" in tp2
     assert "companions" not in tp2 and "Bezimiennego" not in tp2
+    assert "STRING_SET 7007 @7007" not in tp2
     assert (root / "audio" / "read-aloud" / "VT7007.WAV").is_file()
     assert "@7007 = ~Opis bestiariusza.~ [VT7007]" in (root / "tra" / "pl_PL" / "read-aloud.tra").read_text(encoding="utf-8")

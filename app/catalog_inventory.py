@@ -71,7 +71,7 @@ _ITEM_DESCRIPTION_TERMS = re.compile(
 )
 _TRANSLATABLE_CATEGORIES = frozenset({
     "npc_dialogue", "player_response", "item_description", "spell", "journal", "quest", "examine",
-    "biography", "bestiary", "character_help", "unclassified", "mod_only", "en2_only", "other",
+    "biography", "bestiary", "character_help", "ui_reference", "unclassified", "mod_only", "en2_only", "other",
 })
 
 
@@ -1005,7 +1005,7 @@ def _gameTextCategories(
         *(["item_description"] if any(row.get("kind") in itemDescriptions for row in itemContexts) else []),
         *(["spell"] if spellContexts else []),
         *(["journal"] if journalContexts else []),
-        *(["quest"] if runtimeQuestRows else []),
+        *(["quest"] if runtimeQuestRows or any(str(row.get("kind") or "").casefold().startswith("quest") for row in journalContexts) else []),
         *(["examine"] if examineContexts else []),
         *(["biography"] if biographyRows else []),
         *(["bestiary"] if runtimeBestiaryRows else []),
@@ -1016,7 +1016,7 @@ def _gameTextCategories(
         if placeholderLabel:
             categories = ["ui_reference"]
         elif unownedNameLabel:
-            categories = ["unclassified"]
+            categories = ["character_name"]
         elif uiReferenceRows:
             categories = ["ui_reference"]
         elif sourceOnly:
@@ -1030,7 +1030,7 @@ def _gameTextCategories(
         elif _looksLikeNonSpeechName(englishText, projectText):
             categories = ["character_name"]
         else:
-            categories = ["unclassified"] if englishText.strip() or projectText.strip() else ["empty"]
+            categories = ["other"] if englishText.strip() or projectText.strip() else ["empty"]
     if (
         englishText.strip()
         and not has_polish_text(projectText)
@@ -1119,9 +1119,10 @@ def _gameCatalogSummary(
     visibleItems = [
         item for item in items
         if _gameCatalogItemHasUsableText(item, manifestLinesById)
-        and not _gameCatalogItemIsUnvoicedStandaloneName(item)
-        if "ui_reference" not in item.get("categories", [])
-        and item.get("categories") not in (["empty"], ["item"], ["character_name"])
+    ]
+    audioCandidates = [
+        item for item in visibleItems
+        if not _gameCatalogItemIsUnvoicedStandaloneName(item)
     ]
     return {
         "total_strrefs": len(visibleItems),
@@ -1129,23 +1130,23 @@ def _gameCatalogSummary(
         "game_tlk_entries": sum(not ("en2_only" in item["categories"] or "mod_only" in item["categories"]) for item in items),
         "mod_only_strrefs": sum("en2_only" in item["categories"] or "mod_only" in item["categories"] for item in items),
         "en2_only_strrefs": sum("en2_only" in item["categories"] for item in items),
-        "npc_dialogue_strrefs": sum("npc_dialogue" in item["categories"] for item in visibleItems),
-        "player_response_strrefs": sum("player_response" in item["categories"] for item in visibleItems),
-        "item_description_strrefs": sum("item_description" in item["categories"] for item in visibleItems),
+        "npc_dialogue_strrefs": sum("npc_dialogue" in item["categories"] for item in audioCandidates),
+        "player_response_strrefs": sum("player_response" in item["categories"] for item in audioCandidates),
+        "item_description_strrefs": sum("item_description" in item["categories"] for item in audioCandidates),
         "item_strrefs": sum("item" in item["categories"] for item in visibleItems),
         "item_name_only_strrefs": sum(item.get("categories") == ["item"] for item in visibleItems),
-        "spell_strrefs": sum("spell" in item["categories"] for item in visibleItems),
-        "journal_strrefs": sum("journal" in item["categories"] for item in visibleItems),
-        "quest_strrefs": sum("quest" in item["categories"] for item in visibleItems),
-        "examine_strrefs": sum("examine" in item["categories"] for item in visibleItems),
-        "biography_strrefs": sum("biography" in item["categories"] for item in visibleItems),
-        "bestiary_strrefs": sum("bestiary" in item["categories"] for item in visibleItems),
-        "character_help_strrefs": sum("character_help" in item["categories"] for item in visibleItems),
+        "spell_strrefs": sum("spell" in item["categories"] for item in audioCandidates),
+        "journal_strrefs": sum("journal" in item["categories"] for item in audioCandidates),
+        "quest_strrefs": sum("quest" in item["categories"] for item in audioCandidates),
+        "examine_strrefs": sum("examine" in item["categories"] for item in audioCandidates),
+        "biography_strrefs": sum("biography" in item["categories"] for item in audioCandidates),
+        "bestiary_strrefs": sum("bestiary" in item["categories"] for item in audioCandidates),
+        "character_help_strrefs": sum("character_help" in item["categories"] for item in audioCandidates),
         "character_name_strrefs": sum("character_name" in item["categories"] for item in visibleItems),
         "ui_reference_strrefs": sum("ui_reference" in item["categories"] for item in visibleItems),
         "unclassified_strrefs": sum("unclassified" in item["categories"] for item in visibleItems),
         "missing_polish_strrefs": sum("missing_polish" in item["categories"] for item in visibleItems),
-        "empty_strrefs": sum(item["categories"] == ["empty"] for item in visibleItems),
+        "empty_strrefs": sum(item["categories"] == ["empty"] for item in items),
         "strrefs_with_project_polish_audio": sum(bool(item["project_polish_audio_line_ids"]) for item in items),
     }
 
