@@ -9683,7 +9683,8 @@ function renderSigilCatalogContentManagement(item) {
     const quality = current
       ? `<button type="button" class="button button-quiet" data-sigil-content-quality="${strref}" data-sample-id="${escapeHtml(sample.id)}">Sprawdź wymowę i jakość</button><div class="audio-quality-report" data-sigil-content-quality-report="${escapeHtml(sample.id)}" aria-live="polite">${qualityReport ? renderAudioQualityReport(qualityReport) : ""}</div>`
       : "";
-    return `<label class="sigil-audio-preview"><span class="label">POLSKIE AUDIO · ${escapeHtml(sample.speaker_id || selectedSpeaker)} · ${status}${active ? " · AKTYWNA" : ""}</span><small class="voice-sample-created">Wygenerowano: ${escapeHtml(formatAudioCreatedAt(sample.created_at))}</small><audio controls preload="none" data-sigil-compare-current="${current}" src="${escapeHtml(sample.audio_url)}"></audio>${approval}${activeAction}${quality}</label>`;
+    const remove = `<button type="button" class="button button-danger" data-sigil-content-delete="${strref}" data-sample-id="${escapeHtml(sample.id)}" data-sample-active="${active}" aria-label="Usuń próbkę audio STRREF ${strref}" title="Usuwa tę próbkę z projektu i kasuje jej plik WAV.">Usuń próbkę</button>`;
+    return `<div class="sigil-audio-preview"><span class="label">POLSKIE AUDIO · ${escapeHtml(sample.speaker_id || selectedSpeaker)} · ${status}${active ? " · AKTYWNA" : ""}</span><small class="voice-sample-created">Wygenerowano: ${escapeHtml(formatAudioCreatedAt(sample.created_at))}</small><audio controls preload="none" data-sigil-compare-current="${current}" src="${escapeHtml(sample.audio_url)}"></audio>${approval}${activeAction}${quality}${remove}</div>`;
   }).join("");
   const compareButton = (item.sigil_catalog_audio || []).filter((sample) => sample.text_current).length > 1
     ? `<button type="button" class="button button-quiet" data-sigil-compare-variants="${strref}">Odtwórz porównanie</button>` : "";
@@ -10269,6 +10270,28 @@ byId("sigilCatalogList").addEventListener("click", async (event) => {
     api(`/api/sigil/catalog/${strref}/polish-audio/${encodeURIComponent(contentActive.dataset.sampleId)}/active`, { method: "PUT" })
       .then(() => refreshAfterSigilCatalogAudioChange())
       .catch((error) => showToast(error.message, true));
+  }
+  const contentDelete = event.target.closest("[data-sigil-content-delete]");
+  if (contentDelete) {
+    const strref = Number(contentDelete.dataset.sigilContentDelete);
+    const sampleId = contentDelete.dataset.sampleId;
+    const activeNotice = contentDelete.dataset.sampleActive === "true"
+      ? " Próbka jest aktywna dla tego STRREF-u; aktywne przypisanie zostanie wyczyszczone."
+      : "";
+    if (!window.confirm(`Usunąć próbkę audio STRREF ${strref}?${activeNotice} Plik WAV zostanie skasowany.`)) return;
+    contentDelete.disabled = true;
+    api(`/api/sigil/catalog/${strref}/polish-audio/${encodeURIComponent(sampleId)}`, { method: "DELETE" })
+      .then(async (result) => {
+        await refreshAfterSigilCatalogAudioChange();
+        showToast(result.cleanup_warning
+          ? `Usunięto próbkę STRREF ${strref} ze stanu, ale plik WAV pozostał na dysku.`
+          : `Usunięto próbkę audio STRREF ${strref}.`);
+      })
+      .catch((error) => {
+        showToast(error.message, true);
+        if (contentDelete.isConnected) contentDelete.disabled = false;
+      });
+    return;
   }
   const revoicedGenerate = event.target.closest("[data-sigil-revoiced-generate]");
   if (revoicedGenerate) {

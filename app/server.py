@@ -4151,7 +4151,7 @@ def start_package_worker(job_id: str) -> None:
 def package_read_aloud_category_summary(
     candidate_categories: dict[int, str], selected: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    category_order = ("journal", "quest", "examine", "biography", "bestiary", "character_help", "item", "spell")
+    category_order = ("journal", "quest", "examine", "biography", "bestiary", "character_help", "item", "spell", "other")
     ready_by_ref = {
         int(item["strref"]): str(item.get("category", ""))
         for item in selected
@@ -5341,6 +5341,20 @@ def _sigilCatalogStateValue(
     if contentKey in values:
         return values[contentKey]
     return values.get(str(int(item.get("strref", -1))), default)
+
+
+def _sigilCatalogSampleMatchesCurrentContent(sample: dict[str, Any], item: dict[str, Any], effectiveText: str) -> bool:
+    contentId = sample.get("sigil_catalog_content_id")
+    currentContentId = _sigilCatalogStateKey(item)
+    if contentId in (None, currentContentId):
+        return True
+    strref = int(item.get("strref", -1))
+    legacyContentId = re.fullmatch(r"pst-ee:[a-f0-9]{16}:(\d+)", str(contentId))
+    return bool(
+        legacyContentId
+        and int(legacyContentId.group(1)) == strref
+        and sample.get("text_sha256") == text_hash(effectiveText)
+    )
 
 
 def _sigilUpdatedContentMap(
@@ -6771,6 +6785,78 @@ def run_sigil_catalog_content_generation(
             persist_progress_if_due(force=True)
 
 
+@app.delete("/api/sigil/catalog/{strref}/polish-audio/{sample_id}")
+def deleteSigilCatalogPolishAudio(strref: int, sample_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[a-f0-9]{32}", sample_id):
+        raise HTTPException(status_code=400, detail="Nieprawidłowy identyfikator próbki.")
+    state = state_snapshot()
+    sampleMatch = next((
+        (speakerId, sample)
+        for speakerId, samples in state.get("voice_samples", {}).items()
+        if valid_voice_profile_id(speakerId)
+        for sample in samples
+        if sample.get("id") == sample_id
+        and sample.get("purpose") == "sigil-catalog-polish"
+        and str(sample.get("sigil_catalog_strref")) == str(strref)
+    ), None)
+    if sampleMatch is None:
+        raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio dla tego STRREF-u.")
+    speakerId, _sample = sampleMatch
+    samplePath = VOICE_SAMPLE_DIR / speakerId / f"{sample_id}.wav"
+    sampleRoot = (VOICE_SAMPLE_DIR / speakerId).resolve()
+    if samplePath.is_symlink() or samplePath.resolve().parent != sampleRoot or not samplePath.is_file():
+        raise HTTPException(status_code=404, detail="Brak pliku audio tej próbki.")
+
+    def removeSample(current: dict[str, Any]) -> dict[str, Any]:
+        samples = current.get("voice_samples", {}).get(speakerId, [])
+        if not any(
+            candidate.get("id") == sample_id
+            and candidate.get("purpose") == "sigil-catalog-polish"
+            and str(candidate.get("sigil_catalog_strref")) == str(strref)
+            for candidate in samples
+        ):
+            raise HTTPException(status_code=404, detail="Próbka została już usunięta.")
+        usingProfiles = [
+            profileSpeakerId
+            for profileSpeakerId, profile in current.get("voice_profiles", {}).items()
+            if profile.get("source_sample_id") == sample_id
+            and (
+                profile.get("source_sample_speaker_id") == speakerId
+                or (profile.get("source_sample_speaker_id") is None and profileSpeakerId == speakerId)
+            )
+        ]
+        if usingProfiles:
+            raise HTTPException(
+                status_code=409,
+                detail="Próbka jest aktywnym źródłem głosu postaci. Najpierw zmień przypisanie głosu.",
+            )
+        remainingSamples = [candidate for candidate in samples if candidate.get("id") != sample_id]
+        profiles = {
+            profileSpeakerId: {**profile, "hifi_prompt_sample_id": None}
+            if profile.get("hifi_prompt_sample_id") == sample_id else profile
+            for profileSpeakerId, profile in current.get("voice_profiles", {}).items()
+        }
+        activeSamples = {
+            key: value for key, value in current.get("sigil_active_catalog_samples", {}).items()
+            if value != sample_id
+        }
+        return {
+            **current,
+            "voice_samples": {**current.get("voice_samples", {}), speakerId: remainingSamples},
+            "voice_profiles": profiles,
+            "sigil_active_catalog_samples": activeSamples,
+        }
+
+    update_state(removeSample)
+    cleanupWarning = None
+    try:
+        samplePath.unlink(missing_ok=True)
+    except OSError as error:
+        cleanupWarning = str(error)
+        LOGGER.exception("Usunięto próbkę katalogu %s ze stanu, ale nie udało się skasować WAV", sample_id)
+    return {"deleted": True, "strref": strref, "sample_id": sample_id, "cleanup_warning": cleanupWarning}
+
+
 @app.post("/api/sigil/catalog/{strref}/polish-audio/{sample_id}/approval")
 def setSigilCatalogPolishAudioApproval(
     strref: int, sample_id: str, payload: dict[str, Any] = Body(...),
@@ -6780,6 +6866,9 @@ def setSigilCatalogPolishAudioApproval(
         raise HTTPException(status_code=400, detail="Nieprawidłowe zatwierdzenie próbki audio.")
     item = _sigilCatalogGenerationItem(strref)
     state = state_snapshot()
+    currentText = _sigilCatalogStateValue(
+        state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
+    )
     sampleMatch = next((
         (speakerId, sample)
         for speakerId, samples in state.get("voice_samples", {}).items()
@@ -6787,14 +6876,11 @@ def setSigilCatalogPolishAudioApproval(
         if sample.get("id") == sample_id
         and sample.get("purpose") == "sigil-catalog-polish"
         and sample.get("sigil_catalog_strref") == strref
-        and sample.get("sigil_catalog_content_id") in (None, _sigilCatalogStateKey(item))
+        and _sigilCatalogSampleMatchesCurrentContent(sample, item, str(currentText))
     ), None)
     if sampleMatch is None:
         raise HTTPException(status_code=404, detail="Nie znaleziono polskiej próbki katalogu.")
     speakerId, sample = sampleMatch
-    currentText = _sigilCatalogStateValue(
-        state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
-    )
     if approved and sample.get("text_sha256") != text_hash(str(currentText)):
         raise HTTPException(status_code=409, detail="Tekst zmienił się po wygenerowaniu. Wygeneruj nowe audio przed zatwierdzeniem.")
     samplePath = VOICE_SAMPLE_DIR / speakerId / f"{sample_id}.wav"
@@ -6834,7 +6920,7 @@ def setSigilCatalogActivePolishAudio(strref: int, sample_id: str) -> dict[str, A
         for sample in samples
         if sample.get("id") == sample_id and sample.get("purpose") == "sigil-catalog-polish"
         and sample.get("sigil_catalog_strref") == strref
-        and sample.get("sigil_catalog_content_id") in (None, _sigilCatalogStateKey(item))
+        and _sigilCatalogSampleMatchesCurrentContent(sample, item, str(currentText))
         and sample.get("text_sha256") == text_hash(str(currentText))
     ), None)
     if sampleMatch is None:
@@ -6890,7 +6976,7 @@ def setSigilCatalogPolishAudioBulkApproval(payload: dict[str, Any] = Body(...)) 
             ) if item else ""
             sampleId = sample.get("id")
             samplePath = VOICE_SAMPLE_DIR / speakerId / f"{sampleId}.wav"
-            versionMatches = bool(item and sample.get("sigil_catalog_content_id") in (None, _sigilCatalogStateKey(item)))
+            versionMatches = bool(item and _sigilCatalogSampleMatchesCurrentContent(sample, item, str(effectiveText)))
             belongsToCurrentEntry = bool(item and versionMatches)
             currentText = sample.get("text_sha256") == text_hash(str(effectiveText))
             validId = isinstance(sampleId, str) and re.fullmatch(r"[a-f0-9]{32}", sampleId)
@@ -9269,9 +9355,10 @@ def sigil_catalog_audio_index(state: dict[str, Any], catalog: dict[str, Any]) ->
             effectiveText = _sigilCatalogStateValue(
                 state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
             )
-            if sample.get("sigil_catalog_content_id") not in (None, _sigilCatalogStateKey(item)):
+            effectiveText = str(effectiveText)
+            textCurrent = sample.get("text_sha256") == text_hash(effectiveText)
+            if not _sigilCatalogSampleMatchesCurrentContent(sample, item, effectiveText):
                 continue
-            textCurrent = sample.get("text_sha256") == text_hash(str(effectiveText))
             audioByStrref.setdefault(strref, []).append({
                 **sample,
                 "speaker_id": speakerId,
@@ -16826,6 +16913,9 @@ def check_sigil_catalog_audio_quality(strref: int, sample_id: str) -> dict[str, 
         raise HTTPException(status_code=400, detail="Nieprawidłowy wpis lub identyfikator próbki.")
     item = _sigilCatalogGenerationItem(strref)
     current_state = state_snapshot()
+    expected_text = _sigilCatalogStateValue(
+        current_state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
+    )
     sample_match = next((
         (speaker_id, sample)
         for speaker_id, samples in current_state.get("voice_samples", {}).items()
@@ -16833,16 +16923,13 @@ def check_sigil_catalog_audio_quality(strref: int, sample_id: str) -> dict[str, 
         if sample.get("id") == sample_id
         and sample.get("purpose") == "sigil-catalog-polish"
         and sample.get("sigil_catalog_strref") == strref
-        and sample.get("sigil_catalog_content_id") in (None, _sigilCatalogStateKey(item))
+        and _sigilCatalogSampleMatchesCurrentContent(sample, item, str(expected_text))
     ), None)
     if sample_match is None:
         raise HTTPException(status_code=404, detail="Nie znaleziono próbki audio katalogu.")
     speaker_id, sample = sample_match
     if not valid_voice_profile_id(speaker_id):
         raise HTTPException(status_code=404, detail="Nie znaleziono profilu głosu próbki.")
-    expected_text = _sigilCatalogStateValue(
-        current_state, "sigil_text_overrides", item, str(item.get("project_language_game_text") or ""),
-    )
     if sample.get("text_sha256") != text_hash(str(expected_text)):
         raise HTTPException(status_code=409, detail="Audio pochodzi z innego tekstu. Wygeneruj aktualną próbkę przed kontrolą.")
     speaker_directory = VOICE_SAMPLE_DIR / speaker_id
@@ -16887,7 +16974,7 @@ def check_sigil_catalog_audio_quality(strref: int, sample_id: str) -> dict[str, 
             if candidate.get("id") == sample_id
             and candidate.get("purpose") == "sigil-catalog-polish"
             and candidate.get("sigil_catalog_strref") == strref
-            and candidate.get("sigil_catalog_content_id") in (None, _sigilCatalogStateKey(item))
+            and _sigilCatalogSampleMatchesCurrentContent(candidate, item, str(latest_text))
         ), None)
         try:
             latest_audio_hash = hashlib.sha256(_read_bounded_quality_audio(audio_path)).hexdigest()
