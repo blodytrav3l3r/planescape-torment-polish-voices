@@ -5,7 +5,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
+import signal
 import shutil
 import socket
 import subprocess
@@ -531,6 +533,198 @@ def _isPinnedMemoryMappingError(error: Exception) -> bool:
     )
 
 
+def _processExists(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, timeout=5, creationflags=flags, check=False,
+        )
+        return f'"{pid}"' in result.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _process_command_line(pid: int) -> str | None:
+    if os.name == "nt":
+        script = f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}'; if ($p) {{ $p.CommandLine }}"
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
+        )
+        return result.stdout if result.returncode == 0 and result.stdout.strip() else None
+    command_path = Path(f"/proc/{pid}/cmdline")
+    try:
+        return command_path.read_bytes().replace(b"\0", b" ").decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _processMatchesRuntime(pid: int, runtime_path: Path) -> bool | None:
+    commandLine = _process_command_line(pid)
+    if commandLine is None:
+        return None
+    commandLine = commandLine.casefold()
+    return (
+        str(runtime_path.resolve()).casefold() in commandLine
+        and "main.py" in commandLine
+        and "--port" in commandLine
+    )
+
+
+def _listening_process_pid(port: int) -> int | None:
+    if os.name != "nt":
+        return None
+    script = f"Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess"
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True, text=True, timeout=5,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
+    )
+    try:
+        pid = int(result.stdout.strip())
+    except ValueError:
+        return None
+    return pid if result.returncode == 0 and pid > 0 else None
+
+
+def _find_existing_runtime_processes(runtime_path: Path) -> list[tuple[int, int]] | None:
+    if os.name != "nt":
+        return []
+    escapedPath = str(runtime_path.resolve()).replace("'", "''")
+    script = (
+        f"$root = '{escapedPath}'; "
+        "$rows = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and "
+        "$_.CommandLine.ToLower().Contains($root.ToLower()) -and $_.CommandLine -like '*main.py*' "
+        "-and $_.CommandLine -like '*--port*' } | Select-Object ProcessId,CommandLine; "
+        "if ($rows) { $rows | ConvertTo-Json -Compress }"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True, text=True, timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
+    )
+    if result.returncode != 0:
+        return None
+    try:
+        rows = json.loads(result.stdout) if result.stdout.strip() else []
+        if isinstance(rows, dict):
+            rows = [rows]
+        matches = []
+        for row in rows:
+            commandLine = str(row.get("CommandLine") or "")
+            portMatch = re.search(r"--port\s+(\d{1,5})", commandLine, re.IGNORECASE)
+            pid = int(row["ProcessId"])
+            port = int(portMatch.group(1)) if portMatch else 0
+            if pid > 0 and 1 <= port <= 65535:
+                matches.append((pid, port))
+        return matches
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+
+
+def _terminate_process_tree(pid: int, *, force: bool) -> None:
+    if os.name == "nt":
+        command = ["taskkill", "/PID", str(pid), "/T"]
+        if force:
+            command.append("/F")
+        subprocess.run(
+            command, capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
+        )
+        return
+    signal_number = signal.SIGKILL if force else signal.SIGTERM
+    try:
+        os.killpg(pid, signal_number)
+    except ProcessLookupError:
+        return
+
+
+def _try_lock_runtime(lock_path: Path) -> Any:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write(b"0")
+        handle.flush()
+    handle.seek(0)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _comfy_api_is_running(port: int) -> bool:
+    try:
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/system_stats")
+        with urllib.request.urlopen(request, timeout=1) as response:
+            return response.status == 200
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+
+
+class _AttachedComfyProcess:
+    def __init__(self, pid: int, port: int, runtime_path: Path):
+        self.pid = pid
+        self.port = port
+        self.runtime_path = runtime_path
+        self._checked_at = 0.0
+        self._cached_exit_code: int | None = None
+
+    def poll(self) -> int | None:
+        now = time.monotonic()
+        if now - self._checked_at < 0.5:
+            return self._cached_exit_code
+        if _comfy_api_is_running(self.port):
+            if os.name == "nt":
+                listeningPid = _listening_process_pid(self.port)
+                if not listeningPid or _processMatchesRuntime(listeningPid, self.runtime_path) is not True:
+                    self._cached_exit_code = 1
+                    self._checked_at = now
+                    return self._cached_exit_code
+                if _processMatchesRuntime(self.pid, self.runtime_path) is not True:
+                    self.pid = listeningPid
+            self._cached_exit_code = None
+        elif not _processExists(self.pid):
+            self._cached_exit_code = 1
+        else:
+            matches = _processMatchesRuntime(self.pid, self.runtime_path)
+            self._cached_exit_code = 1 if matches is False else None
+        self._checked_at = now
+        return self._cached_exit_code
+
+    def terminate(self) -> None:
+        _terminate_process_tree(self.pid, force=False)
+
+    def kill(self) -> None:
+        _terminate_process_tree(self.pid, force=True)
+
+    def wait(self, timeout: float | None = None) -> int:
+        deadline = time.monotonic() + (timeout if timeout is not None else 0)
+        while self.poll() is None:
+            if timeout is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired("ComfyUI", timeout)
+            time.sleep(0.1)
+        return 1
+
+
 class Drama3W4A8Adapter:
     """Keep one isolated ComfyUI process and share its model graph across batch prompts."""
     engine_id = W4A8_ENGINE_ID
@@ -545,9 +739,11 @@ class Drama3W4A8Adapter:
         self.paths = w4a8_paths(root)
         self.resource_settings = normalize_w4a8_resource_settings(resource_settings or {})
         self._lock = threading.RLock()
-        self._process: subprocess.Popen | None = None
+        self._process: Any = None
         self._base_url: str | None = None
         self._log_stream: Any = None
+        self._process_marker = root / ".tools" / "drama3-w4a8-comfyui-process.json"
+        self._runtime_lock_file: Any = None
         self.model_warmed = False
         self._pinExperts = self.resource_settings["storage_mode"] == "pinned_ram"
         self._idle_timer: threading.Timer | None = None
@@ -615,6 +811,86 @@ class Drama3W4A8Adapter:
             raise RuntimeError(f"Brak plików Drama 3 W4A8 lub kodeka. Wymagane katalogi: {status['path']} oraz {status['codec_path']}.")
         if not status["runtime_ready"]:
             raise RuntimeError(f"Brak przypiętego runtime ComfyUI/Drama3. Oczekiwany katalog: {status['runtime_path']}.")
+        if self._runtime_lock_file is None:
+            lock_path = self.root / ".tools" / "drama3-w4a8-runtime.lock"
+            self._runtime_lock_file = _try_lock_runtime(lock_path)
+            if self._runtime_lock_file is None:
+                raise RuntimeError("Silnik Drama 3 jest już uruchomiony przez inną instancję aplikacji. Zamknij tamtą instancję przed ponownym ładowaniem.")
+        try:
+            if self._attach_existing_runtime(progress):
+                self._cancel_idle_unload_locked()
+                return
+            self._start_comfy_process(progress, cancel_event)
+        except Exception:
+            self._unload_locked()
+            raise
+
+    def _attach_existing_runtime(self, progress: Any) -> bool:
+        marker = self._process_marker
+        if not marker.exists():
+            processes = _find_existing_runtime_processes(self.paths["comfy"])
+            if processes is None:
+                raise RuntimeError("Nie udało się sprawdzić, czy ComfyUI działa już dla tego projektu. Nie uruchamiam drugiej kopii.")
+            for candidatePid, candidatePort in processes:
+                if not _comfy_api_is_running(candidatePort):
+                    continue
+                listeningPid = _listening_process_pid(candidatePort)
+                if os.name == "nt" and listeningPid is None:
+                    raise RuntimeError("Wykryto ComfyUI, ale nie udało się potwierdzić procesu nasłuchującego. Nie uruchamiam drugiej kopii.")
+                ownerPid = listeningPid or candidatePid
+                if _processMatchesRuntime(ownerPid, self.paths["comfy"]) is not True:
+                    raise RuntimeError("Port działającego ComfyUI należy do procesu spoza tego projektu. Nie podłączam się.")
+                marker.write_text(json.dumps({
+                    "pid": candidatePid, "port": candidatePort,
+                    "runtime_path": str(self.paths["comfy"].resolve()), "started_at": time.time(),
+                }), encoding="utf-8")
+                self._process = _AttachedComfyProcess(candidatePid, candidatePort, self.paths["comfy"])
+                self._base_url = f"http://127.0.0.1:{candidatePort}"
+                self.model_warmed = True
+                LOGGER.warning("Wykryto istniejący ComfyUI PID %s na porcie %s; nie uruchamiam drugiej kopii.", candidatePid, candidatePort)
+                if progress:
+                    progress(100, "Wykryto działający ComfyUI · używam istniejącego procesu")
+                return True
+            if processes:
+                raise RuntimeError("Wykryto proces ComfyUI tego projektu, ale jego API nie odpowiada. Nie uruchamiam drugiej kopii.")
+            return False
+        if marker.is_symlink():
+            raise RuntimeError("Plik identyfikacji procesu ComfyUI jest dowiązaniem; usuń go ręcznie przed startem.")
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8"))
+            pid, port = int(record["pid"]), int(record["port"])
+            recordedRoot = Path(record["runtime_path"]).resolve()
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+            raise RuntimeError("Nie można odczytać identyfikatora poprzedniego procesu ComfyUI.") from error
+        if recordedRoot != self.paths["comfy"].resolve() or not 1 <= port <= 65535 or pid <= 0:
+            raise RuntimeError("Identyfikator procesu ComfyUI nie pasuje do tego projektu.")
+        baseUrl = f"http://127.0.0.1:{port}"
+        recordedProcessMatches = _processMatchesRuntime(pid, recordedRoot) if _processExists(pid) else False
+        if not _comfy_api_is_running(port):
+            if recordedProcessMatches is True:
+                raise RuntimeError("Wykryto pozostawiony proces ComfyUI, ale jego API nie odpowiada. Nie uruchamiam drugiego procesu; zamknij poprzedni proces i spróbuj ponownie.")
+            if recordedProcessMatches is None:
+                raise RuntimeError("Nie mogę potwierdzić, czy poprzedni proces ComfyUI nadal działa. Nie uruchamiam drugiej kopii; sprawdź proces Drama 3 i spróbuj ponownie.")
+            marker.unlink(missing_ok=True)
+            return False
+        listeningPid = _listening_process_pid(port)
+        if os.name == "nt" and listeningPid is None:
+            raise RuntimeError("Nie udało się potwierdzić procesu nasłuchującego ComfyUI; nie podłączam się do niego.")
+        listeningProcessMatches = _processMatchesRuntime(listeningPid, recordedRoot) if listeningPid else None
+        if listeningPid and listeningProcessMatches is not True:
+            raise RuntimeError("Port poprzedniego ComfyUI należy do procesu spoza tego runtime. Nie podłączam się i nie zatrzymuję obcego procesu.")
+        ownerPid = pid if recordedProcessMatches is True else listeningPid
+        if ownerPid is None:
+            raise RuntimeError("ComfyUI odpowiada, ale nie udało się potwierdzić jego procesu. Nie podłączam obcej instancji.")
+        self._process = _AttachedComfyProcess(ownerPid, port, recordedRoot)
+        self._base_url = baseUrl
+        self.model_warmed = True
+        LOGGER.warning("Podłączono do działającego już procesu ComfyUI PID %s na porcie %s.", pid, port)
+        if progress:
+            progress(100, "Wykryto działający ComfyUI · używam istniejącego procesu")
+        return True
+
+    def _start_comfy_process(self, progress: Any, cancel_event: threading.Event | None) -> None:
         port = _available_loopback_port()
         comfy = self.paths["comfy"]
         log_path = self.root / ".tools" / "drama3-w4a8-comfyui.log"
@@ -627,8 +903,15 @@ class Drama3W4A8Adapter:
              "--disable-auto-launch", "--extra-model-paths-config", str(self.paths["extra_model_paths_config"])],
             cwd=comfy, stdout=self._log_stream, stderr=subprocess.STDOUT,
             creationflags=creation_flags, env=_comfy_process_environment(comfy),
+            start_new_session=os.name != "nt",
         )
         self._base_url = f"http://127.0.0.1:{port}"
+        temporaryMarker = self._process_marker.with_suffix(".tmp")
+        temporaryMarker.write_text(json.dumps({
+            "pid": self._process.pid, "port": port, "runtime_path": str(comfy.resolve()),
+            "started_at": time.time(),
+        }), encoding="utf-8")
+        temporaryMarker.replace(self._process_marker)
         deadline = time.monotonic() + self.startup_timeout_seconds
         started_at = time.monotonic()
         last_heartbeat = started_at
@@ -1062,12 +1345,22 @@ class Drama3W4A8Adapter:
         self._base_url = None
         self.model_warmed = False
         if process is not None and process.poll() is None:
-            process.terminate()
+            _terminate_process_tree(process.pid, force=False)
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                process.kill()
+                _terminate_process_tree(process.pid, force=True)
                 process.wait(timeout=5)
+        if process is not None and self._process_marker.is_file() and not self._process_marker.is_symlink():
+            try:
+                record = json.loads(self._process_marker.read_text(encoding="utf-8"))
+                if int(record.get("pid", -1)) == int(process.pid):
+                    self._process_marker.unlink(missing_ok=True)
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                LOGGER.warning("Nie udało się usunąć identyfikatora procesu ComfyUI.")
         if self._log_stream is not None:
             self._log_stream.close()
             self._log_stream = None
+        if self._runtime_lock_file is not None:
+            self._runtime_lock_file.close()
+            self._runtime_lock_file = None
